@@ -14,7 +14,6 @@ import { OnboardingPage } from './features/onboarding/Onboarding'
 import DirectoryPage from './features/team/Directory'
 import ReviewsPage from './features/team/Reviews'
 import { StaffProfilePage } from './features/staff/StaffProfile'
-import { MissionsPage } from './features/missions/Missions'
 import ProbationReviewPage from './features/reviews/ProbationReview'
 import TasksPage from './features/tasks/Tasks'
 import TasksArchivePage from './features/tasks/TasksArchive'
@@ -36,6 +35,7 @@ import HrClaimsPage from './features/hr/HrClaims'
 import SchedulePage from './features/schedule/Schedule'
 import FeedbackPage from './features/feedback/FeedbackPage'
 import OrgChartPage from './features/orgchart/OrgChart'
+import ConfirmationPage from './features/confirmation/ConfirmationPage'
 import SuppliersPage from './features/procurement/Suppliers'
 import ItemsPage from './features/procurement/Items'
 import ItemDetailPage from './features/procurement/ItemDetail'
@@ -180,10 +180,10 @@ function AppRoutes() {
       />
 
       <Route
-        path="/team/missions"
+        path="/team/confirmation"
         element={
-          <ProtectedRoute requireCap="manage_missions">
-            <AppLayout><MissionsPage /></AppLayout>
+          <ProtectedRoute requireCap="conduct_reviews">
+            <AppLayout><ConfirmationPage /></AppLayout>
           </ProtectedRoute>
         }
       />
@@ -257,6 +257,7 @@ function AppRoutes() {
       />
 
       <Route path="/missions" element={<Navigate to="/profile" replace />} />
+      <Route path="/team/missions" element={<Navigate to="/team" replace />} />
 
       <Route
         path="/hr/attendance"
