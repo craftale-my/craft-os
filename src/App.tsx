@@ -36,6 +36,7 @@ import HrClaimsPage from './features/hr/HrClaims'
 import SchedulePage from './features/schedule/Schedule'
 import FeedbackPage from './features/feedback/FeedbackPage'
 import OrgChartPage from './features/orgchart/OrgChart'
+import ConfirmationPage from './features/confirmation/ConfirmationPage'
 import SuppliersPage from './features/procurement/Suppliers'
 import ItemsPage from './features/procurement/Items'
 import ItemDetailPage from './features/procurement/ItemDetail'
@@ -175,6 +176,15 @@ function AppRoutes() {
         element={
           <ProtectedRoute requireCap="view_team">
             <AppLayout><TasksArchivePage /></AppLayout>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/team/confirmation"
+        element={
+          <ProtectedRoute requireCap="conduct_reviews">
+            <AppLayout><ConfirmationPage /></AppLayout>
           </ProtectedRoute>
         }
       />
