@@ -172,6 +172,8 @@ export interface Staff {
   gender: string | null
   branch: string | null
   employment_type: string | null
+  /** False = not on the roster; never counted as a schedule gap. */
+  needs_schedule?: boolean
   working_experience: string | null
   education: string | null
   // management fields
@@ -857,8 +859,8 @@ export const SCHEDULE_LEAVE_LABELS: Partial<Record<ScheduleLeaveType, string>> =
 }
 
 /** Monday of the Mon–Sun week containing `date` (YYYY-MM-DD), as YYYY-MM-DD.
- *  Matches Postgres `date_trunc('week', …)`, which the one-rest-day-per-week
- *  index uses. */
+ *  Matches Postgres `date_trunc('week', …)`, which the rest-day limit
+ *  trigger uses. */
 export function weekStartOf(date: string): string {
   const d = new Date(`${date}T00:00:00Z`)
   const dow = d.getUTCDay()
@@ -866,17 +868,103 @@ export function weekStartOf(date: string): string {
   return d.toISOString().slice(0, 10)
 }
 
-/** Each staff member gets at most one rest day per Mon–Sun week. Returns the
- *  date of a rest day already scheduled in `date`'s week (other than `date`
- *  itself), or null if a rest day may be placed on `date`. */
-export function otherRestDayInWeek(
+/** Rest days already scheduled in `date`'s Mon–Sun week, other than on
+ *  `date` itself, sorted. */
+export function otherRestDaysInWeek(
   shifts: Pick<ScheduledShift, 'date' | 'leave_type'>[],
   date: string,
-): string | null {
+): string[] {
   const week = weekStartOf(date)
-  const hit = shifts.find(s =>
-    s.leave_type === 'rest_day' && s.date !== date && weekStartOf(s.date) === week)
-  return hit?.date ?? null
+  return shifts
+    .filter(s => s.leave_type === 'rest_day' && s.date !== date && weekStartOf(s.date) === week)
+    .map(s => s.date)
+    .sort()
+}
+
+/** False for people kept off the roster (owner, office, bot accounts). */
+export function needsSchedule(staff: Pick<Staff, 'needs_schedule'>): boolean {
+  return staff.needs_schedule !== false
+}
+
+/** A request to move one week's Rest Day to the next week. A manager approves
+ *  it; while approved and the week really has no Rest Day, the next week may
+ *  have two. */
+export interface RestDayMove {
+  id: string
+  staff_id: string
+  from_week: string          // Monday, YYYY-MM-DD
+  reason: string
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  requested_by: string | null
+  requested_at: string
+  decided_by: string | null
+  decided_at: string | null
+  decision_note: string | null
+}
+
+function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
+export interface RestDayStatus {
+  /** Rest Days scheduled this week. */
+  used: number
+  /** Rest Days allowed this week: 1, or 2 when last week's was moved here. */
+  allowed: number
+  /** This week's move request, if pending or approved. */
+  moveOut: RestDayMove | null
+  /** Last week's Rest Day was moved here (approved, and last week has none). */
+  movedIn: boolean
+  /** No Rest Day this week and none moved away by an approved request. */
+  missing: boolean
+  /** A moved-in Rest Day is still to be scheduled this week. */
+  owed: boolean
+}
+
+/** Rest-day state of one staff member for the Mon–Sun week starting
+ *  `weekStart`. `shifts` must cover last week and this week. Mirrors the
+ *  database's rest_day_allowance(). */
+export function restDayStatus(
+  staffId: string,
+  weekStart: string,
+  shifts: Pick<ScheduledShift, 'staff_id' | 'date' | 'leave_type'>[],
+  moves: Pick<RestDayMove, 'staff_id' | 'from_week' | 'status'>[],
+): RestDayStatus {
+  const prevWeek = addDays(weekStart, -7)
+  const restIn = (week: string) => shifts.filter(s =>
+    s.staff_id === staffId && s.leave_type === 'rest_day' && weekStartOf(s.date) === week).length
+  const live = (week: string) => moves.find(m =>
+    m.staff_id === staffId && m.from_week === week && (m.status === 'pending' || m.status === 'approved')) ?? null
+  const used = restIn(weekStart)
+  const prevMove = live(prevWeek)
+  const movedIn = prevMove?.status === 'approved' && restIn(prevWeek) === 0
+  const allowed = movedIn ? 2 : 1
+  const moveOut = live(weekStart) as RestDayMove | null
+  return {
+    used,
+    allowed,
+    moveOut,
+    movedIn,
+    missing: used === 0 && moveOut?.status !== 'approved',
+    owed: movedIn && used < 2,
+  }
+}
+
+/** Days with nothing scheduled for a rostered staff member. Every day must
+ *  hold a shift, a Rest Day or a leave — an empty day is a gap, not "Off". */
+export function scheduleGaps(
+  staff: Pick<Staff, 'id' | 'needs_schedule'>[],
+  shiftMap: Record<string, Record<string, unknown>>,
+  dates: string[],
+): { staffId: string; date: string }[] {
+  const gaps: { staffId: string; date: string }[] = []
+  for (const s of staff) {
+    if (!needsSchedule(s)) continue
+    for (const d of dates) if (!shiftMap[s.id]?.[d]) gaps.push({ staffId: s.id, date: d })
+  }
+  return gaps
 }
 
 /** A schedule-assigned leave writes an attendance row (status on_leave).
