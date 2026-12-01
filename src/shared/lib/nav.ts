@@ -52,6 +52,7 @@ export const NAV: NavEntry[] = [
     children: [
       { id: 'directory',    label: 'Directory', to: '/team',          activePaths: ['/team', '/staff/'], cap: 'view_team' },
       { id: 'org-chart',    label: 'Org Chart', to: '/org-chart' },
+      { id: 'confirmation', label: 'Confirmation', to: '/team/confirmation', cap: ['view_team', 'conduct_reviews'] },
       { id: 'team-reviews', label: 'Reviews',   to: '/team/reviews',  activePaths: ['/team/reviews', '/probation/'], cap: ['view_team', 'conduct_reviews'] },
       { id: 'team-missions',label: 'Missions',  to: '/team/missions', cap: ['view_team', 'manage_missions'] },
     ],
