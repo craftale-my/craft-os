@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus } from './index'
+import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, phDayLabel } from './index'
 
 describe('shouldClearLeaveAttendance', () => {
   it('returns false when there is no attendance row', () => {
@@ -132,5 +132,19 @@ describe('scheduleGaps', () => {
   it('is empty when every day holds something', () => {
     const map = { a: { '2026-11-30': {}, '2026-12-01': {} } }
     expect(scheduleGaps([{ id: 'a' }], map, dates)).toEqual([])
+  })
+})
+
+describe('phDayLabel', () => {
+  it('names the holiday from the credit reason', () => {
+    expect(phDayLabel({ reason: 'Deepavali 20 Oct', granted_at: '2026-10-21T02:00:00Z' })).toBe('PH · Deepavali 20 Oct')
+  })
+
+  it('falls back to the grant date when the credit has no reason', () => {
+    expect(phDayLabel({ reason: null, granted_at: '2026-10-21T02:00:00Z' })).toBe('PH · credit granted 21 Oct')
+  })
+
+  it('marks days saved before credits were linked', () => {
+    expect(phDayLabel(null)).toBe('PH Replacement · no credit linked')
   })
 })
