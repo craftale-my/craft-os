@@ -758,7 +758,20 @@ export interface PhReplacement {
   reason: string | null
   status: 'available' | 'used' | 'expired'
   used_in_leave_request_id: string | null
+  /** Schedule day that used this credit (Public Holiday Replacement). */
+  used_in_scheduled_shift_id?: string | null
+  used_on?: string | null
   created_at: string
+}
+
+/** What a schedule's Public Holiday Replacement day shows: which holiday its
+ *  credit was for. Days saved before credits were linked have none. */
+export function phDayLabel(credit: Pick<PhReplacement, 'reason' | 'granted_at'> | null | undefined): string {
+  if (!credit) return 'PH Replacement · no credit linked'
+  const reason = credit.reason?.trim()
+  if (reason) return `PH · ${reason}`
+  const granted = new Date(credit.granted_at).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })
+  return `PH · credit granted ${granted}`
 }
 
 export type ClaimType = 'transport' | 'parking' | 'meal' | 'medical' | 'phone' | 'uniform' | 'other'
@@ -828,6 +841,9 @@ export interface ScheduledShift {
   staff_id: string
   shift_type_id: string | null
   leave_type: ScheduleLeaveType | null
+  /** PH credit used by a public_holiday day; null on other days and on PH
+   *  days saved before credits were linked. Optional for older fixtures. */
+  ph_replacement_id?: string | null
   branch_id: string | null
   date: string
   status: 'scheduled' | 'confirmed' | 'swapped' | 'cancelled'

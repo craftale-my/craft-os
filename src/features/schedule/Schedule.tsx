@@ -2,8 +2,8 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
 import { useCan } from '../../shared/lib/permissions'
-import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus } from '../../shared/types'
-import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance } from '../../shared/types'
+import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus, PhReplacement } from '../../shared/types'
+import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, phDayLabel, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance } from '../../shared/types'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
@@ -14,6 +14,30 @@ const OWED_COLOR = '#B7791F'
 // Shifts are coloured by time of day, so red stays reserved for "Not set".
 const MORNING_COLOR = '#C99A1E'
 const NIGHT_COLOR = '#4C5FA8'
+
+type AssignChoice = { shiftTypeId: string | null; leaveType: ScheduleLeaveType | null; phReplacementId?: string | null }
+
+/** PH credits used by the given schedule rows, by id. */
+function usePhCredits(shifts: ScheduledShift[]): Record<string, PhReplacement> {
+  const [credits, setCredits] = useState<Record<string, PhReplacement>>({})
+  const ids = [...new Set(shifts.map(s => s.ph_replacement_id).filter((x): x is string => !!x))].sort()
+  const key = ids.join(',')
+  useEffect(() => {
+    if (ids.length === 0) { setCredits({}); return }
+    supabase.from('ph_replacements').select('*').in('id', ids).then(({ data }) => {
+      setCredits(Object.fromEntries(((data as PhReplacement[]) ?? []).map(c => [c.id, c])))
+    })
+  }, [key])
+  return credits
+}
+
+/** Label for a leave day on the schedule. */
+function leaveLabel(shift: ScheduledShift, credits: Record<string, PhReplacement>): string {
+  if (shift.leave_type === 'public_holiday') {
+    return phDayLabel(shift.ph_replacement_id ? credits[shift.ph_replacement_id] : null)
+  }
+  return SCHEDULE_LEAVE_LABELS[shift.leave_type as ScheduleLeaveType] ?? ''
+}
 
 /** Morning for shifts starting before noon, night for the rest. */
 function shiftColor(st: Pick<ShiftType, 'start_time'>): string {
@@ -99,9 +123,21 @@ function AssignModal({
   restDaysTaken: string[]
   /** 1, or 2 when last week's Rest Day was moved to this week. */
   restDaysAllowed: number
-  onAssign: (a: { shiftTypeId: string | null; leaveType: ScheduleLeaveType | null }) => void
+  onAssign: (a: AssignChoice) => void
   onClose: () => void
 }) {
+  const [phCredits, setPhCredits] = useState<PhReplacement[] | null>(null)
+  const [phOpen, setPhOpen] = useState(current?.leave_type === 'public_holiday')
+  const dateStr = toDateStr(date)
+  useEffect(() => {
+    // Available credits, plus the one this day already uses.
+    supabase.from('ph_replacements').select('*').eq('staff_id', staff.id)
+      .order('expires_at')
+      .then(({ data }) => {
+        const all = (data as PhReplacement[]) ?? []
+        setPhCredits(all.filter(c => c.status === 'available' || c.id === current?.ph_replacement_id))
+      })
+  }, [staff.id, current?.ph_replacement_id])
   const active = shiftTypes.filter(st => st.is_active)
   const isRestDay = current?.leave_type === 'rest_day'
   const limit = restDaysAllowed
@@ -198,6 +234,53 @@ function AssignModal({
             <div className="space-y-1">
               {SCHEDULE_LEAVE_OPTIONS.map(opt => {
                 const isSelected = current?.leave_type === opt.type
+                if (opt.type === 'public_holiday') {
+                  return (
+                    <div key={opt.type} className="rounded-xl" style={isSelected
+                      ? { background: '#8B735518', border: '1px solid #8B735560' }
+                      : { background: '#F9F4EE', border: '1px dashed #D4C5B0' }}>
+                      <button
+                        onClick={() => setPhOpen(v => !v)}
+                        className="w-full text-left px-3 py-2 flex items-center justify-between"
+                      >
+                        <div>
+                          <p className="text-sm font-semibold" style={{ color: isSelected ? '#8B7355' : '#3D2410' }}>{opt.label}</p>
+                          <p className="text-xs text-brown-faint">
+                            {phCredits === null ? 'Loading credits…'
+                              : phCredits.length === 0 ? 'No PH credits. Grant one in HR → Leave first.'
+                              : `Pick which holiday it replaces (${phCredits.length} credit${phCredits.length === 1 ? '' : 's'})`}
+                          </p>
+                        </div>
+                        {isSelected && <span className="text-xs font-bold" style={{ color: '#8B7355' }}>✓</span>}
+                      </button>
+                      {phOpen && phCredits && phCredits.length > 0 && (
+                        <div className="px-2 pb-2 space-y-1">
+                          {phCredits.map(c => {
+                            const chosen = current?.ph_replacement_id === c.id
+                            const expired = c.expires_at < dateStr
+                            return (
+                              <button
+                                key={c.id}
+                                disabled={expired}
+                                onClick={() => onAssign({ shiftTypeId: null, leaveType: 'public_holiday', phReplacementId: c.id })}
+                                className="w-full text-left px-3 py-1.5 rounded-lg bg-white border flex items-center justify-between disabled:opacity-50 disabled:cursor-not-allowed"
+                                style={{ borderColor: chosen ? '#8B735580' : '#E8DDD0' }}
+                              >
+                                <span>
+                                  <span className="block text-xs font-semibold text-brown-dark">{phDayLabel(c).replace(/^PH · /, '')}</span>
+                                  <span className="block text-[11px] text-brown-faint">
+                                    {expired ? `Expired ${fmtShortDate(c.expires_at)} — before this day` : `Use by ${fmtShortDate(c.expires_at)}`}
+                                  </span>
+                                </span>
+                                {chosen && <span className="text-xs font-bold" style={{ color: '#8B7355' }}>✓</span>}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                }
                 return (
                   <button
                     key={opt.type}
@@ -463,6 +546,7 @@ function WeekView({
   restStatus,
   pendingCount,
   onOpenPending,
+  phCredits,
   saving,
 }: {
   allStaff: Staff[]
@@ -479,6 +563,7 @@ function WeekView({
   /** Pending move requests a manager can decide; null when the viewer cannot approve. */
   pendingCount: number | null
   onOpenPending: () => void
+  phCredits: Record<string, PhReplacement>
   saving: boolean
 }) {
   const [gapsOnly, setGapsOnly] = useState(false)
@@ -656,7 +741,10 @@ function WeekView({
                             className="rounded-lg leading-tight px-2 py-1"
                             style={{ background: '#8B735515', border: '1px dashed #8B735560', color: '#8B7355' }}
                           >
-                            <p className="font-semibold text-[10px]">🌴 {SCHEDULE_LEAVE_LABELS[leave]}</p>
+                            <p className="font-semibold text-[10px] max-w-[140px] truncate" title={leaveLabel(shift!, phCredits)}
+                              style={leave === 'public_holiday' && !shift?.ph_replacement_id ? { color: OWED_COLOR } : undefined}>
+                              🌴 {leaveLabel(shift!, phCredits)}
+                            </p>
                           </div>
                         ) : (
                           rostered ? (
@@ -703,6 +791,7 @@ function WeekView({
 // ─── Day view ─────────────────────────────────────────────────────────────────
 
 function DayView({
+  phCredits,
   allStaff,
   shiftTypes,
   selectedDay,
@@ -718,6 +807,7 @@ function DayView({
   weekDays: Date[]
   shiftMap: Record<string, Record<string, ScheduledShift>>
   onCellClick: (staff: Staff, date: Date) => void
+  phCredits: Record<string, PhReplacement>
 }) {
   const ds = toDateStr(selectedDay)
   const dayShifts = shiftMap
@@ -725,7 +815,7 @@ function DayView({
   // Group staff by shift type for this day
   const grouped: Record<string, Staff[]> = {}
   const unassigned: Staff[] = []
-  const onLeave: { staff: Staff; leave: ScheduleLeaveType }[] = []
+  const onLeave: { staff: Staff; shift: ScheduledShift }[] = []
   const resting: Staff[] = []
 
   allStaff.forEach(s => {
@@ -733,7 +823,7 @@ function DayView({
     if (shift?.leave_type === 'rest_day') {
       resting.push(s)
     } else if (shift?.leave_type) {
-      onLeave.push({ staff: s, leave: shift.leave_type })
+      onLeave.push({ staff: s, shift })
     } else if (shift?.shift_type_id) {
       const key = shift.shift_type_id
       if (!grouped[key]) grouped[key] = []
@@ -849,12 +939,12 @@ function DayView({
             <p className="text-sm font-bold" style={{ color: '#8B7355' }}>On Leave ({onLeave.length})</p>
           </div>
           <div className="divide-y divide-[#F0E8DC]">
-            {onLeave.map(({ staff: s, leave }) => (
+            {onLeave.map(({ staff: s, shift }) => (
               <div key={s.id} className="flex items-center gap-3 px-4 py-2.5">
                 <Avatar name={s.name} avatar={s.avatar} size="sm" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-brown-dark">{s.name}</p>
-                  <p className="text-xs" style={{ color: '#8B7355' }}>🌴 {SCHEDULE_LEAVE_LABELS[leave]}</p>
+                  <p className="text-xs" style={{ color: '#8B7355' }}>🌴 {leaveLabel(shift, phCredits)}</p>
                 </div>
                 <button
                   onClick={() => onCellClick(s, selectedDay)}
@@ -904,6 +994,7 @@ function MyScheduleView({
   shiftTypes: ShiftType[]
 }) {
   const [myShifts, setMyShifts] = useState<ScheduledShift[]>([])
+  const myPhCredits = usePhCredits(myShifts)
 
   useEffect(() => {
     const today = toDateStr(new Date())
@@ -994,7 +1085,7 @@ function MyScheduleView({
                         </p>
                       ) : s.leave_type ? (
                         <p className="text-xs mt-0.5" style={{ color: '#8B7355' }}>
-                          🌴 {SCHEDULE_LEAVE_LABELS[s.leave_type]}
+                          🌴 {leaveLabel(s, myPhCredits)}
                         </p>
                       ) : (
                         <p className="text-xs text-brown-faint mt-0.5">Unknown shift</p>
@@ -1119,6 +1210,7 @@ export default function SchedulePage() {
     return otherRestDaysInWeek(Object.values(shiftMap[staffId] ?? {}), ds)
   }
 
+  const phCredits = usePhCredits(weekShifts)
   const weekStartStr = toDateStr(weekStart)
   function restStatusFor(staffId: string): RestDayStatus {
     return restDayStatus(staffId, weekStartStr, weekShifts, moves)
@@ -1160,7 +1252,7 @@ export default function SchedulePage() {
   const staffById: Record<string, Staff> = Object.fromEntries(allStaff.map(s => [s.id, s]))
   const rulesTarget = rulesTargetId ? staffById[rulesTargetId] ?? null : null
 
-  async function assignShift({ shiftTypeId, leaveType }: { shiftTypeId: string | null; leaveType: ScheduleLeaveType | null }) {
+  async function assignShift({ shiftTypeId, leaveType, phReplacementId }: AssignChoice) {
     if (!assignTarget || !staff) return
     const staffId = assignTarget.staff.id
     const ds = toDateStr(assignTarget.date)
@@ -1184,6 +1276,7 @@ export default function SchedulePage() {
         staff_id: staffId,
         shift_type_id: shiftTypeId,
         leave_type: leaveType,
+        ph_replacement_id: leaveType === 'public_holiday' ? phReplacementId ?? null : null,
         date: ds,
         status: 'scheduled',
         created_by: staff.id,
@@ -1335,10 +1428,12 @@ export default function SchedulePage() {
                 restStatus={restStatusFor}
                 pendingCount={canApprove ? pendingMoves.length : null}
                 onOpenPending={() => setShowPending(true)}
+                phCredits={phCredits}
                 saving={saving}
               />
             ) : (
               <DayView
+                phCredits={phCredits}
                 allStaff={scopedStaff}
                 shiftTypes={shiftTypes}
                 selectedDay={selectedDay}
