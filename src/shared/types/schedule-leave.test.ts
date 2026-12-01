@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDaysInWeek, restDayLimit, needsSchedule, scheduleGaps } from './index'
+import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus } from './index'
 
 describe('shouldClearLeaveAttendance', () => {
   it('returns false when there is no attendance row', () => {
@@ -71,16 +71,52 @@ describe('otherRestDaysInWeek', () => {
   })
 })
 
-describe('restDayLimit / needsSchedule', () => {
-  it('defaults to one rest day and on the roster', () => {
-    expect(restDayLimit({})).toBe(1)
+describe('needsSchedule', () => {
+  it('defaults to on the roster', () => {
     expect(needsSchedule({})).toBe(true)
+    expect(needsSchedule({ needs_schedule: false })).toBe(false)
+  })
+})
+
+describe('restDayStatus', () => {
+  const W = '2026-12-07'
+  const rest = (date: string) => ({ staff_id: 'a', date, leave_type: 'rest_day' as const })
+  const move = (from_week: string, status: 'pending' | 'approved' | 'rejected' | 'cancelled') =>
+    ({ staff_id: 'a', from_week, status })
+
+  it('flags a week with no rest day', () => {
+    const r = restDayStatus('a', W, [], [])
+    expect(r).toMatchObject({ used: 0, allowed: 1, missing: true, movedIn: false, owed: false })
   })
 
-  it('reads the staff settings', () => {
-    expect(restDayLimit({ rest_days_per_week: 2 })).toBe(2)
-    expect(restDayLimit({ rest_days_per_week: 0 })).toBe(0)
-    expect(needsSchedule({ needs_schedule: false })).toBe(false)
+  it('is fine with one rest day', () => {
+    expect(restDayStatus('a', W, [rest('2026-12-09')], [])).toMatchObject({ used: 1, missing: false })
+  })
+
+  it('a pending move does not excuse the week', () => {
+    const r = restDayStatus('a', W, [], [move(W, 'pending')])
+    expect(r.missing).toBe(true)
+    expect(r.moveOut?.status).toBe('pending')
+  })
+
+  it('an approved move excuses the week', () => {
+    expect(restDayStatus('a', W, [], [move(W, 'approved')]).missing).toBe(false)
+  })
+
+  it('next week gets two and is owed one until both are scheduled', () => {
+    const moves = [move('2026-11-30', 'approved')]
+    expect(restDayStatus('a', W, [rest('2026-12-08')], moves)).toMatchObject({ allowed: 2, movedIn: true, owed: true })
+    expect(restDayStatus('a', W, [rest('2026-12-08'), rest('2026-12-10')], moves)).toMatchObject({ owed: false })
+  })
+
+  it('the move stops counting once last week has a rest day again', () => {
+    const r = restDayStatus('a', W, [rest('2026-12-01')], [move('2026-11-30', 'approved')])
+    expect(r).toMatchObject({ allowed: 1, movedIn: false })
+  })
+
+  it('ignores rejected moves and other staff', () => {
+    expect(restDayStatus('a', W, [], [move('2026-11-30', 'rejected')]).allowed).toBe(1)
+    expect(restDayStatus('b', W, [], [move('2026-11-30', 'approved')]).allowed).toBe(1)
   })
 })
 

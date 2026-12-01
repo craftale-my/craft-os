@@ -2,14 +2,15 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
 import { useCan } from '../../shared/lib/permissions'
-import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance } from '../../shared/types'
-import { BRANCHES, DEPT_LABELS, DEPT_SHIFT_COLORS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, otherRestDaysInWeek, restDayLimit, needsSchedule, scheduleGaps, shouldClearLeaveAttendance } from '../../shared/types'
+import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus } from '../../shared/types'
+import { BRANCHES, DEPT_LABELS, DEPT_SHIFT_COLORS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance } from '../../shared/types'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
 
 const REST_DAY_COLOR = '#3D7A50'
 const GAP_COLOR = '#B4442C'
+const OWED_COLOR = '#B7791F'
 
 // ─── Date utilities ───────────────────────────────────────────────────────────
 
@@ -78,6 +79,7 @@ function AssignModal({
   shiftTypes,
   current,
   restDaysTaken,
+  restDaysAllowed,
   onAssign,
   onClose,
 }: {
@@ -87,12 +89,14 @@ function AssignModal({
   current: ScheduledShift | null
   /** Rest days already scheduled elsewhere this week. */
   restDaysTaken: string[]
+  /** 1, or 2 when last week's Rest Day was moved to this week. */
+  restDaysAllowed: number
   onAssign: (a: { shiftTypeId: string | null; leaveType: ScheduleLeaveType | null }) => void
   onClose: () => void
 }) {
   const active = shiftTypes.filter(st => st.is_active)
   const isRestDay = current?.leave_type === 'rest_day'
-  const limit = restDayLimit(staff)
+  const limit = restDaysAllowed
   const restDayFull = !isRestDay && restDaysTaken.length >= limit
 
   // Group by department
@@ -133,11 +137,9 @@ function AssignModal({
                   {REST_DAY_LABEL}
                 </p>
                 <p className="text-xs text-brown-faint">
-                  {limit === 0
-                    ? 'No rest days set for this staff member'
-                    : restDayFull
+                  {restDayFull
                     ? `Already has ${restDaysTaken.length} this week (${restDaysTaken.map(fmtShortDate).join(' · ')})`
-                    : `${restDaysTaken.length + (isRestDay ? 1 : 0)} of ${limit} used this week`}
+                    : `${restDaysTaken.length + (isRestDay ? 1 : 0)} of ${limit} used this week${limit > 1 ? ' (1 moved from last week)' : ''}`}
                 </p>
               </div>
               {isRestDay && <span className="text-xs font-bold" style={{ color: REST_DAY_COLOR }}>✓</span>}
@@ -222,26 +224,45 @@ function AssignModal({
   )
 }
 
-// ─── Staff schedule rules modal ───────────────────────────────────────────────
+// ─── Staff modal: roster switch + rest-day move ───────────────────────────────
 
-function StaffRulesModal({
+function fmtWeek(weekStart: string): string {
+  const d = new Date(weekStart + 'T00:00:00')
+  return d.toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })
+}
+
+function StaffModal({
   staff,
-  onSave,
+  weekStart,
+  status,
+  onSaveRoster,
+  onRequestMove,
+  onCancelMove,
   onClose,
 }: {
   staff: Staff
-  onSave: (rules: { rest_days_per_week: number; needs_schedule: boolean }) => Promise<string | null>
+  weekStart: string
+  status: RestDayStatus
+  onSaveRoster: (onRoster: boolean) => Promise<string | null>
+  onRequestMove: (reason: string) => Promise<string | null>
+  onCancelMove: (id: string) => Promise<string | null>
   onClose: () => void
 }) {
-  const [restDays, setRestDays] = useState(restDayLimit(staff))
-  const [onRoster, setOnRoster] = useState(needsSchedule(staff))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [reason, setReason] = useState('')
+  const onRoster = needsSchedule(staff)
+  const move = status.moveOut
+  const weekOver = (() => {
+    const end = new Date(weekStart + 'T00:00:00')
+    end.setDate(end.getDate() + 6)
+    return toDateStr(end) < toDateStr(new Date())
+  })()
 
-  async function save() {
+  async function run(fn: () => Promise<string | null>) {
     setBusy(true)
     setError('')
-    const err = await onSave({ rest_days_per_week: restDays, needs_schedule: onRoster })
+    const err = await fn()
     setBusy(false)
     if (err) setError(err)
   }
@@ -252,46 +273,166 @@ function StaffRulesModal({
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#F0E8DC]">
           <div>
             <p className="font-bold text-brown-dark text-sm">{staff.name}</p>
-            <p className="text-xs text-brown-faint">Schedule rules</p>
+            <p className="text-xs text-brown-faint">Week of {fmtWeek(weekStart)}</p>
           </div>
           <button onClick={onClose} className="p-1 text-brown-faint hover:text-brown-dark">
             <X size={20} />
           </button>
         </div>
-        <div className="px-5 py-4 space-y-4">
-          <label className="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={onRoster}
-              onChange={e => setOnRoster(e.target.checked)}
-              className="mt-0.5 accent-[#C4813A]"
-            />
-            <span>
-              <span className="block text-sm font-semibold text-brown-dark">On the schedule</span>
-              <span className="block text-xs text-brown-faint">
-                Every day must hold a shift, a Rest Day or a leave. Turn off for people who are not on the roster.
+        <div className="px-5 py-4 space-y-5 max-h-[70vh] overflow-y-auto">
+          {onRoster && (
+            <section className="space-y-2">
+              <p className="text-sm font-semibold text-brown-dark">Rest day</p>
+              <p className="text-xs text-brown-faint">
+                Everyone on the schedule has one Rest Day each week.
+                {status.movedIn && ' Last week\'s Rest Day was moved here, so this week has two.'}
+              </p>
+              <p className="text-xs font-semibold" style={{ color: status.missing || status.owed ? GAP_COLOR : REST_DAY_COLOR }}>
+                {status.used} of {status.allowed} scheduled this week
+              </p>
+
+              {move ? (
+                <div className="rounded-xl border px-3 py-2.5 space-y-1.5"
+                  style={{ borderColor: move.status === 'approved' ? `${REST_DAY_COLOR}60` : `${OWED_COLOR}60`,
+                           background: move.status === 'approved' ? `${REST_DAY_COLOR}0D` : `${OWED_COLOR}0D` }}>
+                  <p className="text-xs font-semibold" style={{ color: move.status === 'approved' ? REST_DAY_COLOR : OWED_COLOR }}>
+                    {move.status === 'approved' ? 'Moved to next week (approved)' : 'Move to next week: waiting for a manager'}
+                  </p>
+                  <p className="text-xs text-brown-medium">Reason: {move.reason}</p>
+                  {move.status === 'approved' && status.used > 0 && (
+                    <p className="text-xs" style={{ color: GAP_COLOR }}>
+                      This week still has a Rest Day. Remove it, or next week can only have one.
+                    </p>
+                  )}
+                  {!weekOver && (
+                    <button
+                      onClick={() => run(() => onCancelMove(move.id))}
+                      disabled={busy}
+                      className="text-xs text-[#9E4A30] font-medium hover:underline disabled:opacity-60"
+                    >
+                      Withdraw
+                    </button>
+                  )}
+                </div>
+              ) : weekOver ? (
+                <p className="text-xs text-brown-faint">This week is over, so its Rest Day can no longer be moved.</p>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-xs text-brown-faint">
+                    Special case? Ask a manager to move this week&apos;s Rest Day to next week.
+                  </p>
+                  <textarea
+                    value={reason}
+                    onChange={e => setReason(e.target.value)}
+                    rows={2}
+                    placeholder="Reason, e.g. short-staffed for an event"
+                    className="w-full px-3 py-2 rounded-lg border border-[#D4C5B0] bg-white text-sm text-brown-dark focus:outline-none"
+                  />
+                  <button
+                    onClick={() => run(async () => {
+                      const err = await onRequestMove(reason)
+                      if (!err) setReason('')
+                      return err
+                    })}
+                    disabled={busy || !reason.trim()}
+                    className="w-full py-2 text-sm font-semibold rounded-xl border disabled:opacity-50"
+                    style={{ color: OWED_COLOR, borderColor: `${OWED_COLOR}80`, background: `${OWED_COLOR}0D` }}
+                  >
+                    Ask to move to next week
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          <section className="pt-1 border-t border-[#F0E8DC]">
+            <label className="flex items-start gap-3 cursor-pointer pt-3">
+              <input
+                type="checkbox"
+                checked={onRoster}
+                disabled={busy}
+                onChange={e => run(() => onSaveRoster(e.target.checked))}
+                className="mt-0.5 accent-[#C4813A]"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-brown-dark">On the schedule</span>
+                <span className="block text-xs text-brown-faint">
+                  Every day must hold a shift, a Rest Day or a leave. Turn off for people who are not on the roster.
+                </span>
               </span>
-            </span>
-          </label>
-          <label className="block">
-            <span className="block text-sm font-semibold text-brown-dark mb-1">Rest days per week</span>
-            <select
-              value={restDays}
-              onChange={e => setRestDays(Number(e.target.value))}
-              disabled={!onRoster}
-              className="w-full px-3 py-2 rounded-lg border border-[#D4C5B0] bg-white text-sm text-brown-dark focus:outline-none disabled:opacity-50"
-            >
-              {[0, 1, 2, 3, 4, 5, 6, 7].map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
+            </label>
+          </section>
+
           {error && <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
-          <button
-            onClick={save}
-            disabled={busy}
-            className="w-full py-2.5 text-sm font-semibold text-white bg-[#C4813A] rounded-xl hover:opacity-90 disabled:opacity-60"
-          >
-            {busy ? 'Saving…' : 'Save'}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Pending rest-day moves (managers) ────────────────────────────────────────
+
+function PendingMovesModal({
+  moves,
+  staffById,
+  onDecide,
+  onClose,
+}: {
+  moves: RestDayMove[]
+  staffById: Record<string, Staff>
+  onDecide: (id: string, approve: boolean) => Promise<string | null>
+  onClose: () => void
+}) {
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [error, setError] = useState('')
+
+  async function decide(id: string, approve: boolean) {
+    setBusyId(id)
+    setError('')
+    const err = await onDecide(id, approve)
+    setBusyId(null)
+    if (err) setError(err)
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50">
+      <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#F0E8DC]">
+          <p className="font-bold text-brown-dark text-sm">Rest day moves to approve</p>
+          <button onClick={onClose} className="p-1 text-brown-faint hover:text-brown-dark">
+            <X size={20} />
           </button>
+        </div>
+        <div className="px-5 py-4 space-y-3 max-h-[70vh] overflow-y-auto">
+          {moves.length === 0 && <p className="text-sm text-brown-faint">Nothing waiting.</p>}
+          {moves.map(m => (
+            <div key={m.id} className="rounded-xl border border-[#E8DDD0] px-3 py-2.5 space-y-1.5">
+              <p className="text-sm font-semibold text-brown-dark">{staffById[m.staff_id]?.name ?? 'Staff member'}</p>
+              <p className="text-xs text-brown-medium">
+                Week of {fmtWeek(m.from_week)} → next week
+                {m.requested_by && staffById[m.requested_by] ? ` · asked by ${staffById[m.requested_by].name}` : ''}
+              </p>
+              <p className="text-xs text-brown-faint">Reason: {m.reason}</p>
+              <div className="flex gap-2 pt-1">
+                <button
+                  onClick={() => decide(m.id, true)}
+                  disabled={busyId === m.id}
+                  className="flex-1 py-1.5 text-xs font-semibold text-white rounded-lg disabled:opacity-60"
+                  style={{ background: REST_DAY_COLOR }}
+                >
+                  Approve
+                </button>
+                <button
+                  onClick={() => decide(m.id, false)}
+                  disabled={busyId === m.id}
+                  className="flex-1 py-1.5 text-xs font-semibold text-[#9E4A30] border border-[#F0C5B8] bg-[#FDF3F0] rounded-lg disabled:opacity-60"
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          ))}
+          {error && <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
         </div>
       </div>
     </div>
@@ -311,6 +452,9 @@ function WeekView({
   setFilterDept,
   onCellClick,
   onStaffClick,
+  restStatus,
+  pendingCount,
+  onOpenPending,
   saving,
 }: {
   allStaff: Staff[]
@@ -323,6 +467,10 @@ function WeekView({
   setFilterDept: (v: string) => void
   onCellClick: (staff: Staff, date: Date) => void
   onStaffClick: (staff: Staff) => void
+  restStatus: (staffId: string) => RestDayStatus
+  /** Pending move requests a manager can decide; null when the viewer cannot approve. */
+  pendingCount: number | null
+  onOpenPending: () => void
   saving: boolean
 }) {
   const [gapsOnly, setGapsOnly] = useState(false)
@@ -345,7 +493,9 @@ function WeekView({
   })
   const dateStrs = weekDays.map(toDateStr)
   const gaps = scheduleGaps(filteredStaff, shiftMap, dateStrs)
-  const gapStaff = new Set(gaps.map(g => g.staffId))
+  const noRest = filteredStaff.filter(s => needsSchedule(s) && restStatus(s.id).missing && !restStatus(s.id).owed)
+  const owed = filteredStaff.filter(s => needsSchedule(s) && restStatus(s.id).owed)
+  const gapStaff = new Set([...gaps.map(g => g.staffId), ...noRest.map(s => s.id), ...owed.map(s => s.id)])
   const offRoster = filteredStaff.filter(s => !needsSchedule(s))
   const visibleStaff = filteredStaff.filter(s => {
     if (!needsSchedule(s)) return showOffRoster && !gapsOnly
@@ -370,7 +520,7 @@ function WeekView({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {gaps.length > 0 ? (
+        {gaps.length > 0 || noRest.length > 0 || owed.length > 0 ? (
           <button
             onClick={() => setGapsOnly(v => !v)}
             className="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors"
@@ -378,7 +528,11 @@ function WeekView({
               ? { background: GAP_COLOR, color: '#fff', border: `1px solid ${GAP_COLOR}` }
               : { background: `${GAP_COLOR}12`, color: GAP_COLOR, border: `1px solid ${GAP_COLOR}50` }}
           >
-            {gaps.length} {gaps.length === 1 ? 'day' : 'days'} not set · {gapStaff.size} staff
+            {[
+              gaps.length > 0 && `${gaps.length} ${gaps.length === 1 ? 'day' : 'days'} not set`,
+              noRest.length > 0 && `${noRest.length} without a rest day`,
+              owed.length > 0 && `${owed.length} owed a rest day`,
+            ].filter(Boolean).join(' · ')}
             {gapsOnly ? ' · Show all' : ' · Show only these'}
           </button>
         ) : (
@@ -388,6 +542,15 @@ function WeekView({
           >
             Week fully scheduled
           </span>
+        )}
+        {pendingCount !== null && pendingCount > 0 && (
+          <button
+            onClick={onOpenPending}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold"
+            style={{ background: `${OWED_COLOR}12`, color: OWED_COLOR, border: `1px solid ${OWED_COLOR}60` }}
+          >
+            {pendingCount} rest day {pendingCount === 1 ? 'move' : 'moves'} to approve
+          </button>
         )}
         {offRoster.length > 0 && !gapsOnly && (
           <button
@@ -428,23 +591,29 @@ function WeekView({
                 <td colSpan={8} className="text-center py-8 text-brown-faint">No staff found.</td>
               </tr>
             )}
-            {visibleStaff.map((s, i) => (
+            {visibleStaff.map((s, i) => {
+              const rs = needsSchedule(s) ? restStatus(s.id) : null
+              const note = !needsSchedule(s) ? { text: 'Not on schedule', color: undefined }
+                : rs?.moveOut?.status === 'approved' ? { text: 'Rest day → next week', color: REST_DAY_COLOR }
+                : rs?.owed ? { text: rs.used === 0 ? 'No rest day · 2 due' : 'Owed 1 rest day', color: OWED_COLOR }
+                : rs?.missing && rs.moveOut ? { text: 'No rest day · move pending', color: OWED_COLOR }
+                : rs?.missing ? { text: 'No rest day', color: GAP_COLOR }
+                : null
+              return (
               <tr key={s.id} className={i > 0 ? 'border-t border-[#F0E8DC]' : ''}>
                 <td className="px-3 py-2 sticky left-0 bg-white">
                   <button
                     onClick={() => onStaffClick(s)}
-                    title="Schedule rules"
+                    title="Rest day and schedule settings"
                     className="flex items-center gap-2 text-left rounded-lg hover:bg-[#F5EDE0] -mx-1 px-1 py-0.5"
                   >
                     <Avatar name={s.name} avatar={s.avatar} size="sm" />
                     <div className="min-w-0">
                       <p className="font-medium text-brown-dark truncate max-w-[90px]">{s.name}</p>
-                      <p className="text-[10px] text-brown-faint truncate">
-                        {s.branch?.split(' ')[0] ?? '—'}
-                        {!needsSchedule(s)
-                          ? ' · Not on schedule'
-                          : restDayLimit(s) !== 1 ? ` · ${restDayLimit(s)} rest days/wk` : ''}
-                      </p>
+                      <p className="text-[10px] text-brown-faint truncate">{s.branch?.split(' ')[0] ?? '—'}</p>
+                      {note && (
+                        <p className="text-[10px] font-semibold truncate max-w-[120px]" style={{ color: note.color }}>{note.text}</p>
+                      )}
                     </div>
                   </button>
                 </td>
@@ -493,7 +662,8 @@ function WeekView({
                   )
                 })}
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
       </div>
@@ -853,7 +1023,10 @@ export default function SchedulePage() {
   const [filterBranch, setFilterBranch] = useState('')
   const [filterDept, setFilterDept] = useState('')
   const [assignTarget, setAssignTarget] = useState<{ staff: Staff; date: Date } | null>(null)
-  const [rulesTarget, setRulesTarget] = useState<Staff | null>(null)
+  const [rulesTargetId, setRulesTargetId] = useState<string | null>(null)
+  const [moves, setMoves] = useState<RestDayMove[]>([])
+  const [pendingMoves, setPendingMoves] = useState<RestDayMove[]>([])
+  const [showPending, setShowPending] = useState(false)
   const [saving, setSaving] = useState(false)
   const [scheduleError, setScheduleError] = useState('')
 
@@ -862,6 +1035,8 @@ export default function SchedulePage() {
   weekEnd.setDate(weekEnd.getDate() + 6)
 
   const isManager = can('manage_schedule')
+  // Approving a rest-day move is manager tier (decide_rest_day_move checks the same).
+  const canApprove = !!staff && (staff.rank === 'manager' || ['manager', 'admin', 'owner'].includes(staff.system_role))
 
   // Supervisors (no all_branches capability) only schedule their own branch.
   const scopedStaff = ownBranchOnly && staff?.branch_id
@@ -880,17 +1055,49 @@ export default function SchedulePage() {
 
   useEffect(() => {
     loadShifts()
+    loadMoves()
   }, [weekStart])
 
+  useEffect(() => {
+    if (canApprove) loadPendingMoves()
+  }, [canApprove])
+
+  // Last week is loaded too: whether last week had a Rest Day decides how
+  // many this week may have.
   async function loadShifts() {
-    const start = toDateStr(weekStart)
-    const end = toDateStr(weekEnd)
+    const prev = new Date(weekStart)
+    prev.setDate(prev.getDate() - 7)
     const { data } = await supabase
       .from('scheduled_shifts')
       .select('*')
-      .gte('date', start)
-      .lte('date', end)
+      .gte('date', toDateStr(prev))
+      .lte('date', toDateStr(weekEnd))
     setWeekShifts((data as ScheduledShift[]) ?? [])
+  }
+
+  async function loadMoves() {
+    const prev = new Date(weekStart)
+    prev.setDate(prev.getDate() - 7)
+    const { data } = await supabase
+      .from('rest_day_moves')
+      .select('*')
+      .in('from_week', [toDateStr(prev), toDateStr(weekStart)])
+      .in('status', ['pending', 'approved'])
+    setMoves((data as RestDayMove[]) ?? [])
+  }
+
+  async function loadPendingMoves() {
+    const { data } = await supabase
+      .from('rest_day_moves')
+      .select('*')
+      .eq('status', 'pending')
+      .order('requested_at')
+    setPendingMoves((data as RestDayMove[]) ?? [])
+  }
+
+  function refreshMoves() {
+    loadMoves()
+    if (canApprove) loadPendingMoves()
   }
 
   // Build map: staffId → dateStr → ScheduledShift
@@ -904,19 +1111,52 @@ export default function SchedulePage() {
     return otherRestDaysInWeek(Object.values(shiftMap[staffId] ?? {}), ds)
   }
 
-  async function saveStaffRules(target: Staff, rules: { rest_days_per_week: number; needs_schedule: boolean }): Promise<string | null> {
-    const { error } = await supabase.from('staff').update(rules).eq('id', target.id)
+  const weekStartStr = toDateStr(weekStart)
+  function restStatusFor(staffId: string): RestDayStatus {
+    return restDayStatus(staffId, weekStartStr, weekShifts, moves)
+  }
+  function restStatusOn(staffId: string, ds: string): RestDayStatus {
+    return restDayStatus(staffId, toDateStr(getWeekStart(new Date(ds + 'T00:00:00'))), weekShifts, moves)
+  }
+
+  async function saveRoster(targetId: string, onRoster: boolean): Promise<string | null> {
+    const { error } = await supabase.from('staff').update({ needs_schedule: onRoster }).eq('id', targetId)
     if (error) return `Couldn't save: ${error.message}`
-    setAllStaff(prev => prev.map(s => (s.id === target.id ? { ...s, ...rules } : s)))
-    setRulesTarget(null)
+    setAllStaff(prev => prev.map(s => (s.id === targetId ? { ...s, needs_schedule: onRoster } : s)))
     return null
   }
+
+  async function requestMove(targetId: string, reason: string): Promise<string | null> {
+    const { error } = await supabase.rpc('request_rest_day_move', {
+      p_staff_id: targetId, p_from_week: weekStartStr, p_reason: reason,
+    })
+    if (error) return error.message
+    refreshMoves()
+    return null
+  }
+
+  async function cancelMove(id: string): Promise<string | null> {
+    const { error } = await supabase.rpc('cancel_rest_day_move', { p_id: id })
+    if (error) return error.message
+    refreshMoves()
+    return null
+  }
+
+  async function decideMove(id: string, approve: boolean): Promise<string | null> {
+    const { error } = await supabase.rpc('decide_rest_day_move', { p_id: id, p_approve: approve })
+    if (error) return error.message
+    refreshMoves()
+    return null
+  }
+
+  const staffById: Record<string, Staff> = Object.fromEntries(allStaff.map(s => [s.id, s]))
+  const rulesTarget = rulesTargetId ? staffById[rulesTargetId] ?? null : null
 
   async function assignShift({ shiftTypeId, leaveType }: { shiftTypeId: string | null; leaveType: ScheduleLeaveType | null }) {
     if (!assignTarget || !staff) return
     const staffId = assignTarget.staff.id
     const ds = toDateStr(assignTarget.date)
-    const limit = restDayLimit(assignTarget.staff)
+    const limit = restStatusOn(staffId, ds).allowed
     if (leaveType === 'rest_day' && restDaysTakenFor(staffId, ds).length >= limit) {
       setScheduleError(`${assignTarget.staff.name} already has ${limit} rest day${limit === 1 ? '' : 's'} this week.`)
       return
@@ -943,8 +1183,8 @@ export default function SchedulePage() {
     }
 
     if (error) {
-      setScheduleError(leaveType === 'rest_day' && ['23505', '23514'].includes((error as { code?: string }).code ?? '')
-        ? `${assignTarget.staff.name} already has the most rest days allowed this week.`
+      setScheduleError(leaveType === 'rest_day' && (error as { code?: string }).code === '23514'
+        ? error.message
         : `Couldn't update the schedule: ${error.message}`)
       setSaving(false)
       return
@@ -1083,7 +1323,10 @@ export default function SchedulePage() {
                 setFilterBranch={setFilterBranch}
                 setFilterDept={setFilterDept}
                 onCellClick={(s, d) => setAssignTarget({ staff: s, date: d })}
-                onStaffClick={setRulesTarget}
+                onStaffClick={s => setRulesTargetId(s.id)}
+                restStatus={restStatusFor}
+                pendingCount={canApprove ? pendingMoves.length : null}
+                onOpenPending={() => setShowPending(true)}
                 saving={saving}
               />
             ) : (
@@ -1109,16 +1352,30 @@ export default function SchedulePage() {
           shiftTypes={shiftTypes}
           current={shiftMap[assignTarget.staff.id]?.[toDateStr(assignTarget.date)] ?? null}
           restDaysTaken={restDaysTakenFor(assignTarget.staff.id, toDateStr(assignTarget.date))}
+          restDaysAllowed={restStatusOn(assignTarget.staff.id, toDateStr(assignTarget.date)).allowed}
           onAssign={assignShift}
           onClose={() => setAssignTarget(null)}
         />
       )}
 
       {rulesTarget && (
-        <StaffRulesModal
+        <StaffModal
           staff={rulesTarget}
-          onSave={rules => saveStaffRules(rulesTarget, rules)}
-          onClose={() => setRulesTarget(null)}
+          weekStart={weekStartStr}
+          status={restStatusFor(rulesTarget.id)}
+          onSaveRoster={on => saveRoster(rulesTarget.id, on)}
+          onRequestMove={reason => requestMove(rulesTarget.id, reason)}
+          onCancelMove={cancelMove}
+          onClose={() => setRulesTargetId(null)}
+        />
+      )}
+
+      {showPending && (
+        <PendingMovesModal
+          moves={pendingMoves}
+          staffById={staffById}
+          onDecide={decideMove}
+          onClose={() => setShowPending(false)}
         />
       )}
     </div>
