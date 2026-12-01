@@ -3,12 +3,13 @@ import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
 import { useCan } from '../../shared/lib/permissions'
 import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance } from '../../shared/types'
-import { BRANCHES, DEPT_LABELS, DEPT_SHIFT_COLORS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, otherRestDayInWeek, shouldClearLeaveAttendance } from '../../shared/types'
+import { BRANCHES, DEPT_LABELS, DEPT_SHIFT_COLORS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, otherRestDaysInWeek, restDayLimit, needsSchedule, scheduleGaps, shouldClearLeaveAttendance } from '../../shared/types'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
 
 const REST_DAY_COLOR = '#3D7A50'
+const GAP_COLOR = '#B4442C'
 
 // ─── Date utilities ───────────────────────────────────────────────────────────
 
@@ -30,6 +31,10 @@ function getWeekDays(start: Date): Date[] {
 
 function toDateStr(d: Date): string {
   return localDateStr(d)
+}
+
+function fmtShortDate(ds: string): string {
+  return new Date(ds + 'T00:00:00').toLocaleDateString('en-MY', { weekday: 'short', day: 'numeric', month: 'short' })
 }
 
 function isToday(d: Date): boolean {
@@ -72,7 +77,7 @@ function AssignModal({
   date,
   shiftTypes,
   current,
-  restDayTaken,
+  restDaysTaken,
   onAssign,
   onClose,
 }: {
@@ -80,13 +85,15 @@ function AssignModal({
   date: Date
   shiftTypes: ShiftType[]
   current: ScheduledShift | null
-  /** Date of the rest day already scheduled elsewhere this week, if any. */
-  restDayTaken: string | null
+  /** Rest days already scheduled elsewhere this week. */
+  restDaysTaken: string[]
   onAssign: (a: { shiftTypeId: string | null; leaveType: ScheduleLeaveType | null }) => void
   onClose: () => void
 }) {
   const active = shiftTypes.filter(st => st.is_active)
   const isRestDay = current?.leave_type === 'rest_day'
+  const limit = restDayLimit(staff)
+  const restDayFull = !isRestDay && restDaysTaken.length >= limit
 
   // Group by department
   const grouped: Record<string, ShiftType[]> = {}
@@ -114,7 +121,7 @@ function AssignModal({
           <div>
             <button
               onClick={() => onAssign({ shiftTypeId: null, leaveType: 'rest_day' })}
-              disabled={!!restDayTaken}
+              disabled={restDayFull}
               className="w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between disabled:cursor-not-allowed disabled:opacity-60"
               style={isRestDay
                 ? { background: `${REST_DAY_COLOR}18`, border: `1px solid ${REST_DAY_COLOR}60` }
@@ -126,9 +133,11 @@ function AssignModal({
                   {REST_DAY_LABEL}
                 </p>
                 <p className="text-xs text-brown-faint">
-                  {restDayTaken
-                    ? `Already has a rest day this week (${new Date(restDayTaken + 'T00:00:00').toLocaleDateString('en-MY', { weekday: 'short', day: 'numeric', month: 'short' })})`
-                    : 'One per week'}
+                  {limit === 0
+                    ? 'No rest days set for this staff member'
+                    : restDayFull
+                    ? `Already has ${restDaysTaken.length} this week (${restDaysTaken.map(fmtShortDate).join(' · ')})`
+                    : `${restDaysTaken.length + (isRestDay ? 1 : 0)} of ${limit} used this week`}
                 </p>
               </div>
               {isRestDay && <span className="text-xs font-bold" style={{ color: REST_DAY_COLOR }}>✓</span>}
@@ -204,9 +213,85 @@ function AssignModal({
               onClick={() => onAssign({ shiftTypeId: null, leaveType: null })}
               className="w-full py-2.5 text-sm text-[#9E4A30] font-medium border border-[#F0C5B8] bg-[#FDF3F0] rounded-xl hover:bg-[#FCE8E3] transition-colors"
             >
-              Remove shift (mark as Off)
+              Clear this day (back to Not set)
             </button>
           )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Staff schedule rules modal ───────────────────────────────────────────────
+
+function StaffRulesModal({
+  staff,
+  onSave,
+  onClose,
+}: {
+  staff: Staff
+  onSave: (rules: { rest_days_per_week: number; needs_schedule: boolean }) => Promise<string | null>
+  onClose: () => void
+}) {
+  const [restDays, setRestDays] = useState(restDayLimit(staff))
+  const [onRoster, setOnRoster] = useState(needsSchedule(staff))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function save() {
+    setBusy(true)
+    setError('')
+    const err = await onSave({ rest_days_per_week: restDays, needs_schedule: onRoster })
+    setBusy(false)
+    if (err) setError(err)
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50">
+      <div className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#F0E8DC]">
+          <div>
+            <p className="font-bold text-brown-dark text-sm">{staff.name}</p>
+            <p className="text-xs text-brown-faint">Schedule rules</p>
+          </div>
+          <button onClick={onClose} className="p-1 text-brown-faint hover:text-brown-dark">
+            <X size={20} />
+          </button>
+        </div>
+        <div className="px-5 py-4 space-y-4">
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onRoster}
+              onChange={e => setOnRoster(e.target.checked)}
+              className="mt-0.5 accent-[#C4813A]"
+            />
+            <span>
+              <span className="block text-sm font-semibold text-brown-dark">On the schedule</span>
+              <span className="block text-xs text-brown-faint">
+                Every day must hold a shift, a Rest Day or a leave. Turn off for people who are not on the roster.
+              </span>
+            </span>
+          </label>
+          <label className="block">
+            <span className="block text-sm font-semibold text-brown-dark mb-1">Rest days per week</span>
+            <select
+              value={restDays}
+              onChange={e => setRestDays(Number(e.target.value))}
+              disabled={!onRoster}
+              className="w-full px-3 py-2 rounded-lg border border-[#D4C5B0] bg-white text-sm text-brown-dark focus:outline-none disabled:opacity-50"
+            >
+              {[0, 1, 2, 3, 4, 5, 6, 7].map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          {error && <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
+          <button
+            onClick={save}
+            disabled={busy}
+            className="w-full py-2.5 text-sm font-semibold text-white bg-[#C4813A] rounded-xl hover:opacity-90 disabled:opacity-60"
+          >
+            {busy ? 'Saving…' : 'Save'}
+          </button>
         </div>
       </div>
     </div>
@@ -225,6 +310,7 @@ function WeekView({
   setFilterBranch,
   setFilterDept,
   onCellClick,
+  onStaffClick,
   saving,
 }: {
   allStaff: Staff[]
@@ -236,8 +322,12 @@ function WeekView({
   setFilterBranch: (v: string) => void
   setFilterDept: (v: string) => void
   onCellClick: (staff: Staff, date: Date) => void
+  onStaffClick: (staff: Staff) => void
   saving: boolean
 }) {
+  const [gapsOnly, setGapsOnly] = useState(false)
+  const [showOffRoster, setShowOffRoster] = useState(false)
+
   // Gap detection: count scheduled per shiftType per day
   const gapMap: Record<string, Record<string, number>> = {}
   Object.values(shiftMap).forEach(byDate => {
@@ -248,9 +338,18 @@ function WeekView({
     })
   })
 
-  const visibleStaff = allStaff.filter(s => {
+  const filteredStaff = allStaff.filter(s => {
     if (filterBranch && s.branch !== filterBranch) return false
     if (filterDept && s.department !== filterDept) return false
+    return true
+  })
+  const dateStrs = weekDays.map(toDateStr)
+  const gaps = scheduleGaps(filteredStaff, shiftMap, dateStrs)
+  const gapStaff = new Set(gaps.map(g => g.staffId))
+  const offRoster = filteredStaff.filter(s => !needsSchedule(s))
+  const visibleStaff = filteredStaff.filter(s => {
+    if (!needsSchedule(s)) return showOffRoster && !gapsOnly
+    if (gapsOnly) return gapStaff.has(s.id)
     return true
   })
 
@@ -268,6 +367,36 @@ function WeekView({
           {Object.entries(DEPT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
         {saving && <span className="text-xs text-brown-faint self-center">Saving…</span>}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {gaps.length > 0 ? (
+          <button
+            onClick={() => setGapsOnly(v => !v)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+            style={gapsOnly
+              ? { background: GAP_COLOR, color: '#fff', border: `1px solid ${GAP_COLOR}` }
+              : { background: `${GAP_COLOR}12`, color: GAP_COLOR, border: `1px solid ${GAP_COLOR}50` }}
+          >
+            {gaps.length} {gaps.length === 1 ? 'day' : 'days'} not set · {gapStaff.size} staff
+            {gapsOnly ? ' · Show all' : ' · Show only these'}
+          </button>
+        ) : (
+          <span
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold"
+            style={{ background: `${REST_DAY_COLOR}12`, color: REST_DAY_COLOR, border: `1px solid ${REST_DAY_COLOR}50` }}
+          >
+            Week fully scheduled
+          </span>
+        )}
+        {offRoster.length > 0 && !gapsOnly && (
+          <button
+            onClick={() => setShowOffRoster(v => !v)}
+            className="px-3 py-1.5 rounded-lg text-xs text-brown-faint hover:text-brown-dark border border-[#E0D4C0] bg-white"
+          >
+            {showOffRoster ? 'Hide' : 'Show'} {offRoster.length} not on the schedule
+          </button>
+        )}
       </div>
 
       <div className="bg-white rounded-xl border border-[#E8DDD0] overflow-x-auto">
@@ -302,26 +431,39 @@ function WeekView({
             {visibleStaff.map((s, i) => (
               <tr key={s.id} className={i > 0 ? 'border-t border-[#F0E8DC]' : ''}>
                 <td className="px-3 py-2 sticky left-0 bg-white">
-                  <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => onStaffClick(s)}
+                    title="Schedule rules"
+                    className="flex items-center gap-2 text-left rounded-lg hover:bg-[#F5EDE0] -mx-1 px-1 py-0.5"
+                  >
                     <Avatar name={s.name} avatar={s.avatar} size="sm" />
                     <div className="min-w-0">
                       <p className="font-medium text-brown-dark truncate max-w-[90px]">{s.name}</p>
-                      <p className="text-[10px] text-brown-faint truncate">{s.branch?.split(' ')[0] ?? '—'}</p>
+                      <p className="text-[10px] text-brown-faint truncate">
+                        {s.branch?.split(' ')[0] ?? '—'}
+                        {!needsSchedule(s)
+                          ? ' · Not on schedule'
+                          : restDayLimit(s) !== 1 ? ` · ${restDayLimit(s)} rest days/wk` : ''}
+                      </p>
                     </div>
-                  </div>
+                  </button>
                 </td>
                 {weekDays.map((d, di) => {
                   const ds = toDateStr(d)
                   const shift = shiftMap[s.id]?.[ds]
                   const st = shift?.shift_type_id ? shiftTypes.find(x => x.id === shift.shift_type_id) : null
                   const leave = shift?.leave_type ?? null
+                  const rostered = needsSchedule(s)
                   return (
                     <td key={di} className="px-1.5 py-1.5 align-top">
                       <button
                         onClick={() => onCellClick(s, d)}
                         className={`w-full min-h-[52px] rounded-lg transition-colors text-left ${
-                          st || leave ? 'hover:opacity-80' : 'hover:bg-[#F5EDE0] border border-dashed border-[#E0D4C0]'
+                          st || leave ? 'hover:opacity-80'
+                            : rostered ? 'hover:opacity-80 border border-dashed'
+                            : 'hover:bg-[#F5EDE0] border border-dashed border-[#E0D4C0]'
                         }`}
+                        style={!st && !leave && rostered ? { background: `${GAP_COLOR}0D`, borderColor: `${GAP_COLOR}80` } : undefined}
                       >
                         {st ? (
                           <ShiftBadge shiftType={st} />
@@ -340,7 +482,11 @@ function WeekView({
                             <p className="font-semibold text-[10px]">🌴 {SCHEDULE_LEAVE_LABELS[leave]}</p>
                           </div>
                         ) : (
-                          <span className="text-[10px] text-brown-faint p-2 block">Off</span>
+                          rostered ? (
+                            <span className="text-[10px] font-semibold p-2 block" style={{ color: GAP_COLOR }}>Not set</span>
+                          ) : (
+                            <span className="text-[10px] text-brown-faint p-2 block">—</span>
+                          )
                         )}
                       </button>
                     </td>
@@ -357,6 +503,7 @@ function WeekView({
         {weekDays.map((d, i) => {
           const ds = toDateStr(d)
           const dayCount = Object.values(gapMap[ds] ?? {}).reduce((a, b) => a + b, 0)
+          const dayGaps = gaps.filter(g => g.date === ds).length
           return (
             <div
               key={i}
@@ -366,6 +513,7 @@ function WeekView({
             >
               <p className="font-bold text-brown-dark">{dayCount}</p>
               <p className="text-brown-faint">staff</p>
+              {dayGaps > 0 && <p className="font-semibold mt-0.5" style={{ color: GAP_COLOR }}>{dayGaps} not set</p>}
             </div>
           )
         })}
@@ -412,7 +560,7 @@ function DayView({
       const key = shift.shift_type_id
       if (!grouped[key]) grouped[key] = []
       grouped[key].push(s)
-    } else {
+    } else if (needsSchedule(s)) {
       unassigned.push(s)
     }
   })
@@ -545,8 +693,8 @@ function DayView({
       {/* Unassigned */}
       {unassigned.length > 0 && (
         <div className="bg-white rounded-xl border border-[#E8DDD0] overflow-hidden">
-          <div className="px-4 py-3 bg-[#F5EDE0]">
-            <p className="text-sm font-bold text-brown-medium">Unassigned ({unassigned.length})</p>
+          <div className="px-4 py-3" style={{ background: `${GAP_COLOR}10` }}>
+            <p className="text-sm font-bold" style={{ color: GAP_COLOR }}>Not set ({unassigned.length})</p>
           </div>
           <div className="divide-y divide-[#F0E8DC]">
             {unassigned.map(s => (
@@ -705,6 +853,7 @@ export default function SchedulePage() {
   const [filterBranch, setFilterBranch] = useState('')
   const [filterDept, setFilterDept] = useState('')
   const [assignTarget, setAssignTarget] = useState<{ staff: Staff; date: Date } | null>(null)
+  const [rulesTarget, setRulesTarget] = useState<Staff | null>(null)
   const [saving, setSaving] = useState(false)
   const [scheduleError, setScheduleError] = useState('')
 
@@ -751,16 +900,25 @@ export default function SchedulePage() {
     shiftMap[s.staff_id][s.date] = s
   })
 
-  function restDayTakenFor(staffId: string, ds: string): string | null {
-    return otherRestDayInWeek(Object.values(shiftMap[staffId] ?? {}), ds)
+  function restDaysTakenFor(staffId: string, ds: string): string[] {
+    return otherRestDaysInWeek(Object.values(shiftMap[staffId] ?? {}), ds)
+  }
+
+  async function saveStaffRules(target: Staff, rules: { rest_days_per_week: number; needs_schedule: boolean }): Promise<string | null> {
+    const { error } = await supabase.from('staff').update(rules).eq('id', target.id)
+    if (error) return `Couldn't save: ${error.message}`
+    setAllStaff(prev => prev.map(s => (s.id === target.id ? { ...s, ...rules } : s)))
+    setRulesTarget(null)
+    return null
   }
 
   async function assignShift({ shiftTypeId, leaveType }: { shiftTypeId: string | null; leaveType: ScheduleLeaveType | null }) {
     if (!assignTarget || !staff) return
     const staffId = assignTarget.staff.id
     const ds = toDateStr(assignTarget.date)
-    if (leaveType === 'rest_day' && restDayTakenFor(staffId, ds)) {
-      setScheduleError(`${assignTarget.staff.name} already has a rest day this week.`)
+    const limit = restDayLimit(assignTarget.staff)
+    if (leaveType === 'rest_day' && restDaysTakenFor(staffId, ds).length >= limit) {
+      setScheduleError(`${assignTarget.staff.name} already has ${limit} rest day${limit === 1 ? '' : 's'} this week.`)
       return
     }
     setSaving(true)
@@ -785,8 +943,8 @@ export default function SchedulePage() {
     }
 
     if (error) {
-      setScheduleError((error as { code?: string }).code === '23505' && leaveType === 'rest_day'
-        ? `${assignTarget.staff.name} already has a rest day this week.`
+      setScheduleError(leaveType === 'rest_day' && ['23505', '23514'].includes((error as { code?: string }).code ?? '')
+        ? `${assignTarget.staff.name} already has the most rest days allowed this week.`
         : `Couldn't update the schedule: ${error.message}`)
       setSaving(false)
       return
@@ -925,6 +1083,7 @@ export default function SchedulePage() {
                 setFilterBranch={setFilterBranch}
                 setFilterDept={setFilterDept}
                 onCellClick={(s, d) => setAssignTarget({ staff: s, date: d })}
+                onStaffClick={setRulesTarget}
                 saving={saving}
               />
             ) : (
@@ -949,9 +1108,17 @@ export default function SchedulePage() {
           date={assignTarget.date}
           shiftTypes={shiftTypes}
           current={shiftMap[assignTarget.staff.id]?.[toDateStr(assignTarget.date)] ?? null}
-          restDayTaken={restDayTakenFor(assignTarget.staff.id, toDateStr(assignTarget.date))}
+          restDaysTaken={restDaysTakenFor(assignTarget.staff.id, toDateStr(assignTarget.date))}
           onAssign={assignShift}
           onClose={() => setAssignTarget(null)}
+        />
+      )}
+
+      {rulesTarget && (
+        <StaffRulesModal
+          staff={rulesTarget}
+          onSave={rules => saveStaffRules(rulesTarget, rules)}
+          onClose={() => setRulesTarget(null)}
         />
       )}
     </div>

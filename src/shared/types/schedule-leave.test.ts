@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDayInWeek } from './index'
+import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDaysInWeek, restDayLimit, needsSchedule, scheduleGaps } from './index'
 
 describe('shouldClearLeaveAttendance', () => {
   it('returns false when there is no attendance row', () => {
@@ -46,26 +46,55 @@ describe('weekStartOf', () => {
   })
 })
 
-describe('otherRestDayInWeek', () => {
+describe('otherRestDaysInWeek', () => {
   const rest = (date: string) => ({ date, leave_type: 'rest_day' as const })
 
-  it('allows a rest day when the week has none', () => {
-    expect(otherRestDayInWeek([{ date: '2026-10-20', leave_type: 'medical' }], '2026-10-21')).toBeNull()
+  it('is empty when the week has no rest day', () => {
+    expect(otherRestDaysInWeek([{ date: '2026-10-20', leave_type: 'medical' }], '2026-10-21')).toEqual([])
   })
 
-  it('blocks a second rest day in the same week', () => {
-    expect(otherRestDayInWeek([rest('2026-10-20')], '2026-10-25')).toBe('2026-10-20')
+  it('lists every other rest day in the same week, sorted', () => {
+    expect(otherRestDaysInWeek([rest('2026-10-23'), rest('2026-10-20')], '2026-10-25'))
+      .toEqual(['2026-10-20', '2026-10-23'])
   })
 
   it('ignores the day being edited', () => {
-    expect(otherRestDayInWeek([rest('2026-10-21')], '2026-10-21')).toBeNull()
+    expect(otherRestDaysInWeek([rest('2026-10-21')], '2026-10-21')).toEqual([])
   })
 
   it('ignores rest days in other weeks', () => {
-    expect(otherRestDayInWeek([rest('2026-10-18'), rest('2026-10-26')], '2026-10-21')).toBeNull()
+    expect(otherRestDaysInWeek([rest('2026-10-18'), rest('2026-10-26')], '2026-10-21')).toEqual([])
   })
 
   it('labels the rest day', () => {
     expect(SCHEDULE_LEAVE_LABELS.rest_day).toBe('Rest Day')
+  })
+})
+
+describe('restDayLimit / needsSchedule', () => {
+  it('defaults to one rest day and on the roster', () => {
+    expect(restDayLimit({})).toBe(1)
+    expect(needsSchedule({})).toBe(true)
+  })
+
+  it('reads the staff settings', () => {
+    expect(restDayLimit({ rest_days_per_week: 2 })).toBe(2)
+    expect(restDayLimit({ rest_days_per_week: 0 })).toBe(0)
+    expect(needsSchedule({ needs_schedule: false })).toBe(false)
+  })
+})
+
+describe('scheduleGaps', () => {
+  const dates = ['2026-11-30', '2026-12-01']
+
+  it('counts empty days of rostered staff only', () => {
+    const map = { a: { '2026-11-30': {} } }
+    expect(scheduleGaps([{ id: 'a' }, { id: 'b', needs_schedule: false }], map, dates))
+      .toEqual([{ staffId: 'a', date: '2026-12-01' }])
+  })
+
+  it('is empty when every day holds something', () => {
+    const map = { a: { '2026-11-30': {}, '2026-12-01': {} } }
+    expect(scheduleGaps([{ id: 'a' }], map, dates)).toEqual([])
   })
 })
