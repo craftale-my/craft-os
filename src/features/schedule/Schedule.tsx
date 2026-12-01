@@ -3,7 +3,7 @@ import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
 import { useCan } from '../../shared/lib/permissions'
 import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus } from '../../shared/types'
-import { BRANCHES, DEPT_LABELS, DEPT_SHIFT_COLORS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance } from '../../shared/types'
+import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance } from '../../shared/types'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
@@ -11,6 +11,14 @@ import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
 const REST_DAY_COLOR = '#3D7A50'
 const GAP_COLOR = '#B4442C'
 const OWED_COLOR = '#B7791F'
+// Shifts are coloured by time of day, so red stays reserved for "Not set".
+const MORNING_COLOR = '#C99A1E'
+const NIGHT_COLOR = '#4C5FA8'
+
+/** Morning for shifts starting before noon, night for the rest. */
+function shiftColor(st: Pick<ShiftType, 'start_time'>): string {
+  return parseInt(st.start_time.split(':')[0], 10) < 12 ? MORNING_COLOR : NIGHT_COLOR
+}
 
 // ─── Date utilities ───────────────────────────────────────────────────────────
 
@@ -57,7 +65,7 @@ const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 // ─── Shift badge ──────────────────────────────────────────────────────────────
 
 function ShiftBadge({ shiftType, size = 'sm' }: { shiftType: ShiftType; size?: 'sm' | 'md' }) {
-  const color = DEPT_SHIFT_COLORS[shiftType.department] ?? shiftType.color
+  const color = shiftColor(shiftType)
   return (
     <div
       className={`rounded-lg leading-tight ${size === 'md' ? 'px-3 py-1.5' : 'px-2 py-1'}`}
@@ -154,7 +162,7 @@ function AssignModal({
               <div className="space-y-1">
                 {shifts.map(st => {
                   const isSelected = current?.shift_type_id === st.id
-                  const color = DEPT_SHIFT_COLORS[st.department] ?? st.color
+                  const color = shiftColor(st)
                   return (
                     <button
                       key={st.id}
@@ -764,7 +772,7 @@ function DayView({
       {/* Shifts */}
       {shiftTypes.filter(st => st.is_active).map(st => {
         const staffOnShift = grouped[st.id] ?? []
-        const color = DEPT_SHIFT_COLORS[st.department] ?? st.color
+        const color = shiftColor(st)
         return (
           <div key={st.id} className="bg-white rounded-xl border border-[#E8DDD0] overflow-hidden">
             <div className="flex items-center justify-between px-4 py-3" style={{ background: `${color}10` }}>
@@ -965,7 +973,7 @@ function MyScheduleView({
               {shifts.map(s => {
                 const st = s.shift_type_id ? shiftTypes.find(x => x.id === s.shift_type_id) : null
                 const d = new Date(s.date + 'T00:00:00')
-                const color = st ? (DEPT_SHIFT_COLORS[st.department] ?? st.color) : '#8B7355'
+                const color = st ? shiftColor(st) : '#8B7355'
                 const today = toDateStr(new Date()) === s.date
                 return (
                   <div key={s.id} className="flex items-center gap-3 px-4 py-3">
