@@ -1731,7 +1731,7 @@ function NotificationsTab({ settings, onRefresh }: { settings: NotificationSetti
 
 // ─── Data & Export ──────────────────────────────────────────────────────────────
 
-function DataExportTab({ staffCount, missionCount }: { staffCount: number; missionCount: number }) {
+function DataExportTab({ staffCount }: { staffCount: number }) {
   const [exporting, setExporting] = useState('')
 
   async function exportStaff() {
@@ -1740,20 +1740,6 @@ function DataExportTab({ staffCount, missionCount }: { staffCount: number; missi
     if (data) {
       const rows = data.map((s: Staff) => [s.name, RANK_LABELS[s.rank], s.level, s.xp, s.branch, s.department, s.joined_at])
       downloadCSV('staff.csv', toCSV(['Name', 'Rank', 'Level', 'XP', 'Branch', 'Department', 'Joined Date'], rows))
-    }
-    setExporting('')
-  }
-
-  async function exportCompletions() {
-    setExporting('completions')
-    const { data } = await supabase
-      .from('mission_completions')
-      .select('*, mission:missions(title), staff:staff!mission_completions_staff_id_fkey(name)')
-      .order('completed_at', { ascending: false })
-    if (data) {
-      const rows = data.map((c: { staff?: { name?: string }; mission?: { title?: string }; status: string; completed_at: string }) =>
-        [c.staff?.name ?? '', c.mission?.title ?? '', c.status, c.completed_at])
-      downloadCSV('mission_completions.csv', toCSV(['Staff', 'Mission', 'Status', 'Date'], rows))
     }
     setExporting('')
   }
@@ -1799,21 +1785,16 @@ function DataExportTab({ staffCount, missionCount }: { staffCount: number; missi
         <h3 className="text-sm font-bold text-brown-dark mb-3">Export Data</h3>
         <div className="flex flex-wrap gap-3">
           {exportBtn('staff', 'Export All Staff (CSV)', exportStaff)}
-          {exportBtn('completions', 'Export Mission Completions (CSV)', exportCompletions)}
           {exportBtn('reviews', 'Export Monthly Reviews (CSV)', exportReviews)}
           {exportBtn('registrations', 'Export Registration Requests (CSV)', exportRegistrations)}
         </div>
       </div>
       <div>
         <h3 className="text-sm font-bold text-brown-dark mb-3">System Info</h3>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
           <div className="bg-white rounded-xl p-4 border border-[#E8DDD0]">
             <p className="text-xs text-brown-faint mb-1">Total Staff</p>
             <p className="text-2xl font-bold text-brown-dark">{staffCount}</p>
-          </div>
-          <div className="bg-white rounded-xl p-4 border border-[#E8DDD0]">
-            <p className="text-xs text-brown-faint mb-1">Total Missions</p>
-            <p className="text-2xl font-bold text-brown-dark">{missionCount}</p>
           </div>
           <div className="bg-white rounded-xl p-4 border border-[#E8DDD0]">
             <p className="text-xs text-brown-faint mb-1">Database</p>
@@ -2041,10 +2022,9 @@ export default function SettingsPage() {
   const [rules, setRules] = useState<SystemRule[]>([])
   const [notifications, setNotifications] = useState<NotificationSetting[]>([])
   const [allStaff, setAllStaff] = useState<Staff[]>([])
-  const [missionCount, setMissionCount] = useState(0)
 
   async function loadAll() {
-    const [companyRes, branchesRes, rolesRes, rulesRes, notifRes, staffRes, missionsRes] = await Promise.all([
+    const [companyRes, branchesRes, rolesRes, rulesRes, notifRes, staffRes] = await Promise.all([
       supabase.from('company_settings').select('*').limit(1).maybeSingle(),
       supabase.from('branches').select('*, pic:staff!branches_pic_staff_id_fkey(id,name,rank,avatar)').order('name'),
       // `rank` is a text column, so ordering by it sorts alphabetically, not by seniority.
@@ -2053,7 +2033,6 @@ export default function SettingsPage() {
       supabase.from('system_rules').select('*'),
       supabase.from('notification_settings').select('*'),
       supabase.from('staff').select('*').order('name'),
-      supabase.from('missions').select('id', { count: 'exact', head: true }),
     ])
     if (companyRes.data) setCompanySettings(companyRes.data as CompanySettings)
     if (branchesRes.data) setBranches(branchesRes.data as Branch[])
@@ -2061,7 +2040,6 @@ export default function SettingsPage() {
     if (rulesRes.data) setRules(rulesRes.data as SystemRule[])
     if (notifRes.data) setNotifications(notifRes.data as NotificationSetting[])
     if (staffRes.data) setAllStaff(staffRes.data as Staff[])
-    if (missionsRes.count != null) setMissionCount(missionsRes.count)
     setLoading(false)
   }
 
@@ -2132,7 +2110,7 @@ export default function SettingsPage() {
               <NotificationsTab settings={notifications} onRefresh={loadAll} />
             )}
             {tab === 'data' && (
-              <DataExportTab staffCount={allStaff.length} missionCount={missionCount} />
+              <DataExportTab staffCount={allStaff.length} />
             )}
           </div>
         </div>

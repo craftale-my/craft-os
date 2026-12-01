@@ -40,7 +40,7 @@ export function isGroup(entry: NavEntry): entry is NavGroup {
  * 顺序即显示顺序。大类 = 模块(进切换器),顶层叶子 = 固定项(钉在侧栏底部,
  * 不属于任何模块)。
  *
- * Reviews / Missions / Tasks / Projects 以前靠 Team 组的 view_team 一并挡住;
+ * Reviews / Tasks / Projects 以前靠 Team 组的 view_team 一并挡住;
  * 拆成 People 与 Work 之后组上没有 cap 了(Org Chart 人人可看),所以
  * view_team 要写在每个叶子上,可见范围才和拆分前一致。
  */
@@ -54,7 +54,6 @@ export const NAV: NavEntry[] = [
       { id: 'org-chart',    label: 'Org Chart', to: '/org-chart' },
       { id: 'confirmation', label: 'Confirmation', to: '/team/confirmation', cap: ['view_team', 'conduct_reviews'] },
       { id: 'team-reviews', label: 'Reviews',   to: '/team/reviews',  activePaths: ['/team/reviews', '/probation/'], cap: ['view_team', 'conduct_reviews'] },
-      { id: 'team-missions',label: 'Missions',  to: '/team/missions', cap: ['view_team', 'manage_missions'] },
     ],
   },
   {
