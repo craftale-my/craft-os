@@ -64,7 +64,6 @@ export const CAPABILITIES: { key: Capability; label: string }[] = [
   { key: 'manage_staff',        label: 'Manage Staff' },
   { key: 'manage_schedule',     label: 'Manage Schedule' },
   { key: 'conduct_reviews',     label: 'Conduct Reviews' },
-  { key: 'manage_missions',     label: 'Manage Missions' },
   { key: 'manage_projects',     label: 'Manage Projects' },
   { key: 'view_salary',         label: 'View Salary' },
   { key: 'manage_hr',           label: 'Manage HR' },
