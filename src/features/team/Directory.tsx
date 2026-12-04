@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../../shared/lib/supabase'
 import { createStaff, approveRegistration } from '../../shared/lib/provision'
-import type { Staff, MissionCompletion } from '../../shared/types'
+import type { Staff } from '../../shared/types'
 import {
   RANK_LABELS, RANK_COLORS,
   DEPT_LABELS, DEPT_STORE, BRANCHES,
@@ -472,65 +472,6 @@ function CredentialsModal({
   )
 }
 
-// ─── PendingCard ──────────────────────────────────────────────────────────────
-
-function PendingCard({
-  completion,
-  onApprove,
-  onReject,
-}: {
-  completion: MissionCompletion
-  onApprove: () => void
-  onReject: () => void
-}) {
-  const [deciding, setDeciding] = useState(false)
-
-  function approve() { setDeciding(true); onApprove() }
-  function reject() { setDeciding(true); onReject() }
-
-  return (
-    <div className="bg-white rounded-xl border border-[#E8DDD0] p-4 flex gap-3">
-      {completion.photo_url ? (
-        <img
-          src={completion.photo_url}
-          alt="proof"
-          className="w-14 h-14 rounded-lg object-cover flex-shrink-0 border border-[#E8DDD0]"
-        />
-      ) : (
-        <div className="w-14 h-14 rounded-lg bg-[#F5EDE0] flex items-center justify-center flex-shrink-0 text-2xl">
-          📋
-        </div>
-      )}
-      <div className="flex-1 min-w-0">
-        <div className="flex items-start gap-2">
-          <Avatar name={completion.staff?.name ?? '?'} avatar={completion.staff?.avatar ?? null} size="sm" />
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-brown-dark truncate">{completion.staff?.name ?? 'Unknown'}</p>
-            <p className="text-xs text-brown-faint truncate">{completion.mission?.title ?? 'Mission'}</p>
-          </div>
-          <span className="text-xs text-brown-faint flex-shrink-0">{formatTimeAgo(completion.completed_at)}</span>
-        </div>
-        <div className="flex gap-2 mt-2.5">
-          <button
-            onClick={approve}
-            disabled={deciding}
-            className="flex-1 py-1.5 rounded-lg bg-[#EBF5EE] text-[#3D7A50] text-xs font-semibold hover:bg-[#D4EDDA] transition-colors disabled:opacity-60"
-          >
-            ✓ Approve
-          </button>
-          <button
-            onClick={reject}
-            disabled={deciding}
-            className="flex-1 py-1.5 rounded-lg bg-[#FCF0EC] text-[#9E4A30] text-xs font-semibold hover:bg-[#F5DDD5] transition-colors disabled:opacity-60"
-          >
-            ✗ Reject
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 // ─── Directory ────────────────────────────────────────────────────────────────
 
 export default function DirectoryPage() {
@@ -540,7 +481,6 @@ export default function DirectoryPage() {
   // 全员名册来自 useTeamData(与 /team/reviews 共用同一条查询)。
   const { staff: allStaff, loading: staffLoading, reload: reloadStaff } = useTeamData()
   const [currentStaff, setCurrentStaff] = useState<Staff | null>(null)
-  const [completions, setCompletions] = useState<MissionCompletion[]>([])
   const [loading, setLoading] = useState(true)
   const [showAddModal, setShowAddModal] = useState(false)
   const [search, setSearch] = useState('')
@@ -548,7 +488,6 @@ export default function DirectoryPage() {
   const [filterDept, setFilterDept] = useState('')
   const [filterRank, setFilterRank] = useState('')
   const [filterStatus, setFilterStatus] = useState<'active' | 'resigned' | ''>('active')
-  const pendingRef = useRef<HTMLDivElement>(null)
   const regRef = useRef<HTMLDivElement>(null)
   const [regRequests, setRegRequests] = useState<RegRequest[]>([])
   const [regTab, setRegTab] = useState<'pending' | 'rejected'>('pending')
@@ -562,16 +501,9 @@ export default function DirectoryPage() {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return
 
-    const [myRes, completionsRes] = await Promise.all([
-      supabase.from('staff').select('*').eq('id', user.id).single(),
-      supabase
-        .from('mission_completions')
-        .select('*, mission:missions(*), staff:staff!mission_completions_staff_id_fkey(*), approver:staff!mission_completions_approved_by_fkey(*)')
-        .order('completed_at', { ascending: false }),
-    ])
+    const myRes = await supabase.from('staff').select('*').eq('id', user.id).single()
 
     if (myRes.data) setCurrentStaff(myRes.data)
-    if (completionsRes.data) setCompletions(completionsRes.data as MissionCompletion[])
 
     const { data: regData } = await supabase
       .from('registration_requests')
@@ -600,7 +532,6 @@ export default function DirectoryPage() {
   const activeStaff = allStaff.filter(s => s.status !== 'resigned' && inBranchScope(s))
 
   // Derived counts
-  const pendingCompletions = completions.filter(c => c.status === 'pending')
   const onboardingCount = activeStaff.filter(s => !s.onboarding_completed && s.rank !== 'manager').length
   const levelUpCount = activeStaff.filter(s => {
     if (!s.last_level_up_at) return false
@@ -627,19 +558,6 @@ export default function DirectoryPage() {
     if (filterStatus && (s.status ?? 'active') !== filterStatus) return false
     return true
   })
-
-  async function handleApprove(id: string) {
-    await supabase
-      .from('mission_completions')
-      .update({ status: 'approved', approved_by: currentStaff?.id })
-      .eq('id', id)
-    reloadAll()
-  }
-
-  async function handleReject(id: string) {
-    await supabase.from('mission_completions').update({ status: 'rejected' }).eq('id', id)
-    loadAll()
-  }
 
   function handleRegApproved(creds: ApprovedCreds) {
     setApproveTarget(null)
@@ -739,15 +657,6 @@ export default function DirectoryPage() {
             </div>
           )}
 
-          <div
-            className="bg-white rounded-2xl p-4 border border-[#E8DDD0] cursor-pointer hover:border-[#C4813A60] transition-colors"
-            onClick={() => pendingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-          >
-            <p className="text-xs text-brown-faint font-medium mb-1">Pending Approvals</p>
-            <p className="text-3xl font-bold text-brown-dark">{pendingCompletions.length}</p>
-            <p className="text-xs text-brown-faint mt-2">Mission completions awaiting review</p>
-          </div>
-
           <div className="bg-white rounded-2xl p-4 border border-[#E8DDD0]">
             <p className="text-xs text-brown-faint font-medium mb-1">Onboarding</p>
             <p className="text-3xl font-bold text-brown-dark">{onboardingCount}</p>
@@ -762,8 +671,8 @@ export default function DirectoryPage() {
         </div>
 
         {/* Main content: left column + activity sidebar */}
-        <div className="lg:grid lg:grid-cols-3 lg:gap-8">
-          <div className="lg:col-span-2 space-y-8">
+        <div>
+          <div className="space-y-8">
 
             {/* ── Registration Requests ── */}
             {regRequests.length > 0 && (
@@ -847,36 +756,6 @@ export default function DirectoryPage() {
                 )}
               </section>
             )}
-
-            {/* ── Pending Mission Approvals ── */}
-            <section ref={pendingRef}>
-              <h2 className="text-base font-bold text-brown-dark mb-4">
-                Pending Approvals
-                {pendingCompletions.length > 0 && (
-                  <span className="ml-2 text-xs bg-[#FEF3E2] text-[#C4813A] px-2 py-0.5 rounded-full font-semibold">
-                    {pendingCompletions.length}
-                  </span>
-                )}
-              </h2>
-
-              {pendingCompletions.length === 0 ? (
-                <div className="bg-white rounded-xl border border-[#E8DDD0] px-6 py-8 text-center">
-                  <p className="text-2xl mb-2">✅</p>
-                  <p className="text-sm text-brown-faint">All caught up! No pending approvals.</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {pendingCompletions.map(c => (
-                    <PendingCard
-                      key={c.id}
-                      completion={c}
-                      onApprove={() => handleApprove(c.id)}
-                      onReject={() => handleReject(c.id)}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
 
             {/* ── Staff Table ── */}
             <section id="staff-section">
@@ -983,38 +862,6 @@ export default function DirectoryPage() {
             </section>
 
           </div>
-
-          {/* ── Activity Feed Sidebar ── */}
-          <aside className="mt-8 lg:mt-0">
-            <div className="lg:sticky lg:top-6">
-              <h2 className="text-base font-bold text-brown-dark mb-4">Activity Feed</h2>
-              <div className="bg-white rounded-xl border border-[#E8DDD0] divide-y divide-[#F0E8DC]">
-                {completions.length === 0 ? (
-                  <p className="px-4 py-6 text-xs text-brown-faint text-center">No recent activity.</p>
-                ) : (
-                  completions.slice(0, 15).map(c => (
-                    <div key={c.id} className="px-4 py-3 flex items-start gap-2.5">
-                      <Avatar name={c.staff?.name ?? '?'} avatar={c.staff?.avatar ?? null} size="sm" />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold text-brown-dark truncate">{c.staff?.name ?? 'Unknown'}</p>
-                        <p className="text-xs text-brown-faint truncate">{c.mission?.title ?? 'Mission'}</p>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className={`text-xs font-medium ${
-                            c.status === 'approved' ? 'text-[#3D7A50]' :
-                            c.status === 'rejected' ? 'text-[#9E4A30]' :
-                            'text-[#C4813A]'
-                          }`}>
-                            {c.status === 'approved' ? '✓ Approved' : c.status === 'rejected' ? '✗ Rejected' : '⏳ Pending'}
-                          </span>
-                          <span className="text-xs text-brown-faint">· {formatTimeAgo(c.completed_at)}</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </aside>
 
         </div>
       </div>

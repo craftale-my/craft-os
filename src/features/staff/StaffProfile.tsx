@@ -5,10 +5,9 @@ import { useAuth } from '../auth/AuthContext'
 import { ErrorBoundary } from '../../shared/components/ErrorBoundary'
 import { StarRating } from '../../shared/components/StarRating'
 import { ScoreChart } from '../../shared/components/ScoreChart'
-import type { Staff, StaffPrivate, Mission, MissionCompletion, SkillRating, VerificationType, MonthlyReview, ProbationReview, Role } from '../../shared/types'
+import type { Staff, StaffPrivate, SkillRating, MonthlyReview, ProbationReview, Role } from '../../shared/types'
 import {
-  SKILL_CATEGORIES, MISSION_CATEGORY_LABELS, RANK_LABELS, getProbationDay,
-  VERIFICATION_CONFIG,
+  SKILL_CATEGORIES, RANK_LABELS, getProbationDay,
   BRANCHES, GENDERS,
   REVIEW_CATEGORIES, MONTHS_FULL, calcFinalScore, getScoreConfig,
 } from '../../shared/types'
@@ -26,15 +25,13 @@ import { CareerProgress } from './CareerProgress'
 import { ExtraOutletsCard } from '../pos/outlets/ExtraOutletsCard'
 import { Badge, Button, ButtonLink, Card, SegmentedTabs } from '../../shared/components/ui'
 
-type Tab = 'missions' | 'skills' | 'career' | 'personal' | 'reviews' | 'history'
+type Tab = 'skills' | 'career' | 'personal' | 'reviews'
 
 const TAB_LABELS: Record<Tab, string> = {
-  missions: 'Missions',
   skills:   'Skills',
   career:   'Career',
   personal: 'Personal',
   reviews:  'Reviews',
-  history:  'History',
 }
 
 // Time-of-day greeting for the self-view header.
@@ -57,12 +54,10 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
 
   const [staff, setStaff]           = useState<Staff | null>(null)
   const [priv, setPriv]             = useState<StaffPrivate | null>(null)
-  const [missions, setMissions]     = useState<Mission[]>([])
-  const [completions, setCompletions] = useState<MissionCompletion[]>([])
   const [skills, setSkills]         = useState<SkillRating[]>([])
   const [pendingReviewStatus, setPendingReviewStatus] = useState<string | null>(null)
   const [probation, setProbation] = useState<ProbationReview | null>(null)
-  const [tab, setTab]               = useState<Tab>('missions')
+  const [tab, setTab]               = useState<Tab>('skills')
   const [loading, setLoading]       = useState(true)
   const [notFound, setNotFound]     = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
@@ -93,10 +88,8 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
 
     async function load() {
       try {
-        const [staffRes, missionRes, completionRes, skillRes, reviewRes, probationRes, privRow] = await Promise.all([
+        const [staffRes, skillRes, reviewRes, probationRes, privRow] = await Promise.all([
           supabase.from('staff').select('*').eq('id', staffId!).single(),
-          supabase.from('missions').select('*').order('created_at'),
-          supabase.from('mission_completions').select('*, mission:missions(*)').eq('staff_id', staffId!),
           supabase.from('skill_ratings').select('*').eq('staff_id', staffId!).order('rated_at', { ascending: false }),
           supabase.from('monthly_reviews').select('status')
             .eq('staff_id', staffId!).eq('month', CURRENT_MONTH).eq('year', CURRENT_YEAR)
@@ -109,8 +102,6 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
         if (cancelled) return
         if (!staffRes.data) { setNotFound(true) }
         else { setStaff(staffRes.data as Staff) }
-        setMissions((missionRes.data ?? []) as Mission[])
-        setCompletions((completionRes.data ?? []) as MissionCompletion[])
         setSkills((skillRes.data ?? []) as SkillRating[])
         setPendingReviewStatus(reviewRes.data?.status ?? null)
         setProbation((probationRes.data ?? null) as ProbationReview | null)
@@ -128,9 +119,8 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
   async function refreshAll() {
     if (!staffId) return
     try {
-      const [staffRes, completionRes, reviewRes, privResult] = await Promise.all([
+      const [staffRes, reviewRes, privResult] = await Promise.all([
         supabase.from('staff').select('*').eq('id', staffId).single(),
-        supabase.from('mission_completions').select('*, mission:missions(*)').eq('staff_id', staffId),
         supabase.from('monthly_reviews').select('status')
           .eq('staff_id', staffId).eq('month', CURRENT_MONTH).eq('year', CURRENT_YEAR).maybeSingle(),
         // A failed private fetch must not discard the other results, and must
@@ -140,7 +130,6 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
       ])
       if (staffRes.data) setStaff(staffRes.data as Staff)
       if (privResult) setPriv(privResult.row)
-      setCompletions((completionRes.data ?? []) as MissionCompletion[])
       setPendingReviewStatus(reviewRes.data?.status ?? null)
       if (isSelf) await refreshStaff()
     } catch { /* non-critical */ }
@@ -301,9 +290,6 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
           />
         </div>
 
-        {tab === 'missions' && (
-          <MissionsTab missions={missions} staffId={staffId!} completions={completions} isSelf={isSelf} onRefresh={refreshAll} />
-        )}
         {tab === 'skills' && (
           <SkillsTab skills={skills} canEdit={canRateSkills} onRate={saveSkillRating} />
         )}
@@ -328,7 +314,6 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
             onStatusChange={setPendingReviewStatus}
           />
         )}
-        {tab === 'history' && <HistoryTab completions={completions} />}
 
         {/* Notes: hr/manager/admin/owner. Status + danger zone: rank manager (unchanged).
             canSeePrivate already includes rank manager, so it gates the whole block. */}
@@ -910,182 +895,6 @@ function ScoreBreakdownRow({
 function StatusDot({ color }: { color: string }) {
   return (
     <div className="w-2.5 h-2.5 rounded-full shrink-0 mt-1" style={{ background: color }} />
-  )
-}
-
-// ─── Missions Tab ─────────────────────────────────────────────────────────────
-
-function MissionsTab({
-  missions, staffId, completions, isSelf, onRefresh,
-}: {
-  missions: Mission[]; staffId: string; completions: MissionCompletion[]; isSelf: boolean; onRefresh: () => void
-}) {
-  const [activeId, setActiveId] = useState<string | null>(null)
-
-  const approvedIds = new Set(completions.filter(c => c?.status === 'approved').map(c => c.mission_id))
-  const pendingMap  = new Map(completions.filter(c => c?.status === 'pending').map(c => [c.mission_id, c]))
-  const available       = missions.filter(m => m && !approvedIds.has(m.id) && !pendingMap.has(m.id))
-  const pendingMissions = missions.filter(m => m && pendingMap.has(m.id))
-
-  if (available.length === 0 && pendingMissions.length === 0) {
-    return (
-      <div className="bg-white rounded-2xl shadow-card px-5 py-8 text-center">
-        <p className="text-2xl mb-2">🏆</p>
-        <p className="text-brown-dark font-semibold">All missions completed!</p>
-        <p className="text-brown-muted text-sm mt-1">Check back with your manager for new challenges.</p>
-      </div>
-    )
-  }
-
-  return (
-    <div>
-      {pendingMissions.length > 0 && (
-        <div className="mb-8">
-          <SectionLabel>Awaiting Approval</SectionLabel>
-          <div className="space-y-2">
-            {pendingMissions.map(m => {
-              const completion = pendingMap.get(m.id)
-              return (
-                <div key={m.id} className="bg-white rounded-2xl shadow-card px-5 py-4 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="type-semicondensed text-base font-bold text-brown-dark">{m.title}</p>
-                    <div className="flex items-center gap-2 mt-1.5 flex-wrap">
-                      <span className="type-condensed text-sm text-accent-text font-semibold">+{m.xp_reward} XP</span>
-                      {m.verification_type && <VerificationTag type={m.verification_type} />}
-                      {completion?.photo_url && (
-                        <button onClick={() => window.open(completion.photo_url!, '_blank')}
-                          className="text-xs text-[#2E6E9E] hover:underline">View proof →</button>
-                      )}
-                    </div>
-                  </div>
-                  <Badge tone="brand" className="shrink-0 whitespace-nowrap">Pending</Badge>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
-      {available.length > 0 && (
-        <div>
-          {pendingMissions.length > 0 && <SectionLabel>Available Missions</SectionLabel>}
-          <div className="space-y-2">
-            {available.map(m => (
-              <div key={m.id}>
-                <div className="bg-white rounded-2xl shadow-card px-5 py-4 flex items-center justify-between gap-4">
-                  <div className="min-w-0 flex-1">
-                    <p className="type-semicondensed text-base font-bold text-brown-dark">{m.title}</p>
-                    {m.description && <p className="text-xs text-brown-muted mt-0.5 line-clamp-1">{m.description}</p>}
-                    <div className="flex items-center gap-2 mt-1.5 flex-wrap">
-                      <span className="type-condensed text-sm text-accent-text font-semibold">+{m.xp_reward} XP</span>
-                      {m.category && <span className="text-xs text-brown-faint">{MISSION_CATEGORY_LABELS[m.category]}</span>}
-                      {m.verification_type && <VerificationTag type={m.verification_type} />}
-                    </div>
-                  </div>
-                  {isSelf && (
-                    <Button
-                      size="sm"
-                      variant={activeId === m.id ? 'dark' : 'secondary'}
-                      className="shrink-0"
-                      onClick={() => setActiveId(prev => prev === m.id ? null : m.id)}
-                    >
-                      {activeId === m.id ? 'Cancel' : 'Complete'}
-                    </Button>
-                  )}
-                </div>
-                {activeId === m.id && isSelf && (
-                  <CompletionForm
-                    mission={m} staffId={staffId}
-                    onSubmitted={() => { setActiveId(null); onRefresh() }}
-                    onCancel={() => setActiveId(null)}
-                  />
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-// ─── Completion Form ──────────────────────────────────────────────────────────
-
-function CompletionForm({
-  mission, staffId, onSubmitted, onCancel,
-}: {
-  mission: Mission; staffId: string; onSubmitted: () => void; onCancel: () => void
-}) {
-  const [photoFile, setPhotoFile]       = useState<File | null>(null)
-  const [photoPreview, setPhotoPreview] = useState<string | null>(null)
-  const [submitting, setSubmitting]     = useState(false)
-  const [error, setError]               = useState('')
-  const fileRef = useRef<HTMLInputElement>(null)
-
-  const needsPhoto = mission.verification_type === 'photo' || mission.verification_type === 'both'
-
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setPhotoFile(file); setPhotoPreview(URL.createObjectURL(file)); setError('')
-  }
-
-  async function handleSubmit() {
-    if (needsPhoto && !photoFile) { setError('Please upload a photo as proof before submitting.'); return }
-    setSubmitting(true); setError('')
-    let photoUrl: string | null = null
-    if (photoFile) {
-      try {
-        const ext = photoFile.name.split('.').pop() ?? 'jpg'
-        const filePath = `${staffId}/${mission.id}/${Date.now()}.${ext}`
-        const { error: uploadErr } = await supabase.storage.from('mission-proofs').upload(filePath, photoFile, { contentType: photoFile.type })
-        if (uploadErr) { setError(`Photo upload failed: ${uploadErr.message}`); setSubmitting(false); return }
-        photoUrl = supabase.storage.from('mission-proofs').getPublicUrl(filePath).data.publicUrl
-      } catch (err) { setError(err instanceof Error ? err.message : 'Upload failed.'); setSubmitting(false); return }
-    }
-    try {
-      const { error: insertErr } = await supabase.from('mission_completions').insert({ staff_id: staffId, mission_id: mission.id, status: 'pending', photo_url: photoUrl })
-      if (insertErr) { setError(insertErr.message); setSubmitting(false); return }
-    } catch (err) { setError(err instanceof Error ? err.message : 'Submission failed.'); setSubmitting(false); return }
-    setSubmitting(false); onSubmitted()
-  }
-
-  return (
-    <div className="bg-cream border border-border rounded-b-xl px-5 py-4 -mt-1 space-y-4">
-      {needsPhoto ? (
-        <div>
-          <p className="text-xs font-semibold text-brown-dark uppercase tracking-wider mb-2">Upload proof photo</p>
-          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
-          {photoPreview ? (
-            <div className="flex items-start gap-3">
-              <div className="relative">
-                <img src={photoPreview} alt="Proof preview" className="w-28 h-28 object-cover rounded-lg border border-border shadow-sm" />
-                <button onClick={() => { setPhotoFile(null); setPhotoPreview(null); if (fileRef.current) fileRef.current.value = '' }}
-                  className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-white rounded-full shadow text-brown-muted hover:text-brown-dark text-xs font-bold flex items-center justify-center border border-border">×</button>
-              </div>
-              <button onClick={() => fileRef.current?.click()} className="text-xs text-brown-muted hover:text-brown-dark underline mt-1">Change photo</button>
-            </div>
-          ) : (
-            <button onClick={() => fileRef.current?.click()}
-              className="flex items-center gap-2 px-4 py-3 border-2 border-dashed border-border-mid rounded-xl text-sm text-brown-muted hover:border-[#8B6344] hover:text-brown-dark transition-colors w-full justify-center">
-              📷 Tap to choose or take a photo
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="flex items-start gap-2.5 text-sm text-brown-muted">
-          <span className="text-base mt-0.5">✋</span>
-          <p>Your supervisor will verify and sign off on this mission in person.</p>
-        </div>
-      )}
-      {error && <p className="text-red-600 text-xs">{error}</p>}
-      <div className="flex gap-2">
-        <button onClick={handleSubmit} disabled={submitting}
-          className="text-sm bg-brown-btn hover:bg-brown-btn-hover disabled:opacity-50 text-white px-4 py-2 rounded-lg transition-colors font-medium">
-          {submitting ? 'Submitting…' : 'Submit for Approval'}
-        </button>
-        <button onClick={onCancel} className="text-sm text-brown-muted hover:text-brown-dark px-3 py-2 transition-colors">Cancel</button>
-      </div>
-    </div>
   )
 }
 
@@ -1746,7 +1555,7 @@ function DangerZoneCard({ staff, onReset }: { staff: Staff; onReset: () => Promi
           <div>
             <p className="text-sm font-medium text-brown-dark">Reset Progress</p>
             <p className="text-xs text-brown-muted mt-0.5">
-              Clears all XP, resets level to 1, and deletes all mission completions for {staff.name}.
+              Clears all XP and resets level to 1 for {staff.name}.
             </p>
           </div>
           <button onClick={() => setConfirming(true)}
@@ -1774,73 +1583,8 @@ function DangerZoneCard({ staff, onReset }: { staff: Staff; onReset: () => Promi
   )
 }
 
-// ─── History Tab ──────────────────────────────────────────────────────────────
-
-function HistoryTab({ completions }: { completions: MissionCompletion[] }) {
-  const sorted = [...(completions ?? [])].filter(Boolean)
-    .sort((a, b) => new Date(b.completed_at).getTime() - new Date(a.completed_at).getTime())
-
-  if (sorted.length === 0) {
-    return (
-      <div className="bg-white rounded-xl shadow-card px-5 py-8 text-center">
-        <p className="text-brown-muted text-sm">No mission history yet.</p>
-      </div>
-    )
-  }
-
-  return (
-    <div className="space-y-2">
-      {sorted.map(c => {
-        const mission = c.mission as Mission | undefined
-        return (
-          <div key={c.id} className="bg-white rounded-xl shadow-card px-5 py-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-brown-dark">{mission?.title ?? '—'}</p>
-                <p className="text-xs text-brown-faint mt-0.5">
-                  {new Date(c.completed_at).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}
-                </p>
-                {c.photo_url && (
-                  <button onClick={() => window.open(c.photo_url!, '_blank')}
-                    className="text-xs text-[#2E6E9E] hover:underline mt-1 block">📷 View proof photo</button>
-                )}
-                {c.supervisor_note && (
-                  <p className="text-xs text-brown-muted mt-1.5 italic border-l-2 border-border pl-2">{c.supervisor_note}</p>
-                )}
-              </div>
-              <StatusPill status={c.status} />
-            </div>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
 // ─── Shared small components ──────────────────────────────────────────────────
 
-export function VerificationTag({ type }: { type: VerificationType }) {
-  const config = VERIFICATION_CONFIG[type]
-  if (!config) return null
-  return <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${config.style}`}>{config.label}</span>
-}
-
-function StatusPill({ status }: { status: string }) {
-  const styles: Record<string, string> = {
-    approved: 'text-[#3D7A50] bg-[#5B9E6A12] border-[#5B9E6A35]',
-    pending:  'text-[#C4813A] bg-[#C4813A10] border-[#C4813A35]',
-    rejected: 'text-[#9E4A30] bg-[#C0624210] border-[#C0624235]',
-  }
-  return (
-    <span className={`shrink-0 text-xs px-2.5 py-0.5 rounded-full border capitalize ${styles[status] ?? 'text-brown-muted border-border'}`}>
-      {status}
-    </span>
-  )
-}
-
-function SectionLabel({ children }: { children: React.ReactNode }) {
-  return <p className="type-eyebrow text-[11px] text-brown-brand mb-3">{children}</p>
-}
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return <p className="type-eyebrow text-[11px] text-brown-brand">{children}</p>
 }
