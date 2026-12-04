@@ -1,17 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { Camera, MapPin, CheckCircle, X, AlertTriangle, RefreshCw } from 'lucide-react'
+import { checkClockLocation, type ClockBranch } from '../../shared/lib/geofence'
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
-
-function haversineDistance(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const R = 6371000
-  const toRad = (d: number) => d * Math.PI / 180
-  const dLat = toRad(lat2 - lat1)
-  const dLng = toRad(lng2 - lng1)
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-}
 
 function fmtTimestamp(date: Date): string {
   return (
@@ -71,7 +63,7 @@ export interface ClockModalProps {
 export function ClockModal({ type, staffBranch, staffId, onDone, onCancel }: ClockModalProps) {
   const [step, setStep] = useState<ClockStep>('locating')
   const [errorMsg, setErrorMsg] = useState('')
-  const [locationInfo, setLocationInfo] = useState<{ lat: number; lng: number; distance: number; branchName: string } | null>(null)
+  const [locationInfo, setLocationInfo] = useState<{ lat: number; lng: number; distance: number; branchName: string; checked: boolean } | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [watermarkedBlob, setWatermarkedBlob] = useState<Blob | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -99,36 +91,41 @@ export function ClockModal({ type, staffBranch, staffId, onDone, onCancel }: Clo
 
     const { latitude: myLat, longitude: myLng } = position.coords
 
-    // Match staff branch to branches table (first word match e.g. "Cheras")
-    const keyword = staffBranch.split(' ')[0]
-    const { data: branchRow } = await supabase
-      .from('branches')
-      .select('name, latitude, longitude, radius_meters')
-      .ilike('name', `%${keyword}%`)
-      .limit(1)
-      .maybeSingle()
+    // Every outlet's geofence, plus any extra outlets this person may clock in
+    // at (staff.extra_clock_branch_ids — people who work across sites).
+    const [branchRes, extraRes] = await Promise.all([
+      supabase.from('branches').select('id, name, latitude, longitude, radius_meters').order('name'),
+      supabase.from('staff').select('extra_clock_branch_ids').eq('id', staffId).maybeSingle(),
+    ])
 
-    if (!branchRow || branchRow.latitude == null || branchRow.longitude == null) {
-      // No coordinates configured — allow through without distance check
-      setLocationInfo({ lat: myLat, lng: myLng, distance: 0, branchName: staffBranch })
-      setStep('camera')
-      return
-    }
-
-    const dist = haversineDistance(myLat, myLng, Number(branchRow.latitude), Number(branchRow.longitude))
-    const radius = branchRow.radius_meters ?? 100
-
-    if (dist > radius) {
+    if (branchRes.error || !branchRes.data) {
+      // Fail closed: an unreadable outlet list must not turn into a free pass.
       setStep('error')
-      setErrorMsg(
-        `You are ${Math.round(dist)}m away from ${branchRow.name}. You must be within ${radius}m to clock in.`
-      )
+      setErrorMsg('Could not check your location against the outlet. Please check your connection and try again.')
       return
     }
 
-    setLocationInfo({ lat: myLat, lng: myLng, distance: dist, branchName: branchRow.name })
+    // A failed read here only loses the extra outlets; the home outlet still applies.
+    const extraIds = (extraRes.data?.extra_clock_branch_ids as string[] | null | undefined) ?? []
+    const result = checkClockLocation(
+      { lat: myLat, lng: myLng },
+      staffBranch,
+      branchRes.data as ClockBranch[],
+      extraIds,
+    )
+
+    if (!result.ok) {
+      setStep('error')
+      setErrorMsg(result.error)
+      return
+    }
+
+    setLocationInfo({
+      lat: myLat, lng: myLng, distance: result.distanceM,
+      branchName: result.branchName, checked: result.checked,
+    })
     setStep('camera')
-  }, [staffBranch])
+  }, [staffBranch, staffId])
 
   useEffect(() => {
     startLocating()
@@ -209,11 +206,13 @@ export function ClockModal({ type, staffBranch, staffId, onDone, onCancel }: Clo
               <div className="bg-[#EBF5EE] rounded-xl p-3.5 flex items-center gap-3">
                 <CheckCircle size={18} className="text-[#3D7A50] flex-shrink-0" />
                 <div>
-                  <p className="text-sm font-semibold text-[#2E5E3A]">Location verified ✓</p>
+                  <p className="text-sm font-semibold text-[#2E5E3A]">
+                    {locationInfo.checked ? 'Location verified ✓' : 'Location recorded'}
+                  </p>
                   <p className="text-xs text-[#3D7A50]">
-                    {locationInfo.distance > 0
+                    {locationInfo.checked
                       ? `${Math.round(locationInfo.distance)}m from ${locationInfo.branchName}`
-                      : `At ${locationInfo.branchName}`}
+                      : `${locationInfo.branchName} has no location set yet`}
                   </p>
                 </div>
               </div>
