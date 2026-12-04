@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseBranchGeofence } from './geofence'
+import { parseBranchGeofence, checkClockLocation } from './geofence'
 
 describe('parseBranchGeofence', () => {
   it('all three blank: clears the geofence (clock-in from anywhere)', () => {
@@ -107,5 +107,78 @@ describe('parseBranchGeofence', () => {
     expect(parseBranchGeofence('3.2173718', '101.6406565', 'wide')).toEqual({
       ok: false, error: 'Radius must be a whole number between 20 and 2000 meters.',
     })
+  })
+})
+
+describe('checkClockLocation', () => {
+  const cheras = { id: 'c', name: 'Cheras', latitude: 3.0808, longitude: 101.73335, radius_meters: 100 }
+  const kepong = { id: 'k', name: 'Kepong', latitude: 3.21745, longitude: 101.6432, radius_meters: 100 }
+  const puchong = { id: 'p', name: 'Puchong', latitude: 3.01758, longitude: 101.61347, radius_meters: 100 }
+  const all = [cheras, kepong, puchong]
+  const at = (b: { latitude: number; longitude: number }, northM = 0) =>
+    ({ lat: b.latitude + northM / 111_195, lng: b.longitude })
+
+  it('passes inside the home outlet and reports the distance', () => {
+    const r = checkClockLocation(at(cheras, 40), 'Cheras (Taman Connaught)', all, [])
+    expect(r).toMatchObject({ ok: true, branchName: 'Cheras', checked: true })
+    if (r.ok) expect(Math.round(r.distanceM)).toBe(40)
+  })
+
+  it('rejects 150m from the home outlet', () => {
+    const r = checkClockLocation(at(cheras, 150), 'Cheras (Taman Connaught)', all, [])
+    expect(r).toEqual({
+      ok: false,
+      error: 'You are 150m away from Cheras. You must be within 100m to clock in.',
+    })
+  })
+
+  it('rejects a Cheras staff member standing inside Kepong', () => {
+    const r = checkClockLocation(at(kepong), 'Cheras (Taman Connaught)', all, [])
+    expect(r.ok).toBe(false)
+  })
+
+  it('lets a staff member with Kepong as an extra outlet clock in at Kepong', () => {
+    const r = checkClockLocation(at(kepong, 20), 'Cheras (Taman Connaught)', all, ['k'])
+    expect(r).toMatchObject({ ok: true, branchName: 'Kepong', checked: true })
+  })
+
+  it('still lets that staff member clock in at the home outlet', () => {
+    const r = checkClockLocation(at(cheras, 20), 'Cheras (Taman Connaught)', all, ['k'])
+    expect(r).toMatchObject({ ok: true, branchName: 'Cheras' })
+  })
+
+  it('an extra outlet does not open the others', () => {
+    const r = checkClockLocation(at(puchong), 'Cheras (Taman Connaught)', all, ['k'])
+    expect(r.ok).toBe(false)
+  })
+
+  it('names the nearest allowed outlet when there is more than one', () => {
+    const r = checkClockLocation(at(kepong, 250), 'Cheras (Taman Connaught)', all, ['k'])
+    expect(r).toEqual({
+      ok: false,
+      error: 'You are 250m away from Kepong, the nearest outlet you can clock in at. You must be within 100m.',
+    })
+  })
+
+  it('falls back to 100m when the outlet has coordinates but no radius', () => {
+    const noRadius = [{ ...cheras, radius_meters: null }]
+    expect(checkClockLocation(at(cheras, 90), 'Cheras', noRadius, []).ok).toBe(true)
+    expect(checkClockLocation(at(cheras, 110), 'Cheras', noRadius, []).ok).toBe(false)
+  })
+
+  it('reads numeric columns that arrive as strings', () => {
+    const asText = [{ ...cheras, latitude: '3.0808', longitude: '101.73335' }]
+    expect(checkClockLocation(at(cheras, 10), 'Cheras', asText, []).ok).toBe(true)
+  })
+
+  it('outlet with no coordinates: allowed through, marked unchecked', () => {
+    const blank = [{ ...cheras, latitude: null, longitude: null, radius_meters: null }]
+    expect(checkClockLocation({ lat: 25.04, lng: 121.53 }, 'Cheras (Taman Connaught)', blank, []))
+      .toEqual({ ok: true, branchName: 'Cheras (Taman Connaught)', distanceM: 0, checked: false })
+  })
+
+  it('no matching outlet row: allowed through, marked unchecked', () => {
+    expect(checkClockLocation(at(cheras), 'Other', all, []))
+      .toMatchObject({ ok: true, checked: false })
   })
 })

@@ -1,6 +1,6 @@
 /** Parsed geofence values, shaped to drop straight onto a `branches` row.
  *
- *  All three columns are nullable and must stay that way: ClockModal.tsx:111
+ *  All three columns are nullable and must stay that way: `checkClockLocation` below
  *  skips the distance check entirely when a branch has no coordinates, which
  *  is how the two pre-existing branches still work. */
 export type GeofenceParseResult =
@@ -53,7 +53,7 @@ export function parseBranchGeofence(lat: string, lng: string, radius: string): G
   }
 
   if (!radiusRaw) {
-    // Coordinates without a radius: ClockModal falls back to 100m (`:119`).
+    // Coordinates without a radius: `checkClockLocation` falls back to 100m.
     return { ok: true, latitude: latNum, longitude: lngNum, radius_meters: null }
   }
 
@@ -66,4 +66,78 @@ export function parseBranchGeofence(lat: string, lng: string, radius: string): G
   }
 
   return { ok: true, latitude: latNum, longitude: lngNum, radius_meters: radiusNum }
+}
+
+// ─── Clock-in distance rule ──────────────────────────────────────────────────
+
+/** A `branches` row as the clock-in check needs it. Postgres `numeric` can
+ *  arrive as a string, so coordinates are read through Number(). */
+export interface ClockBranch {
+  id: string
+  name: string
+  latitude: number | string | null
+  longitude: number | string | null
+  radius_meters: number | null
+}
+
+export type ClockLocationResult =
+  /** `checked` is false when no allowed outlet has coordinates, so nothing was
+   *  compared and `distanceM` is 0. */
+  | { ok: true; branchName: string; distanceM: number; checked: boolean }
+  | { ok: false; error: string }
+
+/** Radius used when an outlet has coordinates but no radius of its own. */
+export const DEFAULT_CLOCK_RADIUS_M = 100
+
+export function haversineDistance(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000
+  const toRad = (d: number) => d * Math.PI / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLng = toRad(lng2 - lng1)
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+/** Where may this person clock in from?
+ *
+ *  Their home outlet is matched the way it always was: the first word of
+ *  `staff.branch` ("Cheras (Taman Connaught)" → "Cheras") inside `branches.name`.
+ *  `extraBranchIds` (staff.extra_clock_branch_ids) adds further outlets for
+ *  people who work across sites. Standing inside the radius of any allowed
+ *  outlet passes; the nearest one is the one reported. */
+export function checkClockLocation(
+  pos: { lat: number; lng: number },
+  staffBranch: string,
+  branches: ClockBranch[],
+  extraBranchIds: string[],
+): ClockLocationResult {
+  const keyword = staffBranch.split(' ')[0].toLowerCase()
+  const home = keyword ? branches.find(b => b.name.toLowerCase().includes(keyword)) : undefined
+  const extras = branches.filter(b => extraBranchIds.includes(b.id) && b.id !== home?.id)
+
+  const fenced = [...(home ? [home] : []), ...extras]
+    .filter(b => b.latitude != null && b.longitude != null)
+    .map(b => ({
+      name: b.name,
+      radius: b.radius_meters ?? DEFAULT_CLOCK_RADIUS_M,
+      dist: haversineDistance(pos.lat, pos.lng, Number(b.latitude), Number(b.longitude)),
+    }))
+    .sort((a, b) => a.dist - b.dist)
+
+  if (fenced.length === 0) {
+    return { ok: true, branchName: staffBranch, distanceM: 0, checked: false }
+  }
+
+  const inside = fenced.find(b => b.dist <= b.radius)
+  if (inside) {
+    return { ok: true, branchName: inside.name, distanceM: inside.dist, checked: true }
+  }
+
+  const nearest = fenced[0]
+  return {
+    ok: false,
+    error: fenced.length === 1
+      ? `You are ${Math.round(nearest.dist)}m away from ${nearest.name}. You must be within ${nearest.radius}m to clock in.`
+      : `You are ${Math.round(nearest.dist)}m away from ${nearest.name}, the nearest outlet you can clock in at. You must be within ${nearest.radius}m.`,
+  }
 }
