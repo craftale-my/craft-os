@@ -1137,7 +1137,8 @@ export function MyAttendance({ staff }: { staff: Staff }) {
     const date = resolveAttendanceDate({
       now,
       prevShift: shiftFor(yesterday)?.shift_type ?? null,
-      prevOpen: !!prevRow?.clock_in && !prevRow.clock_out,
+      prevClockIn: prevRow?.clock_in,
+      prevClockOut: prevRow?.clock_out,
     })
     setAttDate(date)
     setToday(rows.find(r => r.date === date) ?? null)
@@ -1548,7 +1549,9 @@ export function MyAttendance({ staff }: { staff: Staff }) {
 
           {isCarryover && (
             <p className="mt-2 text-xs font-medium text-[#C4813A]">
-              🌙 Night shift running past midnight — clock out here to close it.
+              {today?.clock_out
+                ? '🌙 Night shift closed. A new day opens at 6:00am.'
+                : '🌙 Night shift running past midnight — clock out here to close it.'}
             </p>
           )}
 

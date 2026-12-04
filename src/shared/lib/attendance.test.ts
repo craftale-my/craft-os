@@ -135,48 +135,71 @@ describe('shiftDurationHours', () => {
 })
 
 describe('resolveAttendanceDate', () => {
+  const OPEN = { prevClockIn: localIso('2026-07-31', '17:00:00'), prevClockOut: null }
+  const r = (now: Date, prevShift: typeof NIGHT | null, prev: { prevClockIn: string | null; prevClockOut: string | null }) =>
+    resolveAttendanceDate({ now, prevShift, ...prev })
+
   // The bug: a 5pm–1am night shift clocked in on 31 Jul. At 1:05am the wall
   // clock says 1 Aug, but the open session — and so the clock-out — still
   // belongs to 31 Jul.
   it('stays on the previous day while an overnight shift is still open', () => {
-    const now = new Date(2026, 7, 1, 1, 5, 0)
-    expect(resolveAttendanceDate({ now, prevShift: NIGHT, prevOpen: true })).toBe('2026-07-31')
+    expect(r(new Date(2026, 7, 1, 1, 5, 0), NIGHT, OPEN)).toBe('2026-07-31')
   })
 
   it('stays on the previous day between midnight and the shift end', () => {
-    const now = new Date(2026, 7, 1, 0, 30, 0)
-    expect(resolveAttendanceDate({ now, prevShift: NIGHT, prevOpen: true })).toBe('2026-07-31')
+    expect(r(new Date(2026, 7, 1, 0, 30, 0), NIGHT, OPEN)).toBe('2026-07-31')
   })
 
   it('rolls over once the grace window after the shift end has passed', () => {
-    const now = new Date(2026, 7, 1, 6, 0, 0)
-    expect(resolveAttendanceDate({ now, prevShift: NIGHT, prevOpen: true })).toBe('2026-08-01')
+    expect(r(new Date(2026, 7, 1, 6, 0, 0), NIGHT, OPEN)).toBe('2026-08-01')
   })
 
-  it('rolls over as normal when yesterday was already clocked out', () => {
-    const now = new Date(2026, 7, 1, 1, 5, 0)
-    expect(resolveAttendanceDate({ now, prevShift: NIGHT, prevOpen: false })).toBe('2026-08-01')
+  it('keeps a 7pm–3am shift open until its own grace window (7:00am)', () => {
+    const BAR = { start_time: '19:00:00', end_time: '03:00:00' }
+    expect(r(new Date(2026, 7, 1, 6, 30, 0), BAR, OPEN)).toBe('2026-07-31')
+    expect(r(new Date(2026, 7, 1, 7, 0, 0), BAR, OPEN)).toBe('2026-08-01')
   })
 
-  it('rolls over as normal when yesterday was a day shift left open', () => {
-    const now = new Date(2026, 7, 1, 1, 5, 0)
-    expect(resolveAttendanceDate({ now, prevShift: DAY, prevOpen: true })).toBe('2026-08-01')
+  // Production, Nov 2026: Kepong rosters were entered days late, and some said
+  // "Morning" for people who worked 1pm–1am. Every such night the 1am
+  // Clock Out was greyed out and a clock-in landed on the new date.
+  it('stays on the previous day with NO roster when the session is open', () => {
+    expect(r(new Date(2026, 7, 1, 0, 45, 0), null, OPEN)).toBe('2026-07-31')
   })
 
-  it('rolls over as normal when yesterday had no shift', () => {
-    const now = new Date(2026, 7, 1, 1, 5, 0)
-    expect(resolveAttendanceDate({ now, prevShift: null, prevOpen: true })).toBe('2026-08-01')
+  it('stays on the previous day when the roster wrongly says a day shift', () => {
+    expect(r(new Date(2026, 7, 1, 0, 45, 0), DAY, OPEN)).toBe('2026-07-31')
+  })
+
+  it('without an overnight roster, rolls over at 6:00am', () => {
+    expect(r(new Date(2026, 7, 1, 5, 59, 0), null, OPEN)).toBe('2026-07-31')
+    expect(r(new Date(2026, 7, 1, 6, 0, 0), null, OPEN)).toBe('2026-08-01')
+  })
+
+  it('holds the closed night until 6:00am when it was clocked out after midnight', () => {
+    // Stops the stray "Clock In" right after a 12:45am clock-out.
+    const closed = { prevClockIn: OPEN.prevClockIn, prevClockOut: localIso('2026-08-01', '00:45:00') }
+    expect(r(new Date(2026, 7, 1, 0, 46, 0), NIGHT, closed)).toBe('2026-07-31')
+    expect(r(new Date(2026, 7, 1, 6, 0, 0), NIGHT, closed)).toBe('2026-08-01')
+  })
+
+  it('rolls over as normal when yesterday was clocked out before midnight', () => {
+    const closed = { prevClockIn: OPEN.prevClockIn, prevClockOut: localIso('2026-07-31', '23:10:00') }
+    expect(r(new Date(2026, 7, 1, 0, 30, 0), NIGHT, closed)).toBe('2026-08-01')
+  })
+
+  it('rolls over as normal when yesterday has no attendance row', () => {
+    expect(r(new Date(2026, 7, 1, 1, 5, 0), NIGHT, { prevClockIn: null, prevClockOut: null })).toBe('2026-08-01')
   })
 
   it('is unaffected during the evening half of a night shift', () => {
-    const now = new Date(2026, 6, 31, 23, 50, 0)
-    expect(resolveAttendanceDate({ now, prevShift: NIGHT, prevOpen: false })).toBe('2026-07-31')
+    expect(r(new Date(2026, 6, 31, 23, 50, 0), NIGHT, { prevClockIn: null, prevClockOut: null })).toBe('2026-07-31')
   })
 
   it('does not hijack the day when the previous night shift is long over', () => {
     // Same night shift pattern every day: at 5pm on 1 Aug the staff member is
     // starting a NEW shift, even if 31 Jul was never clocked out.
-    const now = new Date(2026, 7, 1, 17, 0, 0)
-    expect(resolveAttendanceDate({ now, prevShift: NIGHT, prevOpen: true })).toBe('2026-08-01')
+    expect(r(new Date(2026, 7, 1, 17, 0, 0), NIGHT, OPEN)).toBe('2026-08-01')
+    expect(r(new Date(2026, 7, 1, 9, 0, 0), null, OPEN)).toBe('2026-08-01')
   })
 })

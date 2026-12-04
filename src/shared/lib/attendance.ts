@@ -56,6 +56,11 @@ export function shiftDurationHours(
  *  that a forgotten one never swallows the following day. */
 export const OVERNIGHT_CLOCK_OUT_GRACE_MINUTES = 240
 
+/** Until this local time the previous day can stay active even with no
+ *  overnight shift on the roster. No shift in the café starts before 07:00,
+ *  so anything between midnight and 06:00 belongs to the night before. */
+export const NIGHT_CUTOFF_TIME = '06:00:00'
+
 /** Which attendance day the staff member is currently in.
  *
  *  Normally today. But a night shift is stored under the date it STARTS (the
@@ -64,26 +69,44 @@ export const OVERNIGHT_CLOCK_OUT_GRACE_MINUTES = 240
  *  otherwise the 1:00am clock-out would look for a record that only exists
  *  under yesterday's date, and the UI would demand a fresh clock-in.
  *
- *  Only an OPEN session (clocked in, not out) holds the day back, and only
- *  within the grace window, so a normal day rolls over untouched. */
+ *  This used to need an overnight shift on yesterday's ROSTER. In practice the
+ *  roster is often missing (filled in days later) or says a day shift while the
+ *  person worked a night one, and every such night ended with "Clock Out"
+ *  greyed out at 1am and a stray clock-in written under the new date. So the
+ *  attendance row itself is now enough: yesterday stays active until the
+ *  cutoff (06:00, or an overnight shift's end + grace if later) when
+ *    - yesterday's row is still open (clocked in, not out), or
+ *    - yesterday's row was clocked out after midnight — the shift just ended,
+ *      so the card shows it as done instead of offering a new Clock In (which
+ *      staff tapped, and then had to "clock out" on arrival the next day). */
 export function resolveAttendanceDate({
   now = new Date(),
   prevShift,
-  prevOpen,
+  prevClockIn,
+  prevClockOut,
 }: {
   now?: Date
   /** Yesterday's scheduled shift, if the staff member had one. */
   prevShift: ShiftWindow | null
-  /** Yesterday's attendance row has a clock-in but no clock-out. */
-  prevOpen: boolean
+  /** Yesterday's attendance row clock_in / clock_out (ISO), if any. */
+  prevClockIn: string | null | undefined
+  prevClockOut: string | null | undefined
 }): string {
   const today = localDateStr(now)
-  if (!prevOpen || !prevShift || !isOvernightShift(prevShift)) return today
+  if (!prevClockIn) return today
 
-  // Yesterday's overnight shift ends TODAY at end_time.
-  const endsAt = new Date(`${today}T${prevShift.end_time}`)
-  const deadline = endsAt.getTime() + OVERNIGHT_CLOCK_OUT_GRACE_MINUTES * 60000
-  return now.getTime() <= deadline ? prevDateStr(today) : today
+  const midnight = new Date(`${today}T00:00:00`).getTime()
+  const closedAfterMidnight = !!prevClockOut && new Date(prevClockOut).getTime() >= midnight
+  if (prevClockOut && !closedAfterMidnight) return today
+
+  let deadline = new Date(`${today}T${NIGHT_CUTOFF_TIME}`).getTime()
+  if (prevShift && isOvernightShift(prevShift)) {
+    // Yesterday's overnight shift ends TODAY at end_time.
+    const shiftDeadline =
+      new Date(`${today}T${prevShift.end_time}`).getTime() + OVERNIGHT_CLOCK_OUT_GRACE_MINUTES * 60000
+    deadline = Math.max(deadline, shiftDeadline)
+  }
+  return now.getTime() < deadline ? prevDateStr(today) : today
 }
 
 /** Lateness vs the scheduled shift start, counted in whole minutes.

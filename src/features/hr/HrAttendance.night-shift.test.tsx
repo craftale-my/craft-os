@@ -114,8 +114,23 @@ describe('MyAttendance across midnight', () => {
     expect(screen.queryByText(/Night shift running past midnight/)).toBeNull()
   })
 
-  it('rolls over once the shift is closed — 1:05am after clocking out shows a fresh day', async () => {
+  it('right after a 1:00am clock-out the card shows the night as done, not a new Clock In', async () => {
     vi.setSystemTime(new Date(2026, 7, 1, 1, 5, 0))
+    seed({
+      attendance: [{ ...clockedInAt5pmJul31, clock_out: new Date(2026, 7, 1, 1, 0, 0).toISOString() }],
+      shifts: [nightShiftOnJul31],
+    })
+
+    render(<MyAttendance staff={STAFF} />)
+
+    await waitFor(() => expect(screen.getByText(/Night shift closed/)).toBeTruthy())
+    expect(screen.getByText(/31 July/)).toBeTruthy()
+    expect(clockIn().hasAttribute('disabled')).toBe(true)
+    expect(clockOut().hasAttribute('disabled')).toBe(true)
+  })
+
+  it('from 6:00am after a night clock-out a fresh day opens', async () => {
+    vi.setSystemTime(new Date(2026, 7, 1, 6, 5, 0))
     seed({
       attendance: [{ ...clockedInAt5pmJul31, clock_out: new Date(2026, 7, 1, 1, 0, 0).toISOString() }],
       shifts: [nightShiftOnJul31],
@@ -129,8 +144,8 @@ describe('MyAttendance across midnight', () => {
     expect(clockOut().hasAttribute('disabled')).toBe(true)
   })
 
-  it('does not carry over a DAY shift left open — 1:05am starts a new day', async () => {
-    vi.setSystemTime(new Date(2026, 7, 1, 1, 5, 0))
+  it('THE NOV BUG: roster says a DAY shift, session still open at 12:45am — Clock Out stays live', async () => {
+    vi.setSystemTime(new Date(2026, 7, 1, 0, 45, 0))
     seed({
       attendance: [clockedInAt5pmJul31],
       shifts: [{ date: '2026-07-31', leave_type: null, shift_type: DAY_SHIFT }],
@@ -138,9 +153,19 @@ describe('MyAttendance across midnight', () => {
 
     render(<MyAttendance staff={STAFF} />)
 
-    await waitFor(() => expect(screen.getByText(/^Today$/i)).toBeTruthy())
-    expect(screen.getByText(/1 August/)).toBeTruthy()
-    expect(clockIn().hasAttribute('disabled')).toBe(false)
+    await waitFor(() => expect(clockOut().hasAttribute('disabled')).toBe(false))
+    expect(screen.getByText(/31 July/)).toBeTruthy()
+    expect(clockIn().hasAttribute('disabled')).toBe(true)
+  })
+
+  it('THE NOV BUG: no roster at all, session still open at 12:45am — Clock Out stays live', async () => {
+    vi.setSystemTime(new Date(2026, 7, 1, 0, 45, 0))
+    seed({ attendance: [clockedInAt5pmJul31], shifts: [] })
+
+    render(<MyAttendance staff={STAFF} />)
+
+    await waitFor(() => expect(clockOut().hasAttribute('disabled')).toBe(false))
+    expect(clockIn().hasAttribute('disabled')).toBe(true)
   })
 
   it('past the grace window a forgotten clock-out no longer blocks the new day', async () => {
