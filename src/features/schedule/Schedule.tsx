@@ -3,11 +3,11 @@ import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
 import { useCan } from '../../shared/lib/permissions'
 import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus, PhReplacement, PublicHoliday } from '../../shared/types'
-import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, phDayLabel, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance, PH_OFF_LABEL, holidayFor, holidayOn, leaveAttendanceStatus } from '../../shared/types'
+import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, phDayLabel, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance, PH_OFF_LABEL, holidayFor, leaveAttendanceStatus } from '../../shared/types'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
-import { loadPublicHolidays } from '../../shared/lib/public-holidays'
+import { loadPublicHolidays, headerHoliday } from '../../shared/lib/public-holidays'
 
 const REST_DAY_COLOR = '#3D7A50'
 const GAP_COLOR = '#B4442C'
@@ -687,7 +687,7 @@ function WeekView({
                 Staff
               </th>
               {weekDays.map((d, i) => {
-                const hol = holidayOn(holidays, toDateStr(d))
+                const hol = headerHoliday(holidays, toDateStr(d), filterBranch, allStaff)
                 return (
                   <th
                     key={i}
@@ -1188,7 +1188,14 @@ export default function SchedulePage() {
   useEffect(() => {
     loadShifts()
     loadMoves()
-    loadPublicHolidays(toDateStr(weekStart), toDateStr(weekEnd)).then(setHolidays)
+  }, [weekStart])
+
+  useEffect(() => {
+    let live = true
+    loadPublicHolidays(toDateStr(weekStart), toDateStr(weekEnd)).then(list => {
+      if (live) setHolidays(list ?? [])
+    })
+    return () => { live = false }
   }, [weekStart])
 
   useEffect(() => {

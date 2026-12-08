@@ -26,10 +26,20 @@ export function PublicHolidaysTab({ branches, canEdit }: { branches: Branch[]; c
   const [formError, setFormError] = useState('')
   const [listError, setListError] = useState('')
 
-  function load() {
-    loadPublicHolidays(`${year}-01-01`, `${year}-12-31`).then(setHolidays)
-  }
-  useEffect(() => { setHolidays(null); load() }, [year])
+  const [reloadKey, setReloadKey] = useState(0)
+  const [loadFailed, setLoadFailed] = useState(false)
+
+  function load() { setReloadKey(k => k + 1) }
+  useEffect(() => { setHolidays(null); setLoadFailed(false) }, [year])
+  useEffect(() => {
+    let live = true
+    loadPublicHolidays(`${year}-01-01`, `${year}-12-31`).then(list => {
+      if (!live) return
+      setLoadFailed(list === null)
+      if (list !== null) setHolidays(list)
+    })
+    return () => { live = false }
+  }, [year, reloadKey])
 
   function outletText(h: PublicHoliday): string {
     if (outlets.length > 0 && outlets.every(b => h.branch_ids.includes(b.id))) return 'All outlets'
@@ -118,7 +128,8 @@ export function PublicHolidaysTab({ branches, canEdit }: { branches: Branch[]; c
       {listError && <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{listError}</p>}
 
       <div className="bg-white rounded-xl border border-[#E8DDD0] divide-y divide-[#F0E8DC]">
-        {holidays === null && <p className="px-4 py-3 text-sm text-brown-faint">Loading…</p>}
+        {loadFailed && <p className="px-4 py-3 text-sm text-red-600">Couldn't load public holidays. Check your connection and try again.</p>}
+        {holidays === null && !loadFailed && <p className="px-4 py-3 text-sm text-brown-faint">Loading…</p>}
         {holidays?.length === 0 && <p className="px-4 py-3 text-sm text-brown-faint">No holidays entered for {year}.</p>}
         {holidays?.map(h => (
           <div key={h.id} className="px-4 py-3 flex items-center justify-between gap-3">

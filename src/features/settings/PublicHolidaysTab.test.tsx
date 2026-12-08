@@ -8,6 +8,7 @@ type Res = { data: unknown; error: { message: string; code?: string } | null }
 const h = vi.hoisted(() => {
   const state = {
     rows: [] as unknown[],
+    listError: null as { message: string } | null,
     rpcCalls: [] as { fn: string; args: unknown }[],
     rpcResult: { data: 'new-id', error: null } as Res,
     deleteResult: { data: [{ id: 'h1' }], error: null } as Res,
@@ -21,7 +22,7 @@ const h = vi.hoisted(() => {
   query.eq = () => query
   query.delete = () => { state.deleting = true; return query }
   query.then = (ok: (v: unknown) => unknown) => {
-    const res = state.deleting ? state.deleteResult : { data: state.rows, error: null }
+    const res = state.deleting ? state.deleteResult : state.listError ? { data: null, error: state.listError } : { data: state.rows, error: null }
     state.deleting = false
     return Promise.resolve(res).then(ok)
   }
@@ -50,6 +51,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2027-01-15T04:00:00Z'))
   h.state.rows = [FT_DAY, LABOUR]
+  h.state.listError = null
   h.state.rpcCalls.length = 0
   h.state.rpcResult = { data: 'new-id', error: null }
   h.state.deleteResult = { data: [{ id: 'h1' }], error: null }
@@ -128,5 +130,13 @@ describe('PublicHolidaysTab', () => {
     await screen.findByText('Labour Day')
     fireEvent.click(screen.getByLabelText('Delete Labour Day'))
     expect(await screen.findByText("Couldn't delete: it was not saved — you may have been signed out.")).toBeTruthy()
+  })
+
+  it('shows a load error instead of "no holidays" when the list cannot be fetched', async () => {
+    h.state.listError = { message: 'boom' }
+    render(<PublicHolidaysTab branches={BRANCHES} canEdit />)
+    expect(await screen.findByText("Couldn't load public holidays. Check your connection and try again.")).toBeTruthy()
+    expect(screen.queryByText(/No holidays entered/)).toBeNull()
+    expect(screen.queryByText('Loading…')).toBeNull()
   })
 })
