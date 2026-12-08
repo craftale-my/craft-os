@@ -49,6 +49,9 @@ On a public holiday that applies to the staff member's home outlet
 - A credit is never taken back automatically. If a manager later changes that
   day's attendance or schedule, they remove the credit by hand. (My default:
   automatic removal could delete a credit that is already used.)
+  Removing means setting the credit's status to `expired`, never deleting the
+  row: a deleted credit is granted again by the next nightly run inside the
+  7-day window. There is no button for this yet; it is done in SQL.
 
 ## Data model
 
