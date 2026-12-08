@@ -1,8 +1,8 @@
 /** Parsed geofence values, shaped to drop straight onto a `branches` row.
  *
- *  All three columns are nullable and must stay that way: `checkClockLocation` below
- *  skips the distance check entirely when a branch has no coordinates, which
- *  is how the two pre-existing branches still work. */
+ *  The columns are nullable, but an outlet without coordinates is one nobody
+ *  can clock in at: `checkClockLocation` below refuses when it has nothing to
+ *  compare against. */
 export type GeofenceParseResult =
   | { ok: true; latitude: number | null; longitude: number | null; radius_meters: number | null }
   | { ok: false; error: string }
@@ -81,10 +81,14 @@ export interface ClockBranch {
 }
 
 export type ClockLocationResult =
-  /** `checked` is false when no allowed outlet has coordinates, so nothing was
-   *  compared and `distanceM` is 0. */
-  | { ok: true; branchName: string; distanceM: number; checked: boolean }
+  | { ok: true; branchName: string; distanceM: number }
   | { ok: false; error: string }
+
+/** Shown when none of the person's outlets has coordinates to compare against.
+ *  Refusing is deliberate: until 2026-12-08 this case passed with a recorded
+ *  distance of 0, which is how the check stayed off for five months. */
+export const NO_CLOCK_LOCATION_ERROR =
+  'Your outlet has no clock-in location set, so your position cannot be checked. Please contact your manager.'
 
 /** Radius used when an outlet has coordinates but no radius of its own. */
 export const DEFAULT_CLOCK_RADIUS_M = 100
@@ -125,12 +129,12 @@ export function checkClockLocation(
     .sort((a, b) => a.dist - b.dist)
 
   if (fenced.length === 0) {
-    return { ok: true, branchName: staffBranch, distanceM: 0, checked: false }
+    return { ok: false, error: NO_CLOCK_LOCATION_ERROR }
   }
 
   const inside = fenced.find(b => b.dist <= b.radius)
   if (inside) {
-    return { ok: true, branchName: inside.name, distanceM: inside.dist, checked: true }
+    return { ok: true, branchName: inside.name, distanceM: inside.dist }
   }
 
   const nearest = fenced[0]

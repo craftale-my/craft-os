@@ -63,7 +63,7 @@ export interface ClockModalProps {
 export function ClockModal({ type, staffBranch, staffId, onDone, onCancel }: ClockModalProps) {
   const [step, setStep] = useState<ClockStep>('locating')
   const [errorMsg, setErrorMsg] = useState('')
-  const [locationInfo, setLocationInfo] = useState<{ lat: number; lng: number; distance: number; branchName: string; checked: boolean } | null>(null)
+  const [locationInfo, setLocationInfo] = useState<{ lat: number; lng: number; distance: number; branchName: string } | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [watermarkedBlob, setWatermarkedBlob] = useState<Blob | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -122,7 +122,7 @@ export function ClockModal({ type, staffBranch, staffId, onDone, onCancel }: Clo
 
     setLocationInfo({
       lat: myLat, lng: myLng, distance: result.distanceM,
-      branchName: result.branchName, checked: result.checked,
+      branchName: result.branchName,
     })
     setStep('camera')
   }, [staffBranch, staffId])
@@ -206,13 +206,9 @@ export function ClockModal({ type, staffBranch, staffId, onDone, onCancel }: Clo
               <div className="bg-[#EBF5EE] rounded-xl p-3.5 flex items-center gap-3">
                 <CheckCircle size={18} className="text-[#3D7A50] flex-shrink-0" />
                 <div>
-                  <p className="text-sm font-semibold text-[#2E5E3A]">
-                    {locationInfo.checked ? 'Location verified ✓' : 'Location recorded'}
-                  </p>
+                  <p className="text-sm font-semibold text-[#2E5E3A]">Location verified ✓</p>
                   <p className="text-xs text-[#3D7A50]">
-                    {locationInfo.checked
-                      ? `${Math.round(locationInfo.distance)}m from ${locationInfo.branchName}`
-                      : `${locationInfo.branchName} has no location set yet`}
+                    {`${Math.round(locationInfo.distance)}m from ${locationInfo.branchName}`}
                   </p>
                 </div>
               </div>
