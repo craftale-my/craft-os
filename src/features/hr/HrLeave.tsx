@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
 import type { Staff, LeaveRequest, LeaveEntitlement, LeaveType, PhReplacement } from '../../shared/types'
-import { LEAVE_TYPE_LABELS, MONTHS_FULL } from '../../shared/types'
+import { LEAVE_TYPE_LABELS, MONTHS_FULL, isAutoPhCredit } from '../../shared/types'
 import { calcAlBalance, pickPhGrantsFifo } from '../../shared/lib/leave'
 import { Avatar } from '../../shared/components/Avatar'
 
@@ -364,7 +364,9 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
             const soon = (new Date(g.expires_at).getTime() - Date.now()) < 30 * 86400000
             return (
               <p key={g.id} className={`text-[10px] mt-0.5 ${soon ? 'text-[#C4813A] font-semibold' : 'text-brown-faint'}`}>
-                1 day · expires {new Date(g.expires_at).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })}{soon ? ' ⚠️' : ''}
+                {g.reason?.trim() || '1 day'}
+                {isAutoPhCredit(g) && <span className="ml-1 px-1 rounded bg-[#7B5EA815] text-[#7B5EA8] font-semibold">Auto</span>}
+                {' '}· expires {new Date(g.expires_at).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })}{soon ? ' ⚠️' : ''}
               </p>
             )
           })}
