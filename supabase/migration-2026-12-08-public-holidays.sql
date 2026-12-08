@@ -9,9 +9,13 @@ create table if not exists public_holidays (
   id uuid primary key default gen_random_uuid(),
   date date not null unique,
   name text not null check (length(btrim(name)) > 0),
-  created_by uuid references staff(id),
+  created_by uuid references staff(id) on delete set null,
   created_at timestamptz not null default now()
 );
+-- Deleting the staff row that entered a holiday must not be blocked by it.
+alter table public_holidays drop constraint if exists public_holidays_created_by_fkey;
+alter table public_holidays add constraint public_holidays_created_by_fkey
+  foreign key (created_by) references staff(id) on delete set null;
 
 create table if not exists public_holiday_branches (
   public_holiday_id uuid not null references public_holidays(id) on delete cascade,
@@ -98,7 +102,7 @@ begin
 end;
 $$;
 
-revoke all on function save_public_holiday(uuid, date, text, uuid[]) from public;
+revoke all on function save_public_holiday(uuid, date, text, uuid[]) from public, anon;
 grant execute on function save_public_holiday(uuid, date, text, uuid[]) to authenticated;
 
 -- 5. Schedule: 'ph_off' = the holiday itself as a day off ----------------------
@@ -141,6 +145,8 @@ create trigger scheduled_shifts_ph_off_check_trg
 -- outlet: a clock-in that day earns a credit ('worked'); failing that, a Rest
 -- Day on the schedule earns one ('rest_day'). One credit per person per holiday
 -- (the partial unique index), so running it again grants nothing new.
+-- To take a credit back, set its status to 'expired'; do not delete the row,
+-- or the next run inside the 7-day window grants it again.
 create or replace function grant_ph_credits(p_from date default null, p_to date default null)
 returns int language plpgsql security definer set search_path = public as $$
 declare
@@ -150,12 +156,23 @@ declare
   v_months int;
   v_count  int;
 begin
-  if auth.uid() is not null and coalesce(current_system_role(), '') not in ('admin','owner') then
+  -- Callable by cron and the service role (no end-user token), or by a
+  -- signed-in admin/owner. Never by the public anon key.
+  if coalesce(auth.role(), 'service_role') <> 'service_role'
+     and (auth.uid() is null or coalesce(current_system_role(), '') not in ('admin','owner')) then
     raise exception 'Only an admin or the owner can grant PH credits.' using errcode = '42501';
   end if;
 
-  select value::int into v_months from system_rules where key = 'leave_ph_expiry_months';
-  v_months := coalesce(v_months, 3);
+  -- A blank or odd setting must not stop the nightly job: fall back to 3.
+  begin
+    select nullif(btrim(value), '')::numeric::int into v_months
+      from system_rules where key = 'leave_ph_expiry_months';
+  exception when others then
+    v_months := null;
+  end;
+  if v_months is null or v_months < 1 then
+    v_months := 3;
+  end if;
 
   with eligible as (
     select s.id as staff_id, h.id as holiday_id, h.date, h.name,
@@ -190,7 +207,7 @@ begin
 end;
 $$;
 
-revoke all on function grant_ph_credits(date, date) from public;
+revoke all on function grant_ph_credits(date, date) from public, anon;
 grant execute on function grant_ph_credits(date, date) to authenticated;
 
 -- Daily at 20:05 UTC (= 04:05 MYT), after leave-daily. Same name = replaced.
