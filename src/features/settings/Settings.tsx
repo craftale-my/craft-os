@@ -316,7 +316,7 @@ function BranchModal({ branch, staffOptions, onClose, onSaved }: {
               </button>
             </div>
             <p className="text-xs text-brown-faint mb-3">
-              Leave blank to allow clock-in from anywhere. Radius defaults to 100m.
+              Staff can only clock in at an outlet that has a location set. Radius defaults to 100m.
             </p>
             <div className="grid grid-cols-2 gap-3">
               <div>

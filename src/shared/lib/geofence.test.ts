@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { parseBranchGeofence, checkClockLocation } from './geofence'
+import { parseBranchGeofence, checkClockLocation, NO_CLOCK_LOCATION_ERROR } from './geofence'
 
 describe('parseBranchGeofence', () => {
-  it('all three blank: clears the geofence (clock-in from anywhere)', () => {
+  it('all three blank: clears the geofence (nobody can clock in there)', () => {
     expect(parseBranchGeofence('', '', '')).toEqual({
       ok: true, latitude: null, longitude: null, radius_meters: null,
     })
@@ -120,7 +120,7 @@ describe('checkClockLocation', () => {
 
   it('passes inside the home outlet and reports the distance', () => {
     const r = checkClockLocation(at(cheras, 40), 'Cheras (Taman Connaught)', all, [])
-    expect(r).toMatchObject({ ok: true, branchName: 'Cheras', checked: true })
+    expect(r).toMatchObject({ ok: true, branchName: 'Cheras' })
     if (r.ok) expect(Math.round(r.distanceM)).toBe(40)
   })
 
@@ -139,7 +139,7 @@ describe('checkClockLocation', () => {
 
   it('lets a staff member with Kepong as an extra outlet clock in at Kepong', () => {
     const r = checkClockLocation(at(kepong, 20), 'Cheras (Taman Connaught)', all, ['k'])
-    expect(r).toMatchObject({ ok: true, branchName: 'Kepong', checked: true })
+    expect(r).toMatchObject({ ok: true, branchName: 'Kepong' })
   })
 
   it('still lets that staff member clock in at the home outlet', () => {
@@ -171,14 +171,25 @@ describe('checkClockLocation', () => {
     expect(checkClockLocation(at(cheras, 10), 'Cheras', asText, []).ok).toBe(true)
   })
 
-  it('outlet with no coordinates: allowed through, marked unchecked', () => {
+  it('outlet with no coordinates: refused', () => {
     const blank = [{ ...cheras, latitude: null, longitude: null, radius_meters: null }]
     expect(checkClockLocation({ lat: 25.04, lng: 121.53 }, 'Cheras (Taman Connaught)', blank, []))
-      .toEqual({ ok: true, branchName: 'Cheras (Taman Connaught)', distanceM: 0, checked: false })
+      .toEqual({ ok: false, error: NO_CLOCK_LOCATION_ERROR })
   })
 
-  it('no matching outlet row: allowed through, marked unchecked', () => {
+  it('no matching outlet row: refused', () => {
     expect(checkClockLocation(at(cheras), 'Other', all, []))
-      .toMatchObject({ ok: true, checked: false })
+      .toEqual({ ok: false, error: NO_CLOCK_LOCATION_ERROR })
+  })
+
+  it('empty outlet list: refused', () => {
+    expect(checkClockLocation(at(cheras), 'Cheras (Taman Connaught)', [], []))
+      .toEqual({ ok: false, error: NO_CLOCK_LOCATION_ERROR })
+  })
+
+  it('home outlet without coordinates, extra outlet with: the extra one still works', () => {
+    const blankHome = [{ ...cheras, latitude: null, longitude: null }, kepong]
+    expect(checkClockLocation(at(kepong, 10), 'Cheras (Taman Connaught)', blankHome, ['k']))
+      .toMatchObject({ ok: true, branchName: 'Kepong' })
   })
 })
