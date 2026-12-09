@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import type { CalendarEvent } from './types'
+
+const h = vi.hoisted(() => ({
+  caps: new Set<string>(),
+  api: {
+    loadEvents: vi.fn(),
+    loadDueTasks: vi.fn(),
+    loadDueProjects: vi.fn(),
+    loadStaffDates: vi.fn(),
+    loadBranches: vi.fn(),
+    saveEvent: vi.fn(),
+    deleteEvent: vi.fn(),
+    cancelOccurrence: vi.fn(),
+    moveOccurrence: vi.fn(),
+    restoreOccurrence: vi.fn(),
+  },
+  loadPublicHolidays: vi.fn(),
+}))
+
+vi.mock('./api', () => h.api)
+vi.mock('../../shared/lib/public-holidays', () => ({ loadPublicHolidays: h.loadPublicHolidays }))
+vi.mock('../../shared/lib/permissions', () => ({ useCan: () => ({ can: (c: string) => h.caps.has(c) }) }))
+
+const { default: CalendarPage } = await import('./Calendar')
+
+const OPS: CalendarEvent = {
+  id: 'e1', kind: 'meeting', title: 'Operation Hit Meeting', branch_id: null,
+  starts_on: '2027-01-04', ends_on: null, all_day: false, start_time: '10:00:00', end_time: '11:00:00',
+  location: 'HQ', notes: null, repeat_rule: 'biweekly', repeat_until: null,
+  created_by: null, created_at: '', updated_at: '',
+}
+
+function renderPage() {
+  return render(<MemoryRouter><CalendarPage /></MemoryRouter>)
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2027-01-15T04:00:00Z'))
+  localStorage.clear()
+  h.caps.clear()
+  h.api.loadEvents.mockResolvedValue({ events: [OPS], exceptions: [] })
+  h.api.loadDueTasks.mockResolvedValue([{ id: 't1', title: 'Order cups', due_date: '2027-01-08' }])
+  h.api.loadDueProjects.mockResolvedValue([])
+  h.api.loadStaffDates.mockResolvedValue([
+    { staff_id: 's1', name: 'Aina Binti Ali', nickname: 'Aina', birth_month: 1, birth_day: 15, joined_at: '2025-01-20' },
+  ])
+  h.api.loadBranches.mockResolvedValue([{ id: 'b1', name: 'Cheras', is_active: true }])
+  h.loadPublicHolidays.mockResolvedValue([{ id: 'h1', date: '2027-01-01', name: "New Year's Day", branch_ids: ['b1'] }])
+})
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
+
+describe('CalendarPage', () => {
+  it('shows the current Malaysian month with every layer a plain staff member may see', async () => {
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'January 2027' })).toBeTruthy()
+    const list = await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(within(list).getAllByText('Operation Hit Meeting')).toHaveLength(2))
+    expect(within(list).getByText("New Year's Day")).toBeTruthy()
+    expect(within(list).getByText("Aina's birthday")).toBeTruthy()
+    expect(within(list).getByText('2 years at Craft')).toBeTruthy()
+    // Loaded for the padded grid: 28 Dec 2026 – 31 Jan 2027.
+    expect(h.api.loadEvents).toHaveBeenCalledWith('2026-12-28', '2027-01-31')
+  })
+
+  it('does not ask for tasks or projects without view_team, and hides Add event without manage_calendar', async () => {
+    renderPage()
+    await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(h.api.loadEvents).toHaveBeenCalled())
+    expect(h.api.loadDueTasks).not.toHaveBeenCalled()
+    expect(h.api.loadDueProjects).not.toHaveBeenCalled()
+    expect(screen.queryByText('Order cups')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Task due' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add event' })).toBeNull()
+  })
+
+  it('shows task due dates with view_team and Add event with manage_calendar', async () => {
+    h.caps.add('view_team'); h.caps.add('manage_calendar')
+    renderPage()
+    const list = await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(within(list).getByText('Order cups')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Add event' })).toBeTruthy()
+  })
+
+  it('a layer that fails to load is named and the others still draw', async () => {
+    h.api.loadStaffDates.mockResolvedValue(null)
+    renderPage()
+    const list = await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(within(list).getAllByText('Operation Hit Meeting')).toHaveLength(2))
+    expect(screen.getByText("Couldn't load: Birthdays and anniversaries.")).toBeTruthy()
+  })
+
+  it('a filter chip hides its layer and the choice is remembered', async () => {
+    renderPage()
+    const list = await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(within(list).getByText("Aina's birthday")).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Birthdays' }))
+    expect(within(list).queryByText("Aina's birthday")).toBeNull()
+    cleanup()
+    renderPage()
+    const again = await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(within(again).getAllByText('Operation Hit Meeting')).toHaveLength(2))
+    expect(within(again).queryByText("Aina's birthday")).toBeNull()
+  })
+
+  it('Next month loads February; Today comes back', async () => {
+    renderPage()
+    await screen.findByTestId('agenda-list')
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    expect(screen.getByRole('heading', { name: 'February 2027' })).toBeTruthy()
+    await waitFor(() => expect(h.api.loadEvents).toHaveBeenCalledWith('2027-02-01', '2027-02-28'))
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }))
+    expect(screen.getByRole('heading', { name: 'January 2027' })).toBeTruthy()
+  })
+
+  it('clicking a day in the grid lists all of that day\'s items below it', async () => {
+    renderPage()
+    const grid = await screen.findByTestId('month-grid')
+    await waitFor(() => expect(within(grid).getAllByText('Operation Hit Meeting')).toHaveLength(2))
+    fireEvent.click(within(grid).getByRole('button', { name: 'Fri, 15 Jan 2027' }))
+    const panel = screen.getByTestId('day-panel')
+    expect(within(panel).getByText("Aina's birthday")).toBeTruthy()
+  })
+})
