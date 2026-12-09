@@ -487,3 +487,26 @@ describe('late minutes agree between the summary and the detail rows', () => {
     expect(summary.days.reduce((n, d) => n + d.lateMinutes, 0)).toBe(19)
   })
 })
+
+describe('buildStaffReport — no clock-out', () => {
+  const att = (over: Partial<Attendance>): Attendance => ({
+    id: 'a1', staff_id: 's1', date: '2026-12-08', status: 'present', late_minutes: 0,
+    clock_in: '2026-12-08T01:00:00Z', clock_out: null,
+    ...over,
+  } as Attendance)
+  const day = (rows: Attendance[], now: string) =>
+    buildStaffReport(['s1'], rows, [], [], new Date(now))[0].days[0]
+
+  it('marks an open row once 16 hours have passed since clock-in', () => {
+    expect(day([att({})], '2026-12-08T18:00:00Z').noClockOut).toBe(true)
+  })
+  it('leaves a shift that is still running alone', () => {
+    expect(day([att({})], '2026-12-08T09:00:00Z').noClockOut).toBe(false)
+  })
+  it('follows the hourly flag even before the fallback time', () => {
+    expect(day([att({ missed_clock_out: true })], '2026-12-08T09:00:00Z').noClockOut).toBe(true)
+  })
+  it('never marks a row that has a clock-out', () => {
+    expect(day([att({ clock_out: '2026-12-08T10:00:00Z', missed_clock_out: true })], '2026-12-09T09:00:00Z').noClockOut).toBe(false)
+  })
+})

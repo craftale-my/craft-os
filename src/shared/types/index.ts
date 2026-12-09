@@ -649,6 +649,8 @@ export interface Attendance {
   late_excused: boolean
   late_excused_by: string | null
   late_excused_at: string | null
+  /** Set by the hourly flag_missed_clock_outs() job: clocked in, never clocked out. */
+  missed_clock_out?: boolean
   notes: string | null
   recorded_by: string | null
   created_at: string
@@ -741,7 +743,12 @@ export interface LeaveRequest {
   start_date: string
   end_date: string
   total_days: number
+  /** 'am' / 'pm' for half a day; null for full days. */
+  half_day?: 'am' | 'pm' | null
+  /** Emergency Leave only: days taken out of annual leave at approval. */
+  al_days?: number
   reason: string | null
+  /** Path inside the private leave-attachments bucket (old rows: a full URL). */
   attachment_url: string | null
   status: 'pending' | 'approved' | 'rejected' | 'cancelled'
   reviewed_by: string | null

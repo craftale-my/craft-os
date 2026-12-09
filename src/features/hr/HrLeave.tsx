@@ -4,13 +4,41 @@ import { useAuth } from '../auth/AuthContext'
 import { useCan, canManageHrRecords } from '../../shared/lib/permissions'
 import type { Staff, LeaveRequest, LeaveEntitlement, LeaveType, PhReplacement } from '../../shared/types'
 import { LEAVE_TYPE_LABELS, MONTHS_FULL, isAutoPhCredit } from '../../shared/types'
-import { calcAlBalance, pickPhGrantsFifo } from '../../shared/lib/leave'
+import {
+  calcAlBalance, pickPhGrantsFifo, alDaysApproved, alDaysPending, splitEmergencyLeave,
+  daysForService, leaveAttachmentPath,
+} from '../../shared/lib/leave'
+import { openPrivateFile } from '../../shared/lib/storage'
 import { Avatar } from '../../shared/components/Avatar'
 import { PhCreditsModal } from './PhCreditsModal'
 
 const inputCls = 'w-full px-3 py-2 rounded-lg border border-[#D4C5B0] bg-white text-sm text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
 const labelCls = 'block text-xs font-semibold text-brown-medium mb-1'
-const LEAVE_TYPES: LeaveType[] = ['annual', 'medical', 'unpaid', 'maternity', 'paternity', 'public_holiday']
+const LEAVE_TYPES: LeaveType[] = ['annual', 'medical', 'emergency', 'unpaid', 'maternity', 'paternity', 'public_holiday']
+/** Leave that may be taken as half a day. */
+const HALF_DAY_TYPES: LeaveType[] = ['annual', 'emergency', 'unpaid']
+const HALF_DAY_LABELS = { am: 'morning', pm: 'afternoon' } as const
+
+/** "2d", "0.5d (morning)" */
+function daysLabel(r: Pick<LeaveRequest, 'total_days' | 'half_day'>): string {
+  return `${Number(r.total_days)}d${r.half_day ? ` (${HALF_DAY_LABELS[r.half_day]})` : ''}`
+}
+
+function AttachmentLink({ stored }: { stored: string }) {
+  const [error, setError] = useState('')
+  return (
+    <>
+      <button
+        type="button"
+        onClick={async () => setError((await openPrivateFile('leave-attachments', leaveAttachmentPath(stored))) ?? '')}
+        className="text-xs text-[#2E6E9E] hover:underline"
+      >
+        View attachment
+      </button>
+      {error && <span className="text-xs text-red-600 ml-2">{error}</span>}
+    </>
+  )
+}
 
 function daysBetween(start: string, end: string): number {
   const s = new Date(start)
@@ -44,27 +72,34 @@ function StatusBadge({ status }: { status: string }) {
 async function ensureEntitlement(staffMember: Staff, year: number): Promise<LeaveEntitlement> {
   const { data } = await supabase.from('leave_entitlements').select('*').eq('staff_id', staffMember.id).eq('year', year).maybeSingle()
   if (data) return data as LeaveEntitlement
-  const { data: rule } = await supabase.from('system_rules').select('value').eq('key', 'leave_medical_annual').maybeSingle()
-  const medical_entitled = rule ? parseInt((rule as { value: string }).value) || 14 : 14
+  // Medical days are set by the database from length of service
+  // (leave_entitlements_set_defaults trigger) — not chosen here.
   const { data: created } = await supabase
     .from('leave_entitlements')
-    .insert({ staff_id: staffMember.id, year, annual_entitled: 0, medical_entitled })
+    .insert({ staff_id: staffMember.id, year, annual_entitled: 0 })
     .select('*')
     .single()
-  return created as LeaveEntitlement
+  if (created) return created as LeaveEntitlement
+  // Two loads racing to create the same (staff, year) row: the loser's insert
+  // is rejected by the unique key, so read the winner's row instead.
+  const { data: existing } = await supabase.from('leave_entitlements').select('*').eq('staff_id', staffMember.id).eq('year', year).maybeSingle()
+  return existing as LeaveEntitlement
 }
 
 // ─── Apply leave modal ──────────────────────────────────────────────────────────
 
-function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliestExpiry, onClose, onSubmitted }: {
+function ApplyLeaveModal({ staffId, availableAnnualDays, maxDays, phAvailable, phEarliestExpiry, onClose, onSubmitted }: {
   staffId: string
   availableAnnualDays: number
+  /** Most days one request may cover, for the types that have a limit. */
+  maxDays: Partial<Record<LeaveType, number>>
   phAvailable: number
   phEarliestExpiry: string | null
   onClose: () => void
   onSubmitted: () => void
 }) {
   const [form, setForm] = useState({ leave_type: 'annual' as LeaveType, start_date: '', end_date: '', reason: '' })
+  const [portion, setPortion] = useState<'full' | 'am' | 'pm'>('full')
   const [file, setFile] = useState<File | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -72,12 +107,22 @@ function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliest
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }))
 
-  const totalDays = form.start_date && form.end_date ? Math.max(1, daysBetween(form.start_date, form.end_date)) : 0
+  const canHalf = HALF_DAY_TYPES.includes(form.leave_type)
+  const halfDay = canHalf && portion !== 'full' ? portion : null
+  // Half a day is always a single date.
+  const endDate = halfDay ? form.start_date : form.end_date
+  const totalDays = halfDay
+    ? (form.start_date ? 0.5 : 0)
+    : form.start_date && endDate ? Math.max(1, daysBetween(form.start_date, endDate)) : 0
+  const typeMax = maxDays[form.leave_type]
+  const overTypeMax = typeMax != null && totalDays > typeMax
   const overLimit = (form.leave_type === 'annual' && totalDays > availableAnnualDays) ||
-    (form.leave_type === 'public_holiday' && totalDays > phAvailable)
+    (form.leave_type === 'public_holiday' && totalDays > phAvailable) || overTypeMax
+  const emergencySplit = form.leave_type === 'emergency' && totalDays > 0
+    ? splitEmergencyLeave(totalDays, availableAnnualDays) : null
 
   async function handleSubmit() {
-    if (!form.start_date || !form.end_date || !form.reason.trim()) {
+    if (!form.start_date || !endDate || !form.reason.trim()) {
       setError('Start date, end date, and reason are required.')
       return
     }
@@ -85,10 +130,16 @@ function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliest
       setError('Please upload an MC for medical leave.')
       return
     }
+    if (endDate < form.start_date) {
+      setError('End date is before the start date.')
+      return
+    }
     if (overLimit) {
-      setError(form.leave_type === 'public_holiday'
-        ? 'Requested days exceed your available PH replacement credits.'
-        : 'Requested days exceed your available annual leave balance.')
+      setError(overTypeMax
+        ? `${LEAVE_TYPE_LABELS[form.leave_type]} is at most ${typeMax} days per request.`
+        : form.leave_type === 'public_holiday'
+          ? 'Requested days exceed your available PH replacement credits.'
+          : 'Requested days exceed your available annual leave balance.')
       return
     }
     setSaving(true)
@@ -98,14 +149,21 @@ function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliest
       const ext = file.name.split('.').pop() ?? 'jpg'
       const filePath = `${staffId}/${Date.now()}.${ext}`
       const { error: uploadErr } = await supabase.storage.from('leave-attachments').upload(filePath, file, { contentType: file.type })
-      if (!uploadErr) attachment_url = supabase.storage.from('leave-attachments').getPublicUrl(filePath).data.publicUrl
+      if (uploadErr) {
+        setSaving(false)
+        setError(`Could not upload the attachment: ${uploadErr.message}`)
+        return
+      }
+      // The bucket is private: keep the path, and open it through a signed link.
+      attachment_url = filePath
     }
     const { error: err } = await supabase.from('leave_requests').insert({
       staff_id: staffId,
       leave_type: form.leave_type,
       start_date: form.start_date,
-      end_date: form.end_date,
+      end_date: endDate,
       total_days: totalDays,
+      half_day: halfDay,
       reason: form.reason.trim(),
       attachment_url,
     })
@@ -130,17 +188,34 @@ function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliest
               {LEAVE_TYPES.map(t => <option key={t} value={t}>{t === 'public_holiday' ? 'PH Replacement' : LEAVE_TYPE_LABELS[t]}</option>)}
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          {canHalf && (
             <div>
-              <label className={labelCls}>Start Date</label>
+              <label className={labelCls}>Length</label>
+              <select className={inputCls} value={portion} onChange={e => setPortion(e.target.value as 'full' | 'am' | 'pm')}>
+                <option value="full">Full day(s)</option>
+                <option value="am">Half day — morning</option>
+                <option value="pm">Half day — afternoon</option>
+              </select>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div className={halfDay ? 'col-span-2' : ''}>
+              <label className={labelCls}>{halfDay ? 'Date' : 'Start Date'}</label>
               <input type="date" className={inputCls} value={form.start_date} onChange={set('start_date')} />
             </div>
-            <div>
-              <label className={labelCls}>End Date</label>
-              <input type="date" className={inputCls} value={form.end_date} onChange={set('end_date')} />
-            </div>
+            {!halfDay && (
+              <div>
+                <label className={labelCls}>End Date</label>
+                <input type="date" className={inputCls} value={form.end_date} onChange={set('end_date')} />
+              </div>
+            )}
           </div>
           {totalDays > 0 && <p className="text-xs text-brown-faint">Total: {totalDays} day{totalDays > 1 ? 's' : ''}</p>}
+          {typeMax != null && (
+            <p className={`text-xs ${overTypeMax ? 'text-red-600 font-bold' : 'text-brown-faint'}`}>
+              Up to {typeMax} days per request.
+            </p>
+          )}
           {form.leave_type === 'annual' && (
             <p className={`text-xs ${overLimit ? 'text-red-600 font-bold' : 'text-brown-faint'}`}>
               Available: {availableAnnualDays.toFixed(1)} days
@@ -149,6 +224,17 @@ function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliest
           {form.leave_type === 'public_holiday' && (
             <p className={`text-xs ${overLimit ? 'text-red-600 font-bold' : 'text-brown-faint'}`}>
               Available: {phAvailable} day(s){phEarliestExpiry ? `, earliest expiry ${new Date(phEarliestExpiry).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })}` : ''}
+            </p>
+          )}
+          {form.leave_type === 'emergency' && (
+            <p className="text-xs text-brown-faint">
+              For urgent matters when you could not apply ahead. Tell your supervisor directly as well, and say what happened below.
+              {' '}Emergency Leave is taken out of your annual leave ({Math.max(0, availableAnnualDays).toFixed(1)} days available); days your balance cannot cover are unpaid.
+              {emergencySplit && emergencySplit.unpaidDays > 0 && (
+                <span className="block mt-1 font-semibold text-[#9E4A30]">
+                  This request: {emergencySplit.alDays} from annual leave, {emergencySplit.unpaidDays} unpaid.
+                </span>
+              )}
             </p>
           )}
           <div>
@@ -306,7 +392,7 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
   const [requests, setRequests] = useState<LeaveRequest[]>([])
   const [showApply, setShowApply] = useState(false)
   const [alInfo, setAlInfo] = useState<{ balance: number; available: number } | null>(null)
-  const [alRate, setAlRate] = useState('0.667')
+  const [rules, setRules] = useState<Record<string, number>>({})
   const [phGrants, setPhGrants] = useState<PhReplacement[]>([])
 
   async function load() {
@@ -317,11 +403,9 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
     setRequests(reqs)
 
     const { data: logs } = await supabase.from('leave_accrual_log').select('amount').eq('staff_id', staffMember.id)
-    const approved = reqs.filter(r => r.leave_type === 'annual' && r.status === 'approved').reduce((s, r) => s + r.total_days, 0)
-    const pending  = reqs.filter(r => r.leave_type === 'annual' && r.status === 'pending').reduce((s, r) => s + r.total_days, 0)
-    setAlInfo(calcAlBalance((logs as { amount: number }[]) ?? [], approved, pending))
-    const { data: rateRow } = await supabase.from('system_rules').select('value').eq('key', 'leave_al_monthly_rate').maybeSingle()
-    if (rateRow) setAlRate((rateRow as { value: string }).value)
+    setAlInfo(calcAlBalance((logs as { amount: number }[]) ?? [], alDaysApproved(reqs), alDaysPending(reqs)))
+    const { data: ruleRows } = await supabase.from('system_rules').select('key, value').like('key', 'leave_%')
+    setRules(Object.fromEntries(((ruleRows as { key: string; value: string }[]) ?? []).map(r => [r.key, Number(r.value)])))
 
     const { data: ph } = await supabase.from('ph_replacements').select('*').eq('staff_id', staffMember.id).eq('status', 'available').order('expires_at')
     setPhGrants((ph as PhReplacement[]) ?? [])
@@ -334,6 +418,15 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
     load()
   }
 
+  // Annual leave builds up at one twelfth of the yearly days for the staff
+  // member's length of service.
+  const alYearlyDays = daysForService(staffMember.joined_at, [
+    rules.leave_al_annual_cap ?? 8, rules.leave_al_days_2y ?? 12, rules.leave_al_days_5y ?? 16,
+  ])
+  const maxDays: Partial<Record<LeaveType, number>> = {}
+  if (rules.leave_maternity_days) maxDays.maternity = rules.leave_maternity_days
+  if (rules.leave_paternity_days) maxDays.paternity = rules.leave_paternity_days
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-3 gap-3">
@@ -344,7 +437,7 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
               <p className="text-xl font-bold text-brown-dark">{alInfo ? alInfo.available.toFixed(1) : '—'}</p>
               <p className="text-xs text-brown-faint">days available</p>
               <p className="text-[10px] text-brown-faint mt-1">
-                accruing {Number(alRate).toFixed(2)}/month since {new Date(staffMember.confirmation_date).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}
+                {alYearlyDays} days a year, accruing {(alYearlyDays / 12).toFixed(2)}/month since {new Date(staffMember.confirmation_date).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}
               </p>
             </>
           ) : (
@@ -354,7 +447,7 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
         <div className="bg-white rounded-xl p-4 border border-[#E8DDD0]">
           <p className="text-xs text-brown-faint mb-1">Medical Leave</p>
           <p className="text-xl font-bold text-brown-dark">
-            {entitlement ? entitlement.medical_entitled - entitlement.medical_used : '—'} / {entitlement?.medical_entitled ?? '—'}
+            {entitlement ? entitlement.medical_entitled - Number(entitlement.medical_used) : '—'} / {entitlement?.medical_entitled ?? '—'}
           </p>
           <p className="text-xs text-brown-faint">days remaining</p>
         </div>
@@ -391,7 +484,13 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
               <div key={r.id} className="flex items-center gap-3 px-4 py-3 flex-wrap">
                 <div className="flex-1 min-w-[160px]">
                   <p className="text-sm font-medium text-brown-dark">{LEAVE_TYPE_LABELS[r.leave_type]}</p>
-                  <p className="text-xs text-brown-faint">{r.start_date} → {r.end_date} · {r.total_days}d</p>
+                  <p className="text-xs text-brown-faint">{r.start_date} → {r.end_date} · {daysLabel(r)}</p>
+                  {r.leave_type === 'emergency' && r.status === 'approved' && (
+                    <p className="text-xs text-brown-faint">
+                      {Number(r.al_days ?? 0)} from annual leave · {Number(r.total_days) - Number(r.al_days ?? 0)} unpaid
+                    </p>
+                  )}
+                  {r.attachment_url && <AttachmentLink stored={r.attachment_url} />}
                   {r.status === 'rejected' && r.rejection_reason && <p className="text-xs text-[#9E4A30] italic mt-0.5">"{r.rejection_reason}"</p>}
                 </div>
                 <StatusBadge status={r.status} />
@@ -408,6 +507,7 @@ function MyLeaveView({ staffMember }: { staffMember: Staff }) {
         <ApplyLeaveModal
           staffId={staffMember.id}
           availableAnnualDays={alInfo?.available ?? 0}
+          maxDays={maxDays}
           phAvailable={phGrants.length}
           phEarliestExpiry={phGrants[0]?.expires_at ?? null}
           onClose={() => setShowApply(false)}
@@ -427,10 +527,16 @@ function TeamCalendar({ approvedLeave, allStaff }: { approvedLeave: LeaveRequest
   const daysCount = new Date(year, month, 0).getDate()
   const days = Array.from({ length: daysCount }, (_, i) => i + 1)
 
-  function staffOnDay(day: number): Staff[] {
+  function staffOnDay(day: number): { staff: Staff; half: 'am' | 'pm' | null }[] {
     const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-    const ids = approvedLeave.filter(r => r.start_date <= dateStr && r.end_date >= dateStr).map(r => r.staff_id)
-    return allStaff.filter(s => ids.includes(s.id))
+    const onDay = approvedLeave.filter(r => r.start_date <= dateStr && r.end_date >= dateStr)
+    return allStaff
+      .filter(s => onDay.some(r => r.staff_id === s.id))
+      .map(s => {
+        const mine = onDay.filter(r => r.staff_id === s.id)
+        // A full-day request on the same date wins over a half day.
+        return { staff: s, half: mine.every(r => r.half_day) ? (mine[0].half_day ?? null) : null }
+      })
   }
 
   const selectCls = 'px-3 py-1.5 rounded-lg border border-[#D4C5B0] bg-white text-xs text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
@@ -449,8 +555,10 @@ function TeamCalendar({ approvedLeave, allStaff }: { approvedLeave: LeaveRequest
           return (
             <div key={d} className="bg-white rounded-lg border border-[#E8DDD0] p-1.5 min-h-[60px]">
               <p className="text-xs font-semibold text-brown-faint">{d}</p>
-              {onLeave.map(s => (
-                <p key={s.id} className="text-[10px] text-[#8B7355] truncate" title={s.name}>{s.name.split(' ')[0]}</p>
+              {onLeave.map(({ staff: s, half }) => (
+                <p key={s.id} className="text-[10px] text-[#8B7355] truncate" title={half ? `${s.name} — half day (${HALF_DAY_LABELS[half]})` : s.name}>
+                  {s.name.split(' ')[0]}{half ? ` ½ ${half.toUpperCase()}` : ''}
+                </p>
               ))}
             </div>
           )
@@ -494,8 +602,7 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
 
   function alBalanceFor(staffId: string): number {
     const entries = accrualLogs.filter(l => l.staff_id === staffId)
-    const approved = requests.filter(r => r.staff_id === staffId && r.leave_type === 'annual' && r.status === 'approved').reduce((s, r) => s + r.total_days, 0)
-    return calcAlBalance(entries, approved, 0).balance
+    return calcAlBalance(entries, alDaysApproved(requests.filter(r => r.staff_id === staffId)), 0).balance
   }
 
   function phCountFor(staffId: string): number {
@@ -523,21 +630,42 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
       }
     }
 
-    await supabase.from('leave_requests').update({
-      status: 'approved', reviewed_by: managerId ?? null, reviewed_at: new Date().toISOString(),
-    }).eq('id', req.id)
+    const days = Number(req.total_days)
+    // Emergency Leave comes out of annual leave; what the balance cannot cover
+    // is unpaid. The split is fixed here, at approval.
+    const split = req.leave_type === 'emergency' ? splitEmergencyLeave(days, alBalanceFor(req.staff_id)) : null
 
-    if (req.leave_type === 'medical' || req.leave_type === 'unpaid') {
-      const ent = await ensureEntitlement(allStaff.find(s => s.id === req.staff_id) ?? { id: req.staff_id, joined_at: null } as Staff, new Date().getFullYear())
-      const field = req.leave_type === 'unpaid' ? 'unpaid_used' : 'medical_used'
-      await supabase.from('leave_entitlements').update({ [field]: (ent[field as keyof LeaveEntitlement] as number) + req.total_days }).eq('id', ent.id)
+    // Only a request that is still pending can be approved, so two approvers
+    // (or a double click) cannot count the same days twice.
+    const { data: done, error: approveErr } = await supabase.from('leave_requests').update({
+      status: 'approved', reviewed_by: managerId ?? null, reviewed_at: new Date().toISOString(),
+      ...(split ? { al_days: split.alDays } : {}),
+    }).eq('id', req.id).eq('status', 'pending').select('id')
+    if (approveErr || !done?.length) {
+      setApproveError(approveErr ? `Could not approve: ${approveErr.message}` : 'This request is no longer pending.')
+      setApproving(null)
+      load()
+      return
     }
 
-    const dates = datesInRange(req.start_date, req.end_date)
-    await supabase.from('attendance').upsert(
-      dates.map(date => ({ staff_id: req.staff_id, date, status: 'on_leave' as const, recorded_by: managerId ?? null })),
-      { onConflict: 'staff_id,date' }
-    )
+    if (req.leave_type === 'medical' || req.leave_type === 'unpaid' || req.leave_type === 'emergency') {
+      const ent = await ensureEntitlement(allStaff.find(s => s.id === req.staff_id) ?? { id: req.staff_id, joined_at: null } as Staff, new Date().getFullYear())
+      const patch = req.leave_type === 'medical' ? { medical_used: Number(ent.medical_used) + days }
+        : req.leave_type === 'unpaid' ? { unpaid_used: Number(ent.unpaid_used) + days }
+        : { emergency_used: Number(ent.emergency_used) + days, unpaid_used: Number(ent.unpaid_used) + (split?.unpaidDays ?? 0) }
+      const { error: entErr } = await supabase.from('leave_entitlements').update(patch).eq('id', ent.id)
+      if (entErr) setApproveError(`Approved, but the balance was not updated: ${entErr.message}`)
+    }
+
+    // A half day is still a working day: the staff member clocks in as usual,
+    // so no "on leave" attendance row is written for it.
+    if (!req.half_day) {
+      const dates = datesInRange(req.start_date, req.end_date)
+      await supabase.from('attendance').upsert(
+        dates.map(date => ({ staff_id: req.staff_id, date, status: 'on_leave' as const, recorded_by: managerId ?? null })),
+        { onConflict: 'staff_id,date' }
+      )
+    }
 
     setApproving(null)
     load()
@@ -563,9 +691,17 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
                 <Avatar name={r.staff?.name ?? '?'} avatar={r.staff?.avatar ?? null} size="sm" />
                 <div className="flex-1 min-w-[180px]">
                   <p className="text-sm font-semibold text-brown-dark">{r.staff?.name ?? 'Unknown'}</p>
-                  <p className="text-xs text-brown-faint">{LEAVE_TYPE_LABELS[r.leave_type]} · {r.start_date} → {r.end_date} ({r.total_days}d)</p>
+                  <p className="text-xs text-brown-faint">{LEAVE_TYPE_LABELS[r.leave_type]} · {r.start_date} → {r.end_date} ({daysLabel(r)})</p>
+                  {r.leave_type === 'emergency' && (() => {
+                    const sp = splitEmergencyLeave(Number(r.total_days), alBalanceFor(r.staff_id))
+                    return (
+                      <p className="text-xs text-brown-faint">
+                        If approved: {sp.alDays} from annual leave{sp.unpaidDays > 0 ? <span className="font-semibold text-[#9E4A30]"> · {sp.unpaidDays} unpaid</span> : ''}
+                      </p>
+                    )
+                  })()}
                   {r.reason && <p className="text-xs text-brown-muted italic mt-0.5">"{r.reason}"</p>}
-                  {r.attachment_url && <a href={r.attachment_url} target="_blank" rel="noreferrer" className="text-xs text-[#2E6E9E] hover:underline">View attachment</a>}
+                  {r.attachment_url && <AttachmentLink stored={r.attachment_url} />}
                 </div>
                 <div className="flex gap-2 flex-shrink-0">
                   <button onClick={() => setRejectTarget(r)} className="px-3 py-1.5 text-xs rounded-lg border border-[#E8DDD0] text-brown-muted hover:bg-[#FCF0EC] hover:border-[#C06242] hover:text-[#C06242] transition-colors">Reject</button>
@@ -593,6 +729,7 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Staff</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Annual</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Medical</th>
+                <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Emergency</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Unpaid</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">PH</th>
               </tr>
@@ -604,8 +741,9 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
                   <tr key={s.id} className={i > 0 ? 'border-t border-[#F0E8DC]' : ''}>
                     <td className="px-3 py-2 font-medium text-brown-dark">{s.name}</td>
                     <td className="px-3 py-2">{alBalanceFor(s.id).toFixed(1)}</td>
-                    <td className="px-3 py-2">{ent ? `${ent.medical_entitled - ent.medical_used}/${ent.medical_entitled}` : '—'}</td>
-                    <td className="px-3 py-2">{ent?.unpaid_used ?? 0}</td>
+                    <td className="px-3 py-2">{ent ? `${ent.medical_entitled - Number(ent.medical_used)}/${ent.medical_entitled}` : '—'}</td>
+                    <td className="px-3 py-2">{Number(ent?.emergency_used ?? 0)}</td>
+                    <td className="px-3 py-2">{Number(ent?.unpaid_used ?? 0)}</td>
                     <td className="px-3 py-2">
                       {phCountFor(s.id) > 0 ? (
                         <button

@@ -128,3 +128,17 @@ export function calcLateness(
   if (lateMinutes <= 0) return { isLate: false, lateMinutes: 0 }
   return { isLate: true, lateMinutes }
 }
+
+/** The instant a supervisor means when they enter a clock-out time by hand for
+ *  the attendance day `rowDate` (YYYY-MM-DD, Malaysia time, no DST). A time at
+ *  or before the clock-in belongs to the next day — a night shift's 1:00am
+ *  clock-out is filed under the day the shift started. Returns null for
+ *  anything that is not HH:MM. */
+export function manualClockOutIso(rowDate: string, hhmm: string, clockInIso: string | null): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rowDate) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(hhmm)) return null
+  let out = new Date(`${rowDate}T${hhmm}:00+08:00`)
+  if (clockInIso && out.getTime() <= new Date(clockInIso).getTime()) {
+    out = new Date(out.getTime() + 86400000)
+  }
+  return out.toISOString()
+}
