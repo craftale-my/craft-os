@@ -1,0 +1,94 @@
+// What differs between AutoCount document types: where each is created, which master field carries
+// our reference (push_ref), and what we check before sending. Plans 2 and 3 add checks for the other types.
+import { field } from './client.ts'
+
+export type DocType =
+  | 'receipt' | 'payment' | 'journal' | 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'knock_off'
+
+export const DOC: Record<DocType, { path: string; refField: 'docNo2' | 'ref' | null; cashDocType?: 'OR' | 'PV' }> = {
+  journal:          { path: '/journalentry',    refField: 'docNo2' },
+  receipt:          { path: '/payment',         refField: 'docNo2', cashDocType: 'OR' },
+  payment:          { path: '/payment',         refField: 'docNo2', cashDocType: 'PV' },
+  purchase_invoice: { path: '/purchaseinvoice', refField: 'ref' },
+  quotation:        { path: '/quotation',       refField: 'ref' },
+  invoice:          { path: '/invoice',         refField: 'ref' },
+  credit_note:      { path: '/creditnote',      refField: 'ref' },
+  knock_off:        { path: '/knockoffentry',   refField: null },   // no reference field on its master
+}
+
+/** Document types this build will push. The rest are refused until their plan lands. */
+export const PUSHABLE: readonly DocType[] = ['journal']
+
+type Obj = Record<string, unknown>
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+const cents = (v: unknown) => Math.round((typeof v === 'number' && Number.isFinite(v) ? v : 0) * 100)
+const money = (c: number) => (c / 100).toFixed(2)
+
+/** The payload as sent: our reference in the master, and AutoCount picks the document number. */
+export function withPushRef(docType: DocType, payload: Obj, pushRef: string): Obj {
+  const master: Obj = { ...(isObj(payload.master) ? payload.master : {}), docNo: null }
+  const ref = DOC[docType].refField
+  if (ref) master[ref] = pushRef
+  return { ...payload, master }
+}
+
+function checkJournal(payload: Obj): string | null {
+  const master = isObj(payload.master) ? payload.master : {}
+  if (!text(master.docDate)) return 'The journal has no date'
+  if (!text(master.journalType)) return 'The journal has no journal type'
+  if (!text(master.currencyCode)) return 'The journal has no currency'
+  const lines = Array.isArray(payload.details) ? payload.details : []
+  if (lines.length < 2) return 'A journal needs at least two lines'
+  let dr = 0
+  let cr = 0
+  for (const [i, raw] of lines.entries()) {
+    const line = isObj(raw) ? raw : {}
+    if (!text(line.accNo)) return `Line ${i + 1} has no account`
+    const d = cents(line.dr)
+    const c = cents(line.cr)
+    if (d < 0 || c < 0) return `Line ${i + 1} has a negative amount`
+    if (d > 0 && c > 0) return `Line ${i + 1} has both a debit and a credit`
+    dr += d
+    cr += c
+  }
+  if (dr === 0 && cr === 0) return 'The journal has no amounts'
+  if (dr !== cr) return `Debits (${money(dr)}) and credits (${money(cr)}) differ`
+  return null
+}
+
+/** Why this document must not be sent, or null. The browser runs the same checks; this is the one that counts. */
+export function checkPayload(docType: DocType, payload: unknown): string | null {
+  if (!isObj(payload)) return 'The document is empty'
+  if (docType === 'journal') return checkJournal(payload)
+  return null
+}
+
+export function docNoFromLocation(location: string | null): string | null {
+  if (!location) return null
+  try {
+    const url = new URL(location)
+    for (const [k, v] of url.searchParams) if (k.toLowerCase() === 'docno' && v) return v
+  } catch {
+    // not a URL
+  }
+  return null
+}
+
+export function listingBody(docType: DocType, page: number, createdFromIso: string): Obj {
+  const cash = DOC[docType].cashDocType
+  return { page, ...(cash ? { docType: cash } : {}), filter: { createdDate: { from: createdFromIso } } }
+}
+
+/** The AutoCount number of the live document that carries pushRef, or null. */
+export function findByRef(docType: DocType, rows: unknown[], pushRef: string): string | null {
+  const ref = DOC[docType].refField
+  if (!ref) return null
+  for (const row of rows) {
+    const master = field(row, 'master')
+    if (field(master, ref) !== pushRef || field(master, 'cancelled') === true) continue
+    const docNo = field(master, 'docNo')
+    if (typeof docNo === 'string' && docNo) return docNo
+  }
+  return null
+}
