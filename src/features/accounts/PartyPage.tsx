@@ -109,8 +109,8 @@ export default function PartyPage({ side }: { side: PartySide }) {
           <Card className="mb-4">
             <div className="flex items-end justify-between gap-4 flex-wrap">
               <div>
-                <p className="text-xs text-brown-muted">{side === 'customer' ? 'Owes us' : 'We owe'}</p>
-                <p data-testid="owed" className="text-2xl text-brown-dark">{`RM ${formatCents(summary.owed)}`}</p>
+                <p className="text-xs text-brown-muted">{summary.owed < 0 ? (side === 'customer' ? 'In credit' : 'They owe us') : (side === 'customer' ? 'Owes us' : 'We owe')}</p>
+                <p data-testid="owed" className="text-2xl text-brown-dark">{`RM ${formatCents(Math.abs(summary.owed))}`}</p>
               </div>
               <p className="text-xs text-brown-muted">{`Open documents on ${today}`}</p>
             </div>

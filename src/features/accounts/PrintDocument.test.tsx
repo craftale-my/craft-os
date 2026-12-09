@@ -46,6 +46,7 @@ describe('PrintDocumentPage', () => {
     expect(screen.getByText('Thank you')).toBeTruthy()
     expect(screen.getByText('This is a computer-generated document.')).toBeTruthy()
     expect(screen.queryByText('VOID')).toBeNull()
+    expect(document.title).toBe('INVOICE I-000001')
     fireEvent.click(screen.getByRole('button', { name: 'Print or save as PDF' }))
     expect(print).toHaveBeenCalledTimes(1)
     expect(document.querySelector('style')?.textContent).toMatch(/@media print[\s\S]*no-print/)
@@ -79,5 +80,35 @@ describe('PrintDocumentPage', () => {
     expect(await screen.findByText('OFFICIAL RECEIPT')).toBeTruthy()
     expect(screen.getByText('Received from')).toBeTruthy()
     expect(screen.getByText('BANK')).toBeTruthy()
+  })
+})
+
+describe('PrintDocumentPage extras', () => {
+  it('restores the document title on unmount', async () => {
+    document.title = 'Craft OS'
+    show('/accounts/print/invoice/I-000001')
+    await screen.findByText('INVOICE')
+    expect(document.title).toBe('INVOICE I-000001')
+    cleanup()
+    expect(document.title).toBe('Craft OS')
+  })
+
+  it('does not print our internal reference, but prints another one', async () => {
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, master: { ...INVOICE.document.master, ref: 'CO-123' } } })
+    show('/accounts/print/invoice/I-000001')
+    await screen.findByText('INVOICE')
+    expect(screen.queryByText('Reference')).toBeNull()
+    expect(screen.queryByText('CO-123')).toBeNull()
+    cleanup()
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, master: { ...INVOICE.document.master, ref: 'PO 77' } } })
+    show('/accounts/print/invoice/I-000001')
+    expect(await screen.findByText('PO 77')).toBeTruthy()
+  })
+
+  it('fixes the VOID watermark so it repeats on every page', async () => {
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, master: { ...INVOICE.document.master, cancelled: true } } })
+    show('/accounts/print/invoice/I-000001')
+    const mark = (await screen.findByText('VOID')).parentElement!
+    expect(mark.className).toContain('print:fixed')
   })
 })

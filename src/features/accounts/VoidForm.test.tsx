@@ -125,3 +125,15 @@ describe('VoidFormPage', () => {
     expect(await screen.findByText('This document does not exist.')).toBeTruthy()
   })
 })
+
+describe('VoidFormPage resave', () => {
+  it('keeps the stored total when the target cannot be loaded', async () => {
+    api.fetchDraft.mockResolvedValue(draft({ total: 108 }))
+    api.fetchDocument.mockRejectedValue(new Error('AutoCount down'))
+    show('/accounts/voids/v1')
+    await screen.findByLabelText('Reason')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
+    expect(api.saveDraft.mock.calls[0][0].total).toBe(108)
+  })
+})

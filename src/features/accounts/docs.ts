@@ -15,7 +15,7 @@ const BASE: Record<DocType, string> = {
 }
 
 const NOT_LEDGER: readonly DocType[] = ['void', 'customer', 'supplier']
-export const isLedgerType = (t: string): t is LedgerDocType => t in BASE && !NOT_LEDGER.includes(t as DocType)
+export const isLedgerType = (t: string): t is LedgerDocType => Object.prototype.hasOwnProperty.call(BASE, t) && !NOT_LEDGER.includes(t as DocType)
 
 /** The list page of a document type, or null when it has none. */
 export const listPath = (t: DocType): string | null => (t === 'customer' || t === 'supplier' ? `/accounts/${t}s` : BASE[t] ?? null)

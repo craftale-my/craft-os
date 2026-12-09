@@ -30,6 +30,7 @@ describe('AgingPage', () => {
     show('/accounts/aging')
     await screen.findByText('Customer One')
     expect(api.fetchAging).toHaveBeenCalledWith('customer')
+    expect(screen.getByText('What each customer still owes, by days past the due date')).toBeTruthy()
     for (const h of ['Not due', '1–30', '31–60', '61–90', 'Over 90', 'Total']) expect(screen.getByRole('columnheader', { name: h })).toBeTruthy()
     const row = screen.getByText('Customer One').closest('tr')!
     const cells = within(row).getAllByRole('cell').map(c => c.textContent)
@@ -45,6 +46,8 @@ describe('AgingPage', () => {
     await screen.findByText('Customer One')
     expect(api.fetchAging).toHaveBeenCalledWith('supplier')
     expect(screen.getByText(/counts bills only/i)).toBeTruthy()
+    expect(screen.getByText('What we still owe each supplier, by days past the due date')).toBeTruthy()
+    expect(screen.getByText("This counts bills only; unapplied credits and payments show on the supplier's page.")).toBeTruthy()
   })
 
   it('opens a party to its documents, each linking to its view', async () => {

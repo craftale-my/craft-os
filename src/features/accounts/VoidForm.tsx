@@ -100,7 +100,7 @@ function VoidForm() {
     try {
       await saveDraft({
         id: draftId, docType: 'void', payload: { target, voidReason: reason.trim(), docDate: today }, docDate: today,
-        partyCode: null, total: (vm?.total ?? 0) / 100, description: `Void ${target.docNo}`,
+        partyCode: null, total: vm?.total != null ? vm.total / 100 : draft?.total ?? 0, description: `Void ${target.docNo}`,
       })
       if (thenSubmit) await submitDraft(draftId)
       navigate(LIST)

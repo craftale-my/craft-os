@@ -14,7 +14,7 @@ describe('toPrintModel', () => {
   it('shapes an invoice: company, party, dates, lines and totals as text', () => {
     const m = toPrintModel('invoice', INVOICE, PROFILE)
     expect(m).toMatchObject({
-      title: 'INVOICE', cash: false, voided: false, docNo: 'I-000001', date: '01/12/2026', dueDate: '31/12/2026', creditTerm: '30 DAYS', ref: 'CO-1',
+      title: 'INVOICE', cash: false, voided: false, docNo: 'I-000001', date: '01/12/2026', dueDate: '31/12/2026', creditTerm: '30 DAYS', ref: '',
       partyLabel: 'Customer', partyCode: '300-T001', partyName: 'Customer One', partyAddress: ['9 Jalan Teh', 'Puchong'], description: 'Coffee service', note: 'Thank you',
       company: { name: 'Craftale Sdn Bhd', registerNo: '202001000001', address: ['1 Jalan Kopi', 'Kepong', '52100 Kuala Lumpur'], phone: '03-1111', email: 'hello@craftale.my' },
     })
@@ -62,4 +62,8 @@ describe('print helpers', () => {
     expect(printDate('2026-01-09')).toBe('09/01/2026')
     expect(printDate('')).toBe('')
   })
+})
+
+describe('isPrintable prototype names', () => {
+  it('rejects them', () => { expect(isPrintable('toString')).toBe(false) })
 })

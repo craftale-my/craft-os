@@ -166,3 +166,11 @@ describe('DocumentViewPage', () => {
     expect(screen.queryByRole('link', { name: '300-T001' })).toBeNull()
   })
 })
+
+describe('DocumentViewPage route', () => {
+  it('asks for the decoded document number', async () => {
+    show('/accounts/view/invoice/IV%2F001')
+    await screen.findByRole('heading', { name: /Invoice/ })
+    expect(api.fetchDocument).toHaveBeenCalledWith('invoice', 'IV/001')
+  })
+})

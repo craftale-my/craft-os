@@ -97,3 +97,21 @@ describe('PartyPage (supplier)', () => {
     expect(screen.getByRole('link', { name: 'Edit' }).getAttribute('href')).toBe('/accounts/suppliers/new?code=400-T001')
   })
 })
+
+describe('PartyPage negative balance', () => {
+  it('flips the label and shows the absolute amount (customer)', async () => {
+    api.fetchOpenItems.mockResolvedValue([item({ docNo: 'I-1', outstanding: 20 }), item({ docNo: 'OR-1', docType: 'OR', side: 'credit', outstanding: 50 })])
+    show('customer', '/accounts/customers/300-T001')
+    await screen.findByText('I-1')
+    expect(screen.getByText('In credit')).toBeTruthy()
+    expect(screen.queryByText('Owes us')).toBeNull()
+    expect(screen.getByTestId('owed').textContent).toBe('RM 30.00')
+  })
+  it('flips the label (supplier)', async () => {
+    api.fetchOpenItems.mockResolvedValue([item({ docNo: 'PI-1', docType: 'PI', side: 'credit', outstanding: 10 }), item({ docNo: 'PR-1', docType: 'PR', side: 'debit', outstanding: 40 })])
+    show('supplier', '/accounts/suppliers/400-T001')
+    await screen.findByText('PI-1')
+    expect(screen.getByText('They owe us')).toBeTruthy()
+    expect(screen.getByTestId('owed').textContent).toBe('RM 30.00')
+  })
+})

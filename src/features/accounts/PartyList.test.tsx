@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 const api = vi.hoisted(() => ({ fetchMaster: vi.fn(), fetchDrafts: vi.fn() }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../../shared/lib/supabase', () => ({ supabase: {} }))
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
 
 import { CustomerListPage, SupplierListPage } from './PartyList'
 
@@ -53,7 +54,8 @@ describe('CustomerListPage', () => {
     api.fetchDrafts.mockResolvedValue([
       { id: 'd1', doc_type: 'customer', status: 'submitted', party_code: '300-T001', description: 'Customer One', payload: { mode: 'edit' } },
       { id: 'd2', doc_type: 'customer', status: 'posted', party_code: '300-T009', description: 'Done', payload: { mode: 'create' } },
-      { id: 'd3', doc_type: 'customer', status: 'rejected', party_code: '300-T010', description: 'Nope', payload: { mode: 'create' } },
+      { id: 'd3', doc_type: 'customer', status: 'rejected', created_by: 'me', party_code: '300-T010', description: 'Nope', payload: { mode: 'create' } },
+      { id: 'd4', doc_type: 'customer', status: 'rejected', created_by: 'other', party_code: '300-T011', description: 'Theirs', payload: { mode: 'create' } },
     ])
     show(<CustomerListPage />, '/accounts/customers')
     await screen.findByText('Waiting changes')
@@ -62,6 +64,8 @@ describe('CustomerListPage', () => {
     expect(link.getAttribute('href')).toBe('/accounts/customers/drafts/d1')
     expect(screen.queryByText('Done')).toBeNull()
     expect(screen.getByRole('link', { name: '300-T010 · Nope' })).toBeTruthy()
+    expect(screen.getByText('Rejected')).toBeTruthy()
+    expect(screen.queryByText('300-T011 · Theirs')).toBeNull()
   })
 
   it('shows a load failure', async () => {

@@ -47,13 +47,14 @@ describe('document lists', () => {
       live({ docNo: 'I-1', status: 'Partial Payment', outstanding: 58, dueDate: '2026-12-10' }),
       live({ docNo: 'I-2', status: 'Partial Payment', outstanding: 20, dueDate: '2026-12-31' }),
       live({ docNo: 'I-3', status: 'Full Payment', outstanding: 0, dueDate: '2026-12-01' }),
-      live({ docNo: 'I-4', cancelled: true }),
+      live({ docNo: 'I-4', cancelled: true, outstanding: 30, dueDate: '2026-12-01' }),
     ] } })
     render(<MemoryRouter><InvoiceListPage /></MemoryRouter>)
     expect((await screen.findByRole('link', { name: 'I-1' })).getAttribute('href')).toBe('/accounts/view/invoice/I-1')
     expect(screen.getByText('RM 58.00 due')).toBeTruthy()
     expect(screen.getByText('RM 20.00 due')).toBeTruthy()
     expect(screen.getAllByText('Overdue')).toHaveLength(1)
+    expect(screen.queryByText('RM 30.00 due')).toBeNull()
     expect(screen.getAllByText('Partial Payment')).toHaveLength(2)
     expect(screen.getByText('Full Payment')).toBeTruthy()
     expect(screen.getByText('Void')).toBeTruthy()

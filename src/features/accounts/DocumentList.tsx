@@ -144,7 +144,7 @@ export function DocumentList({ docType, title, subtitle, newPath, newLabel, noun
                     <td className="p-3 text-right">{formatCents(Math.round(r.total * 100))}</td>
                     <td className="p-3 text-xs">
                       {r.status && <span className="block text-brown-dark">{r.status}</span>}
-                      {(r.outstanding ?? 0) > 0 && (
+                      {!r.cancelled && (r.outstanding ?? 0) > 0 && (
                         <span className="block text-brown-muted">
                           {`RM ${formatCents(Math.round((r.outstanding ?? 0) * 100))} due`}
                           {isOverdue(Math.round((r.outstanding ?? 0) * 100), r.dueDate, today) && <Badge tone="danger" className="ml-1">Overdue</Badge>}

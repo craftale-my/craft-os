@@ -82,6 +82,27 @@ describe('viewActions', () => {
   })
 })
 
+describe('status buttons by status text', () => {
+  const st = (docType: Parameters<typeof toViewModel>[0], status: string) => viewActions(toViewModel(docType, { master: { docNo: 'X', status } })).status
+  it('offers a button only for recognised text, in any case', () => {
+    expect(st('quotation', 'PENDING')).toEqual(['won', 'lost'])
+    expect(st('quotation', 'Closed')).toEqual(['reopen'])
+    expect(st('quotation', 'won')).toEqual(['reopen'])
+    expect(st('quotation', 'Something else')).toEqual([])
+    expect(st('quotation', '')).toEqual([])
+    expect(st('purchase_order', 'PENDING')).toEqual(['close'])
+    expect(st('purchase_order', '  ')).toEqual(['close'])
+    expect(st('purchase_order', 'CLOSED')).toEqual(['reopen'])
+    expect(st('purchase_order', 'Partially received')).toEqual([])
+  })
+})
+
+describe('cancelled document', () => {
+  it('has no outstanding amount', () => {
+    expect(toViewModel('invoice', { master: { docNo: 'I-1', cancelled: true, outstandingAmount: 58 } }).outstanding).toBeNull()
+  })
+})
+
 describe('isOverdue', () => {
   it('needs a balance and a due date before today', () => {
     expect(isOverdue(100, '2026-12-01', '2026-12-10')).toBe(true)

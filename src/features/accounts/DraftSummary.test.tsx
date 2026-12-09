@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render as rtlRender, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 
 const files = vi.hoisted(() => ({ fetchAttachments: vi.fn() }))
 vi.mock('../../shared/lib/supabase', () => ({ supabase: {} }))
@@ -9,6 +10,7 @@ vi.mock('./attachmentsApi', async (original) => ({ ...(await original<typeof imp
 import { DraftSummary } from './DraftSummary'
 import type { AcDraft } from './types'
 
+const render = (ui: React.ReactElement) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>)
 beforeEach(() => { files.fetchAttachments.mockResolvedValue([]) })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 const d = (over: Partial<AcDraft>) => ({ id: 'x', doc_type: 'journal', party_code: null, parent_id: null, payload: {}, ...over }) as AcDraft
@@ -160,6 +162,7 @@ describe('DraftSummary', () => {
   it('shows what a void cancels and why, and calls a knock-off\'s void a deletion', () => {
     render(<DraftSummary d={d({ doc_type: 'void', payload: { target: { docType: 'invoice', docNo: 'I-000001' }, voidReason: 'Wrong customer', docDate: '2026-12-10' } })} />)
     expect(screen.getByText('Void Invoice I-000001')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'View document' }).getAttribute('href')).toBe('/accounts/view/invoice/I-000001')
     expect(screen.getByText('Reason: Wrong customer')).toBeTruthy()
     cleanup()
     render(<DraftSummary d={d({ doc_type: 'void', payload: { target: { docType: 'knock_off', docNo: 'KO-1' }, voidReason: 'Mismatch' } })} />)

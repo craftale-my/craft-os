@@ -14,7 +14,7 @@ const PARTY: Record<PrintableType, string> = {
   quotation: 'Customer', invoice: 'Customer', credit_note: 'Customer', purchase_order: 'Supplier', purchase_return: 'Supplier', receipt: 'Received from', payment: 'Paid to',
 }
 
-export const isPrintable = (t: string): t is PrintableType => t in TITLE
+export const isPrintable = (t: string): t is PrintableType => Object.prototype.hasOwnProperty.call(TITLE, t)
 
 export interface PrintLine { no: number; accNo: string; description: string; qty: string; unitPrice: string; taxCode: string; amount: string }
 
@@ -72,7 +72,7 @@ export function toPrintModel(type: PrintableType, document: LiveDocument | null 
       name: textOf(p, 'companyName', 'name'), registerNo: textOf(p, 'registerNo', 'registrationNo'),
       address: [...addressOf(p, ['address'], ['address']), ...(towns ? [towns] : [])], phone: textOf(p, 'phone1'), email: textOf(p, 'emailAddress'),
     },
-    docNo: vm.docNo, date: printDate(vm.docDate), dueDate: printDate(vm.dueDate), creditTerm: vm.creditTerm, ref: vm.ref,
+    docNo: vm.docNo, date: printDate(vm.docDate), dueDate: printDate(vm.dueDate), creditTerm: vm.creditTerm, ref: vm.ref.startsWith('CO-') ? '' : vm.ref,
     partyLabel: PARTY[type], partyCode: vm.partyCode, partyName: vm.partyName,
     partyAddress: addressOf(master, ['address', 'invoiceAddress'], ['address', 'invAddr']),
     lines: vm.lines.map((l, i) => ({

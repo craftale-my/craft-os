@@ -90,7 +90,7 @@ export function toViewModel(docType: LedgerDocType, document: LiveDocument | nul
     description: textOf(m, 'description'), note: textOf(m, 'note'), ref: textOf(m, 'ref'),
     status: textOf(m, 'status'), cancelled, voidReason: cancelled ? textOf(m, 'voidReason') : '',
     lines, methods, beforeTax, tax, total,
-    outstanding: layout === 'trade' || layout === 'cash' ? centsOf(m, 'outstandingAmount') : null,
+    outstanding: !cancelled && (layout === 'trade' || layout === 'cash') ? centsOf(m, 'outstandingAmount') : null,
   }
 }
 
@@ -110,16 +110,18 @@ export interface ViewActions {
 }
 
 export function viewActions(vm: ViewModel): ViewActions {
-  const pending = vm.status.trim().toLowerCase() === 'pending'
+  const status = vm.status.trim().toLowerCase()
+  const pending = status === 'pending'
   const no = encodeURIComponent(vm.docNo)
   // A voided document can be neither re-marked nor copied: it no longer exists as a live document.
   if (vm.cancelled) return { canVoid: false, status: [], copy: null }
   if (vm.docType === 'quotation') {
-    return { canVoid: true, status: pending ? ['won', 'lost'] : ['reopen'], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` } }
+    const decided = ['lost', 'success', 'won', 'closed'].some(w => status.includes(w))
+    return { canVoid: true, status: pending ? ['won', 'lost'] : decided ? ['reopen'] : [], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` } }
   }
   if (vm.docType === 'purchase_order') {
     return {
-      canVoid: true, status: pending || vm.status.trim() === '' ? ['close'] : ['reopen'],
+      canVoid: true, status: pending || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
       copy: { label: 'Copy to purchase invoice', to: `/accounts/bills/new?fromDoc=purchase_order:${no}` },
     }
   }

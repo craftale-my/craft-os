@@ -34,7 +34,7 @@ export default function AgingPage() {
 
   return (
     <div className="mx-auto max-w-5xl p-4 sm:p-6">
-      <PageHeader eyebrow="Accounts" title="Aging" subtitle={`What each ${w.one} still owes, by days past the due date`} />
+      <PageHeader eyebrow="Accounts" title="Aging" subtitle={side === 'customer' ? 'What each customer still owes, by days past the due date' : 'What we still owe each supplier, by days past the due date'} />
       <div className="flex gap-2 mb-3">
         {(['customer', 'supplier'] as const).map(s => (
           <button key={s} type="button" onClick={() => setParams(s === 'customer' ? {} : { side: s })}
@@ -99,7 +99,7 @@ export default function AgingPage() {
         </Card>
       )}
       <p className="text-xs text-brown-muted mt-2">
-        {`This counts ${side === 'customer' ? 'invoices' : 'bills'} only; unapplied credits and receipts show on the ${w.one}'s page.`}
+        {`This counts ${side === 'customer' ? 'invoices' : 'bills'} only; unapplied credits and ${side === 'customer' ? 'receipts' : 'payments'} show on the ${w.one}'s page.`}
       </p>
     </div>
   )

@@ -1,5 +1,6 @@
 import { Attachments } from './Attachments'
-import { TYPE_LABEL } from './docs'
+import { Link } from 'react-router-dom'
+import { TYPE_LABEL, isLedgerType, viewPath } from './docs'
 import { formatCents } from './journal'
 import { TRADE_WORDS, type TradeKind } from './trade'
 import type { AcDraft } from './types'
@@ -50,6 +51,7 @@ export function DraftSummary({ d }: { d: AcDraft }) {
       <div className="mt-3">
         <p className="text-sm font-medium text-brown-dark">{`${label} ${text(target.docNo)}`}</p>
         {reason ? <p className="text-sm text-brown-dark whitespace-pre-line mt-1">{`Reason: ${reason}`}</p> : <p className="text-sm text-bad mt-1">reason missing</p>}
+        {isLedgerType(type) && <Link className="text-sm text-brown-dark underline underline-offset-2 mt-1 inline-block" to={viewPath(type, text(target.docNo))}>View document</Link>}
       </div>
     )
   }

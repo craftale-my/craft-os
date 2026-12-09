@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
+import { useAuth } from '../auth/AuthContext'
 import { fetchDrafts, fetchMaster, type PartySide } from './accountsApi'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { draftPath } from './docs'
@@ -8,9 +9,10 @@ import { PARTY_WORDS } from './party'
 import type { AcDraft, MasterRow } from './types'
 
 const SHOWN = 200
-const PENDING = (d: AcDraft) => d.status !== 'posted'
 
 function PartyList({ side }: { side: PartySide }) {
+  const { staff } = useAuth()
+  const meId = staff?.id
   const w = PARTY_WORDS[side]
   const [rows, setRows] = useState<MasterRow[] | null>(null)
   const [waiting, setWaiting] = useState<AcDraft[]>([])
@@ -21,10 +23,10 @@ function PartyList({ side }: { side: PartySide }) {
     let alive = true
     setRows(null); setError(null)
     Promise.all([fetchMaster(w.masterKind, false), fetchDrafts({ docType: w.docType })])
-      .then(([list, drafts]) => { if (alive) { setRows(list); setWaiting(drafts.filter(PENDING)) } })
+      .then(([list, drafts]) => { if (alive) { setRows(list); setWaiting(drafts.filter(d => d.status !== 'posted' && !(d.status === 'rejected' && meId && d.created_by !== meId))) } })
       .catch(e => { if (alive) setError(e instanceof Error ? e.message : String(e)) })
     return () => { alive = false }
-  }, [w.masterKind, w.docType])
+  }, [w.masterKind, w.docType, meId])
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()

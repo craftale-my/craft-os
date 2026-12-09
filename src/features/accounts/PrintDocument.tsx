@@ -33,6 +33,14 @@ function Sheet({ docType, docNo }: { docType: PrintableType; docNo: string }) {
     return () => { alive = false }
   }, [docType, docNo])
 
+  const title = model ? `${model.title} ${model.docNo}` : null
+  useEffect(() => {
+    if (!title) return
+    const before = document.title
+    document.title = title
+    return () => { document.title = before }
+  }, [title])
+
   if (error) return <p className="p-6 text-sm text-bad">{error}</p>
   if (!model) return <p className="p-6 text-sm text-brown-muted">Loading…</p>
 
@@ -47,7 +55,7 @@ function Sheet({ docType, docNo }: { docType: PrintableType; docNo: string }) {
 
       <div className="print-sheet relative mx-auto bg-white p-10 text-[13px] text-black shadow">
         {m.voided && (
-          <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div aria-hidden className="pointer-events-none absolute inset-0 print:fixed flex items-center justify-center">
             <span className="-rotate-[30deg] text-[140px] font-bold tracking-widest text-red-600/20">VOID</span>
           </div>
         )}

@@ -36,3 +36,10 @@ describe('draftPath', () => {
     expect(isLedgerType('nonsense')).toBe(false)
   })
 })
+
+describe('type guards ignore inherited keys', () => {
+  it('rejects prototype names', () => {
+    expect(isLedgerType('toString')).toBe(false)
+    expect(isLedgerType('constructor')).toBe(false)
+  })
+})
