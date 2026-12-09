@@ -49,7 +49,10 @@ reader), and a separate exit-history table with many rows per staff member
     clocking in and being scheduled up to and including that day.
   - Removes everything scheduled for the person after the date (shifts,
     rest days, leave) and the untouched `on_leave` attendance rows that
-    leave created. Returns how many schedule rows were removed.
+    leave created. Returns how many schedule rows were removed. Only rows
+    dated today or later go: a last working day set in the past does not
+    rewrite schedule history. A schedule row an attendance record points at
+    also stays.
 - `clear_staff_exit(staff)`: same permission. Clears the date and the exit
   record and sets status `active`. Used for both "cancel the planned exit"
   and "Reactivate".
