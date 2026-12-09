@@ -1,6 +1,6 @@
 // src/features/pos/order/OrderScreen.tsx
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Search } from 'lucide-react'
+import { ArrowLeft, Gift, Search } from 'lucide-react'
 import {
   clearQrCart, fetchBillItems, fetchBranchCatalogs, fetchMenuPicks, fetchPadProductInfo, setSoldOut, setTablePaused,
   type BillItemRow, type OpenBillRow, type TableRow,
@@ -40,8 +40,11 @@ import PickerSheet from '../checkout/BillPickers'
 import ConfirmDialog, { type ConfirmRequest } from '../shell/ConfirmDialog'
 import PaxDialog from '../shell/PaxDialog'
 import MemberDialog from './MemberDialog'
-import { clearBillMember, memberLine, setBillMember } from './billMember'
+import { clearBillMember, memberLine, pointsWord, setBillMember } from './billMember'
 import { useBillMember } from './useBillMember'
+import RewardDialog from './RewardDialog'
+import ActionsOverlay from './ActionsOverlay'
+import { applyReward, fetchBillRewards, removeReward, sendRewardCode, type AppliedReward } from './billReward'
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const BILL_GONE = 'This bill is no longer open.'
@@ -59,6 +62,8 @@ type Dialog =
   | { kind: 'pax'; purpose: 'set' | 'open_qr' }
   | { kind: 'catalog' }
   | { kind: 'member' }
+  | { kind: 'reward' }
+  | { kind: 'remove_reward' }           // a bill holding a points reward and the birthday dessert: which one first
   | null
 
 /** The order screen (spec §2): categories | product tiles | bill, replacing the old BillPanel and
@@ -245,6 +250,23 @@ export default function OrderScreen({
   // once this bill's read is done (never the previous bill's member, nothing while unknown)
   const billMember = useBillMember(bill?.id ?? null, `${refreshKey}:${localKey}`)
   const member = billMember.member
+  // loyalty spec §5 "Staff (POS)": the Rewards switch and the bill's applied rewards, read on the same key; a failed
+  // read keeps an earlier good read of the same bill, else Reward is hidden (as when rewards are off)
+  const [rewards, setRewards] = useState<{ billId: string; enabled: boolean; applied: AppliedReward[]; birthdayDue: boolean } | null>(null)
+  useEffect(() => {
+    if (!bill) return
+    const billId = bill.id
+    let alive = true
+    fetchBillRewards(billId).then(
+      (r) => {
+        if (alive) setRewards({ billId, enabled: r.enabled, applied: r.applied, birthdayDue: r.rewards.some((w) => w.kind === 'birthday') })
+      },
+      () => { if (alive) setRewards((x) => (x?.billId === billId ? x : null)) },
+    )
+    return () => { alive = false }
+  }, [bill?.id, refreshKey, localKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const billRewards = bill && rewards?.billId === bill.id ? rewards : null
+  const applied = billRewards?.applied ?? []
 
   const billDisc = bill ? storedDiscount(bill) : null
   const view = billView({
@@ -345,10 +367,14 @@ export default function OrderScreen({
     isTable: target.kind === 'table', hasBill: !!bill, loaded, liveSentCount: view.liveSentCount, draftCount: view.draftCount,
     qrPaused: paused, qrRequiresOpenBill: billing?.settings.qrRequiresOpenBill ?? false, billDiscount: billDisc !== null,
     unservedCount: unservedIds(view.sent).length,
+    rewardsOn: billRewards?.enabled ?? false, hasMember: member !== null, hasReward: applied.length > 0,
+    // the birthday dessert stays available next to Remove reward while it is due and not on this bill (spec §5)
+    moreReward: (billRewards?.enabled ?? false) && billRewards?.birthdayDue === true && !applied.some((a) => a.kind === 'birthday'),
   })
   const partPaid = bill ? summaries.get(bill.id)?.paidSen ?? 0 : 0       // split spec §3.5
   // shown off with why: offline (split), or a part paid (split, discount, void: the server refuses them)
-  const actionNotes = billActionNotes({ online, partPaid: partPaid > 0 })
+  // Reward is off without a member, but only once the bill's member is known to be none
+  const actionNotes = billActionNotes({ online, partPaid: partPaid > 0, hasMember: billMember.state.status === 'ok' ? member !== null : undefined })
   const itemNotes = itemActionNotes({ partPaid: partPaid > 0 })
   const pickAction = (a: BillAction) => {
     setDialog(null)
@@ -379,6 +405,11 @@ export default function OrderScreen({
     else if (a === 'open_qr') setDialog({ kind: 'pax', purpose: 'open_qr' })
     else if (a === 'pause_qr' || a === 'resume_qr') void togglePause()
     else if (a === 'member' && bill) setDialog({ kind: 'member' })
+    else if (a === 'reward' && bill) setDialog({ kind: 'reward' })
+    else if (a === 'remove_reward' && bill) {
+      if (applied.length > 1) setDialog({ kind: 'remove_reward' })
+      else if (applied.length === 1) askRemoveReward(applied[0])
+    }
     else if (a === 'clear_qr_cart' && table) {
       setConfirm({ title: 'Clear QR cart', message: `Remove everything guests have added on their phones for Table ${table.label} but not sent yet? Orders already sent are not affected.`,
         confirmLabel: 'Clear', danger: true, onConfirm: () => {
@@ -386,6 +417,15 @@ export default function OrderScreen({
           void run(async () => { removed = await clearQrCart(table.id) }, () => setNotice(clearedNotice(removed)))
         } })
     }
+  }
+  const askRemoveReward = (r: AppliedReward) => {
+    if (!bill) return
+    const billId = bill.id
+    setDialog(null)
+    setConfirm({
+      title: r.pointsCost > 0 ? `Remove this reward? ${pointsWord(r.pointsCost)} go${r.pointsCost === 1 ? 'es' : ''} back to the member.` : 'Remove this reward?',
+      confirmLabel: 'Remove reward', onConfirm: () => void run(() => removeReward(billId, r.redemptionId)),
+    })
   }
   const pickItemAction = (row: SentRow, a: ItemAction) => {
     if (itemNotes[a]) return
@@ -562,6 +602,22 @@ export default function OrderScreen({
           onRemove={async () => { await clearBillMember(bill.id); billMember.set(null); setLocalKey((k) => k + 1) }}
           onClose={() => setDialog(null)} />
       )}
+      {bill && dialog?.kind === 'reward' && (
+        <RewardDialog billNo={bill.bill_no} load={() => fetchBillRewards(bill.id)}
+          onSend={(id) => sendRewardCode(bill.id, id)}
+          onApply={async (id, itemIds, code) => {
+            const r = await applyReward(bill.id, id, itemIds, code)
+            if (r.ok) { setLocalKey((k) => k + 1); void onChanged() }
+            return r
+          }}
+          onClose={() => setDialog(null)} />
+      )}
+      {bill && dialog?.kind === 'remove_reward' && (
+        <ActionsOverlay title="Remove reward" menuLabel="Rewards on this bill" empty="No reward on this bill." disabled={busy}
+          actions={applied.map((r) => ({ id: r.redemptionId, label: r.rewardName, icon: Gift }))}
+          onPick={(id) => { const r = applied.find((x) => x.redemptionId === id); if (r) askRemoveReward(r) }}
+          onClose={() => setDialog(null)} />
+      )}
       {dialog?.kind === 'catalog' && (
         <PickerSheet title="Catalog" hint="This order is priced from the catalog you choose."
           options={(catalogs ?? []).map((c) => ({ id: c.id, label: c.name, detail: c.isDefault ? 'Default' : c.offered ? 'Additional' : 'No longer offered' }))}
@@ -570,7 +626,7 @@ export default function OrderScreen({
       )}
       {bill && dialog?.kind === 'item_actions' && (
         <ItemActionsOverlay title={`${dialog.row.qty} × ${dialog.row.name}`}
-          actions={itemActions({ discounted: storedDiscount(dialog.row.item) !== null, served: dialog.row.served })}
+          actions={itemActions({ discounted: storedDiscount(dialog.row.item) !== null, served: dialog.row.served, rewarded: !!dialog.row.item.reward_redemption_id })}
           notes={itemNotes}
           disabled={busy || sending} onPick={(a) => pickItemAction(dialog.row, a)} onClose={() => setDialog(null)} />
       )}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BILL_ACTION_LABEL, ITEM_ACTION_LABEL, MEMBER_OFFLINE, PART_PAID_FIRST, billActionNotes, billActions, clearedNotice, itemActionNotes, itemActions } from './billActions'
 import { SPLIT_ACTION_LABEL, SPLIT_OFFLINE } from './splitSelection'
+import { ADD_MEMBER_FIRST, REWARD_OFFLINE } from './billReward'
 
 const table = { isTable: true, hasBill: true, loaded: true, liveSentCount: 2, draftCount: 0, qrPaused: false, qrRequiresOpenBill: false, billDiscount: false }
 
@@ -59,14 +60,14 @@ describe('billActionNotes', () => {
     expect(billActionNotes({ online: true, partPaid: false })).toEqual({})
   })
   it('offline: Split / Move items needs a connection', () => {
-    expect(billActionNotes({ online: false, partPaid: false })).toEqual({ split: SPLIT_OFFLINE, member: MEMBER_OFFLINE })
+    expect(billActionNotes({ online: false, partPaid: false })).toEqual({ split: SPLIT_OFFLINE, member: MEMBER_OFFLINE, reward: REWARD_OFFLINE, remove_reward: REWARD_OFFLINE })
     expect(billActionNotes({ online: false, partPaid: true }).member).toBe(MEMBER_OFFLINE)
     expect(billActionNotes({ online: true, partPaid: true }).member).toBeUndefined()
   })
   it('a part paid: split, discount (set or edit) and void bill are off with the server\'s words; Remove discount and Move stay', () => {
     expect(PART_PAID_FIRST).toBe('This bill has a part payment. Pay the rest first.')
     const notes = billActionNotes({ online: true, partPaid: true })
-    expect(notes).toEqual({ split: PART_PAID_FIRST, discount_bill: PART_PAID_FIRST, edit_bill_discount: PART_PAID_FIRST, void_bill: PART_PAID_FIRST })
+    expect(notes).toEqual({ split: PART_PAID_FIRST, discount_bill: PART_PAID_FIRST, edit_bill_discount: PART_PAID_FIRST, void_bill: PART_PAID_FIRST, reward: PART_PAID_FIRST })
     expect(notes.remove_bill_discount).toBeUndefined()
     expect(notes.move).toBeUndefined()
   })
@@ -114,5 +115,39 @@ describe('Mark all served (W7 spec §6)', () => {
     expect(billActions({ ...table, loaded: false, unservedCount: 2 })).not.toContain('mark_served')
     expect(billActions({ ...table, hasBill: false, liveSentCount: 0, unservedCount: 2 })).not.toContain('mark_served')
     expect(BILL_ACTION_LABEL.mark_served).toBe('Mark all served')
+  })
+})
+
+describe('Reward (loyalty spec §5 "Staff (POS)")', () => {
+  const on = { ...table, rewardsOn: true, hasMember: true, hasReward: false }
+  it('Reward right after Member on an open bill while rewards are on; Remove reward in its place once the bill holds one', () => {
+    const a = billActions(on)
+    expect(a.indexOf('reward')).toBe(a.indexOf('member') + 1)
+    expect(billActions({ ...on, hasReward: true })).toEqual([...billActions(table), 'remove_reward'])
+    expect(billActions({ ...on, hasReward: true })).not.toContain('reward')
+    expect(billActions({ ...on, isTable: false }).slice(-2)).toEqual(['member', 'reward'])
+    expect([BILL_ACTION_LABEL.reward, BILL_ACTION_LABEL.remove_reward]).toEqual(['Reward', 'Remove reward'])
+  })
+  it('a bill holding a points reward keeps Reward after Remove reward while the birthday dessert can still join', () => {
+    expect(billActions({ ...on, hasReward: true, moreReward: true }).slice(-2)).toEqual(['remove_reward', 'reward'])
+    expect(billActions({ ...on, hasReward: true, moreReward: true, rewardsOn: false })).not.toContain('reward')
+  })
+  it('no Reward while rewards are off, or without a bill; a held reward can still be removed with rewards off', () => {
+    expect(billActions({ ...on, rewardsOn: false })).not.toContain('reward')
+    expect(billActions({ ...on, rewardsOn: false, hasReward: true })).toContain('remove_reward')
+    expect(billActions({ ...on, hasBill: false, liveSentCount: 0 })).not.toContain('reward')
+    expect(billActions(table)).not.toContain('reward')
+  })
+  it('Reward is shown off: offline, with a part paid, or on a bill without a member', () => {
+    expect(billActionNotes({ online: false, partPaid: false }).reward).toBe(REWARD_OFFLINE)
+    expect(billActionNotes({ online: true, partPaid: true, hasMember: true }).reward).toBe(PART_PAID_FIRST)
+    expect(billActionNotes({ online: true, partPaid: false, hasMember: false }).reward).toBe(ADD_MEMBER_FIRST)
+    expect(billActionNotes({ online: true, partPaid: false, hasMember: true }).reward).toBeUndefined()
+    expect(billActionNotes({ online: true, partPaid: false, hasMember: true }).remove_reward).toBeUndefined()
+  })
+  it('a rewarded item offers only Serve (or Not served) and Void item', () => {
+    expect(itemActions({ discounted: true, served: false, rewarded: true })).toEqual(['serve', 'void_item'])
+    expect(itemActions({ discounted: true, served: true, rewarded: true })).toEqual(['unserve', 'void_item'])
+    expect(itemActions({ discounted: true, served: false, rewarded: false })).toEqual(['serve', 'edit_item_discount', 'remove_item_discount', 'void_item'])
   })
 })

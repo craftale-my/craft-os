@@ -8,9 +8,9 @@ import Mascot from '../Mascot'
 import type { MemberApi, MemberEntry, RequestReason, VerifyReason } from './memberApi'
 import type { Member } from './useMember'
 import { formatPhone, normalisePhone } from '../../shared/lib/memberPhone'
+import CodeBoxes, { CODE_LENGTH } from '../../shared/components/CodeBoxes'
 
 export const RESEND_SECONDS = 60
-const CODE_LENGTH = 6
 
 const REASON_TEXT: Record<RequestReason | VerifyReason, string> = {
   invalid_phone: 'Enter a Malaysian mobile number, like 012-345 6789.',
@@ -120,10 +120,8 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
       await member.signIn(r.token)
     } finally { busyRef.current = false; setBusyWhat(null) }
   }
-  // no maxLength on the input: a pasted "123 456" or a whole message arrives whole, and its first six digits
-  // count (NFKC: full-width digits too)
-  const typeCode = (raw: string) => {
-    const v = raw.normalize('NFKC').replace(/\D/g, '').slice(0, CODE_LENGTH)
+  // CodeBoxes takes the first six digits of a paste
+  const typeCode = (v: string) => {
     setCode(v)
     if (v.length === CODE_LENGTH) void confirm(v)                 // fills itself from the keyboard's suggestion or a paste: no tap needed
   }
@@ -172,20 +170,7 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
           <>
             <h2 id={titleId} className="pr-10 text-lg font-semibold text-brown-dark">Enter the code we sent to your WhatsApp</h2>
             <p className="mt-1 whitespace-nowrap text-sm text-brown-muted">{formatPhone(step.phone)}</p>
-            <label className="relative mt-4 block">
-              <input ref={codeRef} value={code} onChange={(e) => typeCode(e.target.value)} readOnly={busy}
-                inputMode="numeric" autoComplete="one-time-code" autoFocus pattern="[0-9]*"
-                aria-label="6-digit code"
-                className="absolute inset-0 h-full w-full bg-transparent text-transparent caret-transparent outline-none selection:bg-transparent" />
-              <span aria-hidden="true" className="pointer-events-none grid grid-cols-6 gap-2">
-                {Array.from({ length: CODE_LENGTH }, (_, i) => (
-                  <span key={i} data-testid="code-box"
-                    className={`flex h-12 items-center justify-center rounded-lg border-2 text-xl font-semibold text-brown-dark ${i === code.length ? 'border-brown-btn' : 'border-border'}`}>
-                    {code[i] ?? ''}
-                  </span>
-                ))}
-              </span>
-            </label>
+            <CodeBoxes className="mt-4" inputRef={codeRef} value={code} onChange={typeCode} readOnly={busy} />
             {/* a 200 from Meta only means accepted: whether the number has WhatsApp is not known */}
             <p className="mt-2 text-xs text-brown-muted">Nothing in WhatsApp? Check the number, or ask our staff to add it for you.</p>
             {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}

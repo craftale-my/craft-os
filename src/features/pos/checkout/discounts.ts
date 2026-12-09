@@ -42,9 +42,13 @@ export function linesById(t: BillTotals | null | undefined): Map<string, BillLin
   return new Map((t?.lines ?? []).flatMap((l) => (l.id ? [[l.id, l] as const] : [])))
 }
 
-/** The grey rows under a line: its catalog discount, then its own — only what actually came off. */
+/** The grey rows under a line: its catalog discount, then its own — only what actually came off. A line holding a
+ *  member's reward (loyalty spec §5) reads "Reward: Any drink" (pos_reward_apply's discount_reason). */
 export function lineDiscountRows(
-  item: { catalog_discount_bp: number; catalog_discount_name: string | null; discount_kind: DiscountKind | null; discount_value: number | null; discount_reason: string | null },
+  item: {
+    catalog_discount_bp: number; catalog_discount_name: string | null; discount_kind: DiscountKind | null; discount_value: number | null; discount_reason: string | null
+    reward_redemption_id?: string | null   // absent where the caller's select predates rewards
+  },
   amounts: Pick<BillLineTotals, 'catalogDiscountSen' | 'itemDiscountSen'> | undefined,
 ): DiscountRow[] {
   if (!amounts) return []
@@ -53,7 +57,9 @@ export function lineDiscountRows(
     rows.push({ label: `${item.catalog_discount_name ?? 'Catalog'} ${formatRate(item.catalog_discount_bp)}`, amountSen: amounts.catalogDiscountSen })
   }
   const d = storedDiscount(item)
-  if (d && amounts.itemDiscountSen > 0) rows.push({ label: discountLabel(d, true), amountSen: amounts.itemDiscountSen })
+  if (d && amounts.itemDiscountSen > 0) {
+    rows.push({ label: item.reward_redemption_id ? item.discount_reason ?? 'Reward' : discountLabel(d, true), amountSen: amounts.itemDiscountSen })
+  }
   return rows
 }
 
