@@ -1,7 +1,10 @@
 -- Self-check for Craft Rewards (Task 1: rewards, member codes, apply, return, guards; Task 2: bonus, birthday, expiry,
--- back office). Run on craft-os-dev after migration-2026-12-09-loyalty-rewards.sql AND
--- migration-2026-12-09-loyalty-rewards-cron.sql (B11 checks the cron job). Everything is rolled back. Success = a
--- result row "VERIFY OK".
+-- back office; Task 3: receipt and Z report). Run on craft-os-dev after migration-2026-12-09-loyalty-rewards.sql,
+-- migration-2026-12-09-loyalty-rewards-cron.sql (B11 checks the cron job) AND migration-2026-12-09-loyalty-rewards-print.sql
+-- (the P sections). Everything is rolled back. Success = a result row "VERIFY OK".
+-- Task 3 (run right after FIXTURE, so the fixture's shift holds only their bills): P1 the receipt row of a rewarded
+-- line; P2 points used on the receipt print job; P3 the Z report's rewards apart from item discounts; P4 a removed
+-- reward, a bill the reward pays in full, security definer of the three re-created functions.
 -- Sections (one DO block each, ids in the temp table fixture): FIXTURE; R1 apply; R2 cap below the price; R3 quantity 2;
 -- R4 refused codes and balance; R5 refused lines; R6 one reward per bill; R7 remove; R8 void line / bill; R9 two slots;
 -- R10 refund after payment; R11 guards; R12 part payments; R13 WhatsApp codes from the till; R14 the switch;
@@ -10,7 +13,7 @@
 -- Task 2: B1 welcome bonus; B2 returning bonus and the WhatsApp first confirmation; B3 setting the birthday; B4 birthday
 -- due and used; B5 the birthday needs a paying line; B6 expiry; B7 pending codes expire; B8 the rewards back office;
 -- B9 the returning list; B10 member_me, member_ledger and the settings JSON; B11 roles, security definer, the cron job.
--- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 32 ticked, so an error that a
+-- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 36 ticked, so an error that a
 -- client skips over can never reach the final "VERIFY OK".
 -- Outlet VERIFY RW: no service charge, not SST registered, 5 sen rounding. Drinks (kind 'drink'): Latte 14.00,
 -- Big 25.00; cakes: Cake 8.00; food: Toast 9.00. Rewards made here (the seeded ones are switched off for the run):
@@ -197,6 +200,122 @@ begin
   if v_res->'shift'->>'id' is null then raise exception 'FAIL fixture: no shift: %', v_res; end if;
   perform pg_temp.put('shift', (v_res->'shift'->>'id')::uuid);
   perform pg_temp.done('FIXTURE');
+end $$;
+
+-- ── P1. Task 3 (migration-2026-12-09-loyalty-rewards-print.sql): the receipt row of a rewarded line ──
+-- The P sections run first, so the fixture's shift holds only their bills when P3 reads its Z report.
+do $$
+declare
+  v_b uuid; v_i uuid; v_res jsonb; v_r jsonb; v_lines jsonb;
+begin
+  perform pg_temp.member('PA', '+60129990091', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte', 'cake']);
+  perform pg_temp.attach(v_b, 'PA');
+  v_i := pg_temp.item(v_b, 'latte');
+  v_res := pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('PA', 'any'));
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 50), 'P1 apply: ' || v_res::text);
+  v_res := pg_temp.pay_bill(v_b);
+  perform pg_temp.check((select status from bills where id = v_b) = 'paid', 'P1 paid: ' || v_res::text);
+  perform pg_temp.put('pbill', v_b);
+  v_r := pos_receipt_payload(v_b, false);
+  v_lines := (select jsonb_object_agg(i->>'name', i->'discounts') from jsonb_array_elements(v_r->'items') i);
+  perform pg_temp.check(v_lines->'Verify RW Latte' = jsonb_build_array(jsonb_build_object('label', 'Reward: VR Any drink', 'amountSen', 1400))
+                        and v_lines->'Verify RW Cake' = '[]'::jsonb and (v_r->>'totalSen')::integer = 800,
+                        'P1 the rewarded line''s discount row: ' || coalesce(v_lines::text, 'null'));
+  perform pg_temp.done('P1');
+end $$;
+
+-- ── P2. The receipt print job: points used 150 beside points earned 8 ──
+do $$
+declare
+  v_b uuid := pg_temp.id('pbill'); v_p jsonb;
+begin
+  perform pg_temp.act(pg_temp.id('dev'));
+  insert into print_jobs(branch_id, route, kind, payload)
+  values (pg_temp.id('branch'), 'RWReceipt', 'receipt', pos_receipt_payload(v_b, false));
+  v_p := (select payload from print_jobs where branch_id = pg_temp.id('branch') and kind = 'receipt' order by seq desc limit 1);
+  perform pg_temp.check(v_p->'member' = jsonb_build_object('last4', '0091', 'pointsEarned', 8, 'pointsUsed', 150),
+                        'P2 member lines: ' || coalesce((v_p->'member')::text, 'none'));
+  perform pg_temp.done('P2');
+end $$;
+
+-- ── P3. The Z report: rewards apart from item discounts ──
+do $$
+declare
+  v_b uuid; v_i uuid; v_res jsonb; v_d jsonb;
+begin
+  perform pg_temp.act(pg_temp.id('dev'));
+  -- another bill of the shift: a supervisor's RM 2.00 item discount
+  v_b := pg_temp.bill(null, array['toast']);
+  v_i := pg_temp.item(v_b, 'toast');
+  v_res := set_item_discount(v_i, 'amount', 200, 'Regular', pg_temp.id('sup'), '2222');
+  perform pg_temp.check((v_res->>'ok')::boolean, 'P3 item discount: ' || v_res::text);
+  v_res := pg_temp.pay_bill(v_b);
+  perform pg_temp.check((select status from bills where id = v_b) = 'paid', 'P3 paid: ' || v_res::text);
+  v_res := pos_shift_report(pg_temp.id('shift'));
+  v_d := v_res->'discounts';
+  perform pg_temp.check((v_d->>'rewardsSen')::integer = 1400 and (v_d->>'rewardsCount')::integer = 1,
+                        'P3 rewards: ' || coalesce(v_d::text, 'null'));
+  perform pg_temp.check((v_d->>'itemSen')::integer = 200 and (v_d->>'itemCount')::integer = 1,
+                        'P3 item discounts without the reward: ' || coalesce(v_d::text, 'null'));
+  -- the totals still add up: the reward stays inside the discount total
+  perform pg_temp.check((v_res->'sales'->>'discountSen')::integer = 1600 and (v_res->'summary'->>'billCount')::integer = 2,
+                        'P3 sales: ' || coalesce((v_res->'sales')::text, 'null'));
+  perform pg_temp.done('P3');
+end $$;
+
+-- ── P4. A removed reward prints no points used; a bill paid wholly by a reward still prints its member lines;
+--        the three functions keep security definer, their search_path and no client grant ──
+do $$
+declare
+  v_b uuid; v_i uuid; v_red uuid; v_res jsonb; v_p jsonb; r record; v_n integer := 0;
+begin
+  perform pg_temp.member('PB', '+60129990092', 400);
+  perform pg_temp.act(pg_temp.id('dev'));
+  -- applied, removed, paid: the redeem and redeem_return rows cancel out
+  v_b := pg_temp.bill(null, array['latte', 'cake']);
+  perform pg_temp.attach(v_b, 'PB');
+  v_i := pg_temp.item(v_b, 'latte');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('PB', 'any'))->>'ok')::boolean, 'P4 apply');
+  v_red := (select reward_redemption_id from order_items where id = v_i);
+  perform pg_temp.check((pos_reward_remove(v_b, v_red)->>'ok')::boolean, 'P4 remove');
+  perform pg_temp.pay_bill(v_b);
+  insert into print_jobs(branch_id, route, kind, payload)
+  values (pg_temp.id('branch'), 'RWReceipt', 'receipt', pos_receipt_payload(v_b, false));
+  v_p := (select payload from print_jobs where branch_id = pg_temp.id('branch') and kind = 'receipt' order by seq desc limit 1);
+  perform pg_temp.check(v_p->'member' = jsonb_build_object('last4', '0092', 'pointsEarned', 22),
+                        'P4 removed reward, no points used: ' || coalesce((v_p->'member')::text, 'none'));
+  perform pg_temp.check(not exists (select 1 from jsonb_array_elements(v_p->'items') i, jsonb_array_elements(i->'discounts') d),
+                        'P4 removed reward, no discount row');
+  -- a bill the reward pays in full: nothing earned, the member lines still print
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'PB');
+  v_i := pg_temp.item(v_b, 'latte');
+  v_res := pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('PB', 'any'));
+  perform pg_temp.check((v_res->>'ok')::boolean, 'P4 apply on a one-line bill: ' || v_res::text);
+  perform pg_temp.check((pos_bill_totals(v_b)->>'totalSen')::integer = 0, 'P4 the bill is free');
+  v_res := checkout_bill(v_b, '[]'::jsonb, gen_random_uuid());            -- a free bill closes with no payment
+  perform pg_temp.check((select status from bills where id = v_b) = 'paid'
+                        and not exists (select 1 from member_points where bill_id = v_b and kind = 'earn'), 'P4 paid, nothing earned: ' || v_res::text);
+  insert into print_jobs(branch_id, route, kind, payload)
+  values (pg_temp.id('branch'), 'RWReceipt', 'receipt', pos_receipt_payload(v_b, false));
+  v_p := (select payload from print_jobs where branch_id = pg_temp.id('branch') and kind = 'receipt' order by seq desc limit 1);
+  perform pg_temp.check(v_p->'member' = jsonb_build_object('last4', '0092', 'pointsEarned', 0, 'pointsUsed', 150),
+                        'P4 free bill member lines: ' || coalesce((v_p->'member')::text, 'none'));
+  -- the re-created functions: definer, own search_path, clients cannot call them
+  for r in select p.oid::regprocedure::text as f, p.prosecdef,
+                  coalesce(p.proconfig, '{}') @> array['search_path=public, pg_temp'] as has_path
+             from pg_proc p
+            where p.pronamespace = 'public'::regnamespace
+              and p.proname in ('pos_receipt_payload', 'pos_shift_report', 'print_jobs_member_line') loop
+    v_n := v_n + 1;
+    perform pg_temp.check(r.prosecdef and r.has_path, 'P4 security definer + search_path: ' || r.f);
+    perform pg_temp.check(not has_function_privilege('anon', r.f, 'execute') and not has_function_privilege('authenticated', r.f, 'execute')
+                          and not has_function_privilege('public', r.f, 'execute'), 'P4 no client grant: ' || r.f);
+  end loop;
+  perform pg_temp.check(v_n = 3, 'P4 the functions counted: ' || v_n);
+  perform pg_temp.done('P4');
 end $$;
 
 -- ── R1. Apply: a 150-point reward on a RM 14.00 drink ──
@@ -1516,8 +1635,8 @@ do $$
 declare
   v_n integer := (select count(*) from pg_temp.sections);
 begin
-  if v_n <> 32 then
-    raise exception 'FAIL: % of 32 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
+  if v_n <> 36 then
+    raise exception 'FAIL: % of 36 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
   end if;
 end $$;
 

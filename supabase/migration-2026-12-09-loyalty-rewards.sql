@@ -11,7 +11,8 @@
 --   5 till RPCs: pos_bill_rewards, pos_reward_send; Edge Function only: member_redeem_code_set / _void
 --   6 triggers: guards on a rewarded line, bill and order (merge), returns on a voided line or open bill;
 --     refunds_member_points and print_jobs_member_line re-created so a bill's net points count its earn and refund
---     rows only (a redeem row carries the bill id)
+--     rows only (a redeem row carries the bill id); print_jobs_member_line's final version is in
+--     migration-2026-12-09-loyalty-rewards-print.sql (Task 3: receipt and Z report), which runs after this file
 --   7 (Task 2) bonus, birthday, expiry, back office: the welcome bonus by a trigger on member_tokens; the nightly
 --     member_expire_points (scheduled by migration-2026-12-09-loyalty-rewards-cron.sql); member_set_birthday (anon),
 --     member_birthday_set (owner); the rewards back office and reward settings; the returning list; member_me,
@@ -743,7 +744,8 @@ create trigger orders_reward_guard before update of bill_id on orders
   for each row execute function orders_reward_guard();
 
 -- Re-created from its live text (migration-2026-11-23-members-pos.sql) with one change: the bill's net points count
--- its earn and refund rows only, so a bill that used a reward still prints what it earned. Task 3 extends it.
+-- its earn and refund rows only, so a bill that used a reward still prints what it earned. NOT the final version:
+-- migration-2026-12-09-loyalty-rewards-print.sql (run after this file) re-creates it with pointsUsed (Task 3).
 create or replace function print_jobs_member_line() returns trigger
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
