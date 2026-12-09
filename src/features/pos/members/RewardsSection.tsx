@@ -95,7 +95,7 @@ export default function RewardsSection({ isOwner }: { isOwner: boolean }) {
                       <td className="px-2 py-1.5">{r.isActive ? 'Yes' : 'Off'}</td>
                       {isOwner && (
                         <td className="px-2 py-1.5 text-right">
-                          <button type="button" disabled={busy || categories === null} onClick={() => openEditor(rewardToDraft(r))}
+                          <button type="button" disabled={busy || categories === null || draft !== null} onClick={() => openEditor(rewardToDraft(r))}
                             className={`${btn} border border-border-mid`}>Edit</button>
                         </td>
                       )}
@@ -209,7 +209,7 @@ function RewardForm({ draft, categories, problem, busy, error, onChange, onSave,
           onClick={() => onChange({ ...draft, slots: [...draft.slots, { slotNo: 2, label: '', cap: '', categoryIds: [] }] })}
           className={`${btn} border border-border-mid`}>Add a second item</button>
       )}
-      {problem && <p className="text-sm text-amber-800">{problem}</p>}
+      {problem && <p role="status" className="text-sm text-amber-800">{problem}</p>}
       {error && <p role="alert" className="rounded bg-red-50 p-2 text-sm text-red-700">{error}</p>}
       <div className="flex gap-2">
         <button type="submit" disabled={busy || problem !== null} className={`${btn} bg-brown-btn text-white hover:bg-brown-btn-hover`}>

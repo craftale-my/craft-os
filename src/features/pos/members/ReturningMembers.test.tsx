@@ -43,7 +43,7 @@ describe('ReturningMembers', () => {
     await settle()
     expect(h.imp).toHaveBeenCalledTimes(1)
     expect(h.imp).toHaveBeenCalledWith(['012-345 6789', '0123456789', 'not a number'])
-    expect(within(section).getByRole('status').textContent).toBe('1 added, 1 not a valid number. 1 on the list, 0 have joined.')
+    expect(within(section).getByRole('status').textContent).toBe('1 accepted, 1 not a valid number. 1 on the list, 0 have joined.')
     expect((box as HTMLTextAreaElement).value).toBe('')
   })
 
@@ -74,5 +74,20 @@ describe('ReturningMembers', () => {
     fireEvent.change(within(section).getByLabelText('Upload a list'), { target: { files: [file] } })
     await settle()
     expect((within(section).getByLabelText('Phone numbers, one per line') as HTMLTextAreaElement).value).toBe('0123456789\n0198765432\n')
+  })
+
+  it('an uploaded file with several columns keeps the first, and the help line says so', async () => {
+    const section = await open()
+    expect(section.textContent).toContain('For a file with several columns, the phone number must be in the first column.')
+    const file = new File(['"0123456789",Ali Tan,120\n0198765432,Mei,5\n'], 'feedme.csv', { type: 'text/csv' })
+    fireEvent.change(within(section).getByLabelText('Upload a list'), { target: { files: [file] } })
+    await settle()
+    expect((within(section).getByLabelText('Phone numbers, one per line') as HTMLTextAreaElement).value).toBe('0123456789\n0198765432\n')
+  })
+
+  it('a box with no numbers at all keeps Import off', async () => {
+    const section = await open()
+    fireEvent.change(within(section).getByLabelText('Phone numbers, one per line'), { target: { value: ' ,\n ; \n' } })
+    expect((within(section).getByRole('button', { name: 'Import' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

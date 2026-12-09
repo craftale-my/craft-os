@@ -6,14 +6,14 @@ import { formatPhone } from '../../../shared/lib/memberPhone'
 import { readableError } from '../checkout/rpcResult'
 import ConfirmDialog, { type ConfirmRequest } from '../shell/ConfirmDialog'
 import {
-  PAGE_SIZE, adjustPoints, deleteMember, fetchEarnFailures, fetchLedger, fetchMemberSettings, resolveEarnFailure, saveMemberSettings, saveRewardSettings,
-  searchMembers, setMemberBirthday, type EarnFailure, type MemberLedger, type MemberPage, type MemberRow, type MemberSettings,
+  PAGE_SIZE, adjustPoints, deleteMember, fetchEarnFailures, fetchLedger, resolveEarnFailure, searchMembers, setMemberBirthday,
+  type EarnFailure, type MemberLedger, type MemberPage, type MemberRow,
 } from './membersApi'
 import {
-  MONTHS, REASON_MAX, billOrReason, birthdayProblem, birthdayText, checkAdjust, checkRewardSettings, checkSettings, dateMy, dateTimeMy, kindLabel,
-  searchDigits, signedPoints,
+  MONTHS, REASON_MAX, billOrReason, birthdayProblem, birthdayText, checkAdjust, dateMy, dateTimeMy, kindLabel, searchDigits, signedPoints,
 } from './membersView'
 import RewardsSection from './RewardsSection'
+import SettingsSection from './SettingsSection'
 import ReturningMembers from './ReturningMembers'
 
 export const SEARCH_DEBOUNCE_MS = 300
@@ -139,6 +139,7 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [busy, setBusy] = useState(false)
   const [bday, setBday] = useState<{ day: string; month: string } | null>(null)   // the owner's Change form while open
+  const [bdayError, setBdayError] = useState<string | null>(null)                 // shown by the selects, not under Adjust
   useEffect(() => {
     let live = true
     setError(null)
@@ -170,8 +171,12 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
     if (!bday || busy) return
     const day = Number(bday.day), month = Number(bday.month)
     const problem = birthdayProblem(day, month)
-    if (problem) { setFormError(problem); return }
-    void runAction(async () => { await setMemberBirthday(member.id, day, month); setBday(null); setKey((k) => k + 1) })
+    if (problem) { setBdayError(problem); return }
+    setBusy(true); setBdayError(null)
+    setMemberBirthday(member.id, day, month).then(
+      () => { setBday(null); setKey((k) => k + 1) },
+      (e: unknown) => setBdayError(readableError(e)),
+    ).finally(() => setBusy(false))
   }
   const remove = () => setConfirm({
     title: DELETE_CONFIRM, confirmLabel: 'Delete member', danger: true,
@@ -192,28 +197,29 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
                   ? `Birthday ${birthdayText(ledger.member.birthdayDay, ledger.member.birthdayMonth)}` : 'Birthday not set'}
                 {isOwner && (
                   <button type="button" disabled={busy} className="underline disabled:opacity-40"
-                    onClick={() => { setFormError(null); setBday({ day: String(ledger.member.birthdayDay ?? ''), month: String(ledger.member.birthdayMonth ?? '') }) }}>
+                    onClick={() => { setBdayError(null); setBday({ day: String(ledger.member.birthdayDay ?? ''), month: String(ledger.member.birthdayMonth ?? '') }) }}>
                     Change
                   </button>
                 )}
               </p>
             )}
             {isOwner && bday && (
-              <div className="mt-2 flex flex-wrap items-center gap-2">
+              <div role="group" aria-label="Birthday" className="mt-2 flex flex-wrap items-center gap-2">
                 <select aria-label="Day" value={bday.day} disabled={busy} className={input}
-                  onChange={(e) => { setBday({ ...bday, day: e.target.value }); setFormError(null) }}>
+                  onChange={(e) => { setBday({ ...bday, day: e.target.value }); setBdayError(null) }}>
                   <option value="">Day</option>
                   {Array.from({ length: 31 }, (_, i) => <option key={i} value={String(i + 1)}>{i + 1}</option>)}
                 </select>
                 <select aria-label="Month" value={bday.month} disabled={busy} className={input}
-                  onChange={(e) => { setBday({ ...bday, month: e.target.value }); setFormError(null) }}>
+                  onChange={(e) => { setBday({ ...bday, month: e.target.value }); setBdayError(null) }}>
                   <option value="">Month</option>
                   {MONTHS.map((m, i) => <option key={m} value={String(i + 1)}>{m}</option>)}
                 </select>
                 <button type="button" aria-label="Save birthday" disabled={busy || !bday.day || !bday.month} onClick={saveBirthday}
                   className={`${btn} bg-brown-btn text-white hover:bg-brown-btn-hover`}>Save</button>
-                <button type="button" disabled={busy} onClick={() => { setBday(null); setFormError(null) }}
+                <button type="button" disabled={busy} onClick={() => { setBday(null); setBdayError(null) }}
                   className={`${btn} border border-border-mid`}>Cancel</button>
+                {bdayError && <p role="alert" className="basis-full rounded bg-red-50 p-2 text-sm text-red-700">{bdayError}</p>}
               </div>
             )}
           </div>
@@ -276,111 +282,6 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
         </div>
       )}
     </div>
-  )
-}
-
-/** The owner's settings: earning and sign-in (member_settings_set) and Craft Rewards (member_reward_settings_set). One
- *  Save sends only the group that changed; the reward fields stay hidden on a server without them. */
-function SettingsSection() {
-  const [rate, setRate] = useState('')
-  const [qrEnabled, setQrEnabled] = useState(true)
-  const [cap, setCap] = useState('')
-  const [sentToday, setSentToday] = useState<number | null>(null)
-  const [rewardsOn, setRewardsOn] = useState(false)
-  const [welcome, setWelcome] = useState('')
-  const [returning, setReturning] = useState('')
-  const [months, setMonths] = useState('')
-  const [saved, setSaved] = useState<MemberSettings | null>(null)   // the last values the server gave
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const loaded = saved !== null
-  const hasRewards = saved !== null && typeof saved.rewardsEnabled === 'boolean'
-  const apply = (s: MemberSettings) => {
-    setRate(String(s.rate)); setQrEnabled(s.qrEnabled); setCap(String(s.smsDailyCap)); setSentToday(s.smsSentToday)
-    setRewardsOn(!!s.rewardsEnabled); setWelcome(String(s.welcomePoints ?? '')); setReturning(String(s.returningPoints ?? ''))
-    setMonths(String(s.expiryMonths ?? ''))
-    setSaved(s)
-  }
-  useEffect(() => {
-    let live = true
-    fetchMemberSettings().then((s) => { if (live) apply(s) }, (e: unknown) => { if (live) setStatus({ ok: false, text: `Could not load the settings: ${readableError(e)}` }) })
-    return () => { live = false }
-  }, [])
-  const edit = <T,>(set: (v: T) => void) => (v: T) => { set(v); setStatus(null) }
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!saved || busy) return
-    const c = checkSettings(rate, cap)
-    if ('error' in c) { setStatus({ ok: false, text: c.error }); return }
-    const r = hasRewards ? checkRewardSettings(welcome, returning, months) : null
-    if (r && 'error' in r) { setStatus({ ok: false, text: r.error }); return }
-    const base = { rate: c.rate, qrEnabled, smsDailyCap: c.smsDailyCap }
-    const baseChanged = base.rate !== Number(saved.rate) || base.qrEnabled !== saved.qrEnabled || base.smsDailyCap !== Number(saved.smsDailyCap)
-    const rewards = r ? { rewardsEnabled: rewardsOn, ...r } : null
-    const rewardsChanged = !!rewards && (rewards.rewardsEnabled !== saved.rewardsEnabled || rewards.welcomePoints !== saved.welcomePoints
-      || rewards.returningPoints !== saved.returningPoints || rewards.expiryMonths !== saved.expiryMonths)
-    setBusy(true); setStatus(null)
-    try {
-      if (baseChanged) {
-        const s = await saveMemberSettings(base)
-        // keep the reward fields as typed: they are sent next
-        setSaved(s); setRate(String(s.rate)); setQrEnabled(s.qrEnabled); setCap(String(s.smsDailyCap)); setSentToday(s.smsSentToday)
-      }
-      if (rewards && rewardsChanged) apply(await saveRewardSettings(rewards))
-      setStatus({ ok: true, text: 'Saved' })
-    } catch (err) { setStatus({ ok: false, text: readableError(err) }) } finally { setBusy(false) }
-  }
-  return (
-    <section className="rounded-xl border border-border bg-card p-4" aria-label="Member settings">
-      <h2 className="font-semibold">Settings</h2>
-      <form noValidate onSubmit={(e) => void save(e)} className="mt-3 flex flex-wrap items-end gap-4">
-        <label className="text-sm">
-          <span className="block text-xs text-brown-muted">Points per RM 1</span>
-          <input type="number" min={0} max={100} step="0.01" value={rate} disabled={!loaded}
-            onChange={(e) => edit(setRate)(e.target.value)} className={`${input} w-28`} />
-        </label>
-        <label className="flex h-10 items-center gap-2 text-sm">
-          <input type="checkbox" role="switch" checked={qrEnabled} disabled={!loaded}
-            onChange={(e) => edit(setQrEnabled)(e.target.checked)} />
-          Members on QR page
-        </label>
-        <label className="text-sm">
-          <span className="block text-xs text-brown-muted">Sign-in codes per day</span>
-          <input type="number" min={0} max={100000} step="1" value={cap} disabled={!loaded}
-            onChange={(e) => edit(setCap)(e.target.value)} className={`${input} w-28`} />
-        </label>
-        {hasRewards && (
-          <>
-            <label className="flex h-10 items-center gap-2 text-sm">
-              <input type="checkbox" role="switch" checked={rewardsOn} disabled={busy}
-                onChange={(e) => edit(setRewardsOn)(e.target.checked)} />
-              Rewards
-            </label>
-            <label className="text-sm">
-              <span className="block text-xs text-brown-muted">Welcome points</span>
-              <input type="number" min={0} max={10000} step="1" value={welcome} disabled={busy}
-                onChange={(e) => edit(setWelcome)(e.target.value)} className={`${input} w-28`} />
-            </label>
-            <label className="text-sm">
-              <span className="block text-xs text-brown-muted">Returning member points</span>
-              <input type="number" min={0} max={10000} step="1" value={returning} disabled={busy}
-                onChange={(e) => edit(setReturning)(e.target.value)} className={`${input} w-28`} />
-            </label>
-            <div className="text-sm">
-              <label>
-                <span className="block text-xs text-brown-muted">Points expire after (months)</span>
-                <input type="number" min={0} max={120} step="1" value={months} disabled={busy} aria-describedby="member-expiry-note"
-                  onChange={(e) => edit(setMonths)(e.target.value)} className={`${input} w-28`} />
-              </label>
-              <span id="member-expiry-note" className="ml-2 text-xs text-brown-muted">0 = never</span>
-            </div>
-          </>
-        )}
-        <button type="submit" disabled={!loaded || busy} className={`${btn} bg-brown-btn text-white hover:bg-brown-btn-hover`}>{busy ? 'Saving…' : 'Save'}</button>
-      </form>
-      {sentToday !== null && <p className="mt-2 text-xs text-brown-muted">Sign-in codes sent today: {sentToday}</p>}
-      {status && <p role={status.ok ? 'status' : 'alert'} className={`mt-2 text-sm ${status.ok ? 'text-green-800' : 'text-red-700'}`}>{status.text}</p>}
-    </section>
   )
 }
 

@@ -26,9 +26,13 @@ export const kindLabel = (kind: string): string => (KIND_LABEL as Record<string,
 /** "+42", "−5" (a real minus sign). */
 export const signedPoints = (n: number): string => (n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : '0')
 
-/** The ledger's "Bill no. / reason" cell: the bill number, the reason, or both. */
-export function billOrReason(e: Pick<LedgerEntry, 'billNo' | 'reason'>): string {
-  return [e.billNo, e.reason].filter((x): x is string => !!x && x.trim() !== '').join(' · ') || '—'
+const BONUS_REASON: Record<string, string> = { welcome: 'Welcome', returning: 'Returning member' }
+
+/** The ledger's "Bill no. / reason" cell: the bill number, the reason, or both. A bonus row's reason (welcome /
+ *  returning) is put in words. */
+export function billOrReason(e: Pick<LedgerEntry, 'billNo' | 'reason'> & { kind?: string }): string {
+  const reason = e.kind === 'bonus' && e.reason ? BONUS_REASON[e.reason] ?? e.reason : e.reason
+  return [e.billNo, reason].filter((x): x is string => !!x && x.trim() !== '').join(' · ') || '—'
 }
 
 /** The search box keeps digits only (the server does the same; a full number's leading 60 / 0 is dropped there). */
@@ -78,7 +82,7 @@ export interface RewardDraft {
 export function capSen(text: string): number | null {
   const m = /^(?:(\d+)(?:\.(\d{1,2}))?|\.(\d{1,2}))$/.exec(text.trim())
   if (!m) return null
-  const whole = m[1] ?? '0'
+  const whole = (m[1] ?? '0').replace(/^0+(?=\d)/, '')
   if (whole.length > 7) return Infinity
   return Number(whole) * 100 + Number((m[2] ?? m[3] ?? '').padEnd(2, '0'))
 }
@@ -141,6 +145,10 @@ export const IMPORT_MAX = 5000
 
 /** A pasted or uploaded list → one entry per line (or comma, semicolon, tab), trimmed, blanks dropped. Duplicates and
  *  numbers the phone rule refuses are left for the server, which counts them. */
+/** An uploaded file: a row with several columns (comma, semicolon or tab) keeps its first, without quotes. */
+export const firstColumn = (text: string): string =>
+  text.split(/(\r?\n)/).map((row) => (/[,;\t]/.test(row) ? row.split(/[,;\t]/)[0].trim().replace(/^"(.*)"$/, '$1') : row)).join('')
+
 export const splitPhones = (text: string): string[] => text.split(/[\r\n,;\t]+/).map((x) => x.trim()).filter((x) => x !== '')
 
 const joinedWords = (n: number) => `${n} ${n === 1 ? 'has' : 'have'} joined`
@@ -148,7 +156,7 @@ const joinedWords = (n: number) => `${n} ${n === 1 ? 'has' : 'have'} joined`
 export const listSummary = (s: ReturningStats): string => `${s.total} on the list, ${joinedWords(s.joined)}.`
 /** "1 added, 1 not a valid number. 1 on the list, 0 have joined." */
 export const importSummary = (r: ReturningImport): string =>
-  `${r.accepted} added, ${r.refused} ${r.refused === 1 ? 'not a valid number' : 'not valid numbers'}. ${listSummary(r)}`
+  `${r.accepted} accepted, ${r.refused} ${r.refused === 1 ? 'not a valid number' : 'not valid numbers'}. ${listSummary(r)}`
 
 const wholeIn = (t: string, max: number): number | null => {
   const s = t.trim()
@@ -177,4 +185,13 @@ export function birthdayProblem(day: number, month: number): string | null {
   const d = new Date(Date.UTC(2024, month - 1, day))
   return Number.isInteger(day) && Number.isInteger(month) && month >= 1 && month <= 12 && day >= 1 && d.getUTCDate() === day
     ? null : 'That birthday is not a real date.'
+}
+
+/** The dialog a settings save needs first: switching Rewards on (which also covers any expiry change in the same save),
+ *  or expiry going from 0 (never) to a number of months while Rewards stays on. */
+export function settingsConfirm(saved: { rewardsEnabled: boolean; expiryMonths: number }, next: { rewardsEnabled: boolean; expiryMonths: number }):
+  { kind: 'rewards_on' } | { kind: 'expiry_on'; months: number } | null {
+  if (!saved.rewardsEnabled && next.rewardsEnabled) return { kind: 'rewards_on' }
+  if (saved.rewardsEnabled && next.rewardsEnabled && saved.expiryMonths === 0 && next.expiryMonths > 0) return { kind: 'expiry_on', months: next.expiryMonths }
+  return null
 }

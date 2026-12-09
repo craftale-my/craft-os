@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   billOrReason, birthdayProblem, birthdayText, capSen, checkAdjust, checkRewardSettings, checkSettings, dateMy, dateTimeMy, draftToReward, importSummary,
-  kindLabel, listSummary, newRewardDraft, rewardProblem, rewardToDraft, rmInput, rmShort, searchDigits, signedPoints, splitPhones, type RewardDraft,
+  firstColumn, kindLabel, listSummary, settingsConfirm, newRewardDraft, rewardProblem, rewardToDraft, rmInput, rmShort, searchDigits, signedPoints, splitPhones, type RewardDraft,
 } from './membersView'
 
 describe('membersView', () => {
@@ -91,6 +91,8 @@ describe('membersView — rewards', () => {
     expect(rmInput(29)).toBe('0.29')
     expect(rmShort(1800)).toBe('RM 18')
     expect(rmShort(350)).toBe('RM 3.50')
+    expect(capSen('00000001.50')).toBe(150)
+    expect(capSen('0000000000')).toBe(0)
   })
   it('a draft round-trips to the server shape, trimmed, caps in sen', () => {
     const r = draftToReward({ ...valid, name: ' Any drink ', slots: [{ slotNo: 1, label: ' Drink ', cap: '18', categoryIds: ['c1', 'c1', 'c2'] }] })
@@ -113,8 +115,8 @@ describe('membersView — rewards', () => {
     expect(splitPhones('  \n , ')).toEqual([])
   })
   it('import and list summaries', () => {
-    expect(importSummary({ accepted: 1, refused: 1, total: 1, joined: 0 })).toBe('1 added, 1 not a valid number. 1 on the list, 0 have joined.')
-    expect(importSummary({ accepted: 3, refused: 2, total: 40, joined: 1 })).toBe('3 added, 2 not valid numbers. 40 on the list, 1 has joined.')
+    expect(importSummary({ accepted: 1, refused: 1, total: 1, joined: 0 })).toBe('1 accepted, 1 not a valid number. 1 on the list, 0 have joined.')
+    expect(importSummary({ accepted: 3, refused: 2, total: 40, joined: 1 })).toBe('3 accepted, 2 not valid numbers. 40 on the list, 1 has joined.')
     expect(listSummary({ total: 0, joined: 0 })).toBe('0 on the list, 0 have joined.')
   })
   it('reward settings: whole numbers in the server\'s ranges, with its sentences', () => {
@@ -130,5 +132,27 @@ describe('membersView — rewards', () => {
     expect(birthdayProblem(29, 2)).toBeNull()
     expect(birthdayProblem(31, 4)).toBe('That birthday is not a real date.')
     expect(birthdayProblem(0, 1)).toBe('That birthday is not a real date.')
+  })
+})
+
+describe('membersView — review fixes', () => {
+  it('bonus rows say Welcome / Returning member; other reasons stay as they are', () => {
+    expect(billOrReason({ kind: 'bonus', billNo: null, reason: 'welcome' })).toBe('Welcome')
+    expect(billOrReason({ kind: 'bonus', billNo: null, reason: 'returning' })).toBe('Returning member')
+    expect(billOrReason({ kind: 'adjust', billNo: null, reason: 'welcome' })).toBe('welcome')
+    expect(billOrReason({ kind: 'redeem', billNo: '261209-001', reason: 'Any drink' })).toBe('261209-001 · Any drink')
+  })
+  it('settingsConfirm: Rewards off → on first; then expiry 0 → N while Rewards stays on', () => {
+    const saved = { rewardsEnabled: false, expiryMonths: 0 }
+    expect(settingsConfirm(saved, { rewardsEnabled: true, expiryMonths: 12 })).toEqual({ kind: 'rewards_on' })
+    expect(settingsConfirm(saved, { rewardsEnabled: false, expiryMonths: 12 })).toBeNull()
+    expect(settingsConfirm({ rewardsEnabled: true, expiryMonths: 0 }, { rewardsEnabled: true, expiryMonths: 6 })).toEqual({ kind: 'expiry_on', months: 6 })
+    expect(settingsConfirm({ rewardsEnabled: true, expiryMonths: 12 }, { rewardsEnabled: true, expiryMonths: 6 })).toBeNull()
+    expect(settingsConfirm({ rewardsEnabled: true, expiryMonths: 0 }, { rewardsEnabled: true, expiryMonths: 0 })).toBeNull()
+    expect(settingsConfirm({ rewardsEnabled: true, expiryMonths: 0 }, { rewardsEnabled: false, expiryMonths: 6 })).toBeNull()
+  })
+  it('firstColumn: an uploaded file with several columns keeps the first; one column is left alone', () => {
+    expect(firstColumn('"0123456789",Ali,5\n0198765432;Mei\n\n0111\t2345678')).toBe('0123456789\n0198765432\n\n0111')
+    expect(firstColumn('0123456789\n0198765432\n')).toBe('0123456789\n0198765432\n')
   })
 })

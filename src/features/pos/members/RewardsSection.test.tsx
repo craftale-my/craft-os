@@ -81,6 +81,7 @@ describe('RewardsSection', () => {
     const rows = within(section).getAllByRole('row')
     fireEvent.click(within(rows[1]).getByRole('button', { name: 'Edit' }))
     const form = within(section).getByRole('form', { name: 'Reward' })
+    expect((within(rows[2]).getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true)
     expect(within(form).queryByLabelText('Points')).toBeNull()
     expect(within(form).queryByRole('button', { name: /Delete/ })).toBeNull()
     expect(within(form).queryByRole('button', { name: 'Add a second item' })).toBeNull()
@@ -98,7 +99,9 @@ describe('RewardsSection', () => {
     expect(within(form).getByRole('button', { name: 'Add a second item' })).toBeTruthy()
     const save = within(form).getByRole('button', { name: 'Save' }) as HTMLButtonElement
     expect(save.disabled).toBe(true)
-    expect(form.textContent).toContain('Enter a name')
+    expect(within(form).getByRole('status').textContent).toBe('Enter a name')
+    for (const b of within(section).getAllByRole('button', { name: 'Edit' })) expect((b as HTMLButtonElement).disabled).toBe(true)
+    expect(within(section).queryByRole('button', { name: 'Add reward' })).toBeNull()
     fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'Two drinks' } })
     expect(form.textContent).toContain('Enter the points')
     fireEvent.change(within(form).getByLabelText('Points'), { target: { value: '400' } })
