@@ -1,0 +1,110 @@
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ChevronRight, Plus, Search } from 'lucide-react'
+import { useCan } from '../../shared/lib/permissions'
+import { Badge, Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
+import { listArticles, listCategories } from './api'
+import { groupArticles } from './group'
+import { AUDIENCE_LABELS } from './types'
+import type { HandbookArticleSummary, HandbookCategory } from './types'
+import { CategorySheet } from './CategorySheet'
+import { formatDay } from './format'
+
+export default function HandbookPage() {
+  const { can } = useCan()
+  const canEdit = can('manage_handbook')
+  const [data, setData] = useState<{ categories: HandbookCategory[]; articles: HandbookArticleSummary[] } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  const [managing, setManaging] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    Promise.all([listCategories(), listArticles()]).then(
+      ([categories, articles]) => { if (live) { setData({ categories, articles }); setError(null) } },
+      (e: Error) => { if (live) setError(e.message) },
+    )
+    return () => { live = false }
+  }, [reloadKey])
+
+  const groups = data ? groupArticles(data.categories, data.articles, query, canEdit) : []
+  const searching = query.trim() !== ''
+
+  return (
+    <div className="max-w-3xl mx-auto px-4 py-6">
+      <PageHeader
+        title="Handbook"
+        subtitle="SOPs and company policies"
+        actions={canEdit && (
+          <>
+            <Button variant="secondary" onClick={() => setManaging(true)}>Manage categories</Button>
+            <ButtonLink to="/handbook/new" icon={<Plus size={16} />}>New article</ButtonLink>
+          </>
+        )}
+      />
+
+      <label className="relative block mb-5">
+        <span className="sr-only">Search articles</span>
+        <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-brown-muted" />
+        <input
+          type="search"
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder="Search articles"
+          className="w-full h-10 pl-9 pr-3 rounded-xl border border-border-mid bg-white text-sm text-brown-dark placeholder:text-brown-muted focus:outline-none focus:ring-2 focus:ring-accent/40"
+        />
+      </label>
+
+      {error && (
+        <Card className="text-sm text-bad">
+          Couldn't load the Handbook. {error}{' '}
+          <button className="underline" onClick={() => setReloadKey(k => k + 1)}>Try again</button>
+        </Card>
+      )}
+      {!error && !data && <p className="text-sm text-brown-muted">Loading…</p>}
+      {!error && data && groups.length === 0 && (
+        <p className="text-sm text-brown-muted py-8 text-center">
+          {searching ? 'No articles match your search.' : 'No articles yet.'}
+        </p>
+      )}
+
+      <div className="space-y-6">
+        {groups.map(({ category, articles }) => (
+          <section key={category.id}>
+            <h2 className="type-eyebrow text-[11px] text-brown-brand mb-2">{category.name}</h2>
+            <Card padded={false} className="divide-y divide-border-mid/60 overflow-hidden">
+              {articles.length === 0 && <p className="px-4 py-3 text-sm text-brown-muted">No articles in this category yet.</p>}
+              {articles.map(a => (
+                <Link key={a.id} to={`/handbook/${a.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-cream transition-colors">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-brown-dark break-words">{a.title}</p>
+                    <p className="text-xs text-brown-muted mt-0.5">Updated {formatDay(a.updated_at)}</p>
+                  </div>
+                  {a.status === 'draft' && <Badge>Draft</Badge>}
+                  {a.audience === 'managers' && <Badge tone="brand">{AUDIENCE_LABELS.managers}</Badge>}
+                  <ChevronRight size={16} className="text-brown-muted flex-shrink-0" />
+                </Link>
+              ))}
+            </Card>
+          </section>
+        ))}
+      </div>
+
+      {managing && data && (
+        <CategorySheet
+          categories={data.categories}
+          articleCounts={countByCategory(data.articles)}
+          onChanged={() => setReloadKey(k => k + 1)}
+          onClose={() => setManaging(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+function countByCategory(articles: HandbookArticleSummary[]): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const a of articles) counts[a.category_id] = (counts[a.category_id] ?? 0) + 1
+  return counts
+}

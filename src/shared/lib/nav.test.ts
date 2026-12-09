@@ -11,7 +11,7 @@ describe('visibleNav', () => {
   it('无任何 capability 的店员只看到 People(仅 Org Chart)、Time & Pay、POS(仅 Register)与固定项', () => {
     const nav = visibleNav(canWith())
     // POS 模块的 Register 不带 cap,店员也看得到。
-    expect(ids(nav)).toEqual(['people', 'time-pay', 'pos', 'profile', 'feedback'])
+    expect(ids(nav)).toEqual(['people', 'time-pay', 'pos', 'handbook', 'profile', 'feedback'])
     const people = nav.find(e => e.id === 'people')!
     expect(isGroup(people) && people.children.map(c => c.id)).toEqual(['org-chart'])
   })
@@ -55,13 +55,13 @@ describe('visibleNav', () => {
     // Reviews 要 view_team + conduct_reviews 两个都有;只有后者时不该冒出来,
     // Work 模块也因为子项全被滤掉而整个消失。
     const nav = visibleNav(canWith('conduct_reviews'))
-    expect(ids(nav)).toEqual(['people', 'time-pay', 'pos', 'profile', 'feedback'])
+    expect(ids(nav)).toEqual(['people', 'time-pay', 'pos', 'handbook', 'profile', 'feedback'])
     const people = nav.find(e => e.id === 'people')!
     expect(isGroup(people) && people.children.map(c => c.id)).toEqual(['org-chart'])
   })
 
   it('access_settings 控制 Settings 叶子项', () => {
-    expect(ids(visibleNav(canWith('access_settings')))).toEqual(['people', 'time-pay', 'pos', 'profile', 'settings', 'feedback'])
+    expect(ids(visibleNav(canWith('access_settings')))).toEqual(['people', 'time-pay', 'pos', 'handbook', 'profile', 'settings', 'feedback'])
   })
 
   it('POS groups the register, reports, menu, POS settings, devices and E-invoice; staff see only the register', () => {
@@ -203,14 +203,14 @@ describe('navShell', () => {
   it('店员页面少,平铺不出切换器', () => {
     const shell = navShell(visibleNav(canWith()))
     expect(shell.flat).toBe(true)
-    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'pos'])
+    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'pos', 'handbook'])
     expect(shell.pinned.map(p => p.id)).toEqual(['profile', 'feedback'])
   })
 
   it('全权限时五个模块进切换器,固定项单独列出', () => {
     const shell = navShell(visibleNav(() => true))
     expect(shell.flat).toBe(false)
-    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'work', 'inventory', 'pos'])
+    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'work', 'inventory', 'pos', 'handbook'])
     expect(shell.pinned.map(p => p.id)).toEqual(['profile', 'settings', 'feedback'])
   })
 

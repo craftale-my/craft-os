@@ -108,6 +108,15 @@ export const NAV: NavEntry[] = [
       { id: 'pos-einvoice', label: 'E-invoice',         to: '/pos/einvoice', cap: 'access_settings' },
     ],
   },
+  {
+    id: 'handbook',
+    label: 'Handbook',
+    desc: 'SOPs and company policies',
+    children: [
+      // No cap: every staff member reads the Handbook. What each may read or write is RLS's call.
+      { id: 'handbook-articles', label: 'Handbook', to: '/handbook', activePaths: ['/handbook'] },
+    ],
+  },
   { id: 'profile', label: 'Profile', to: '/profile' },
   { id: 'settings', label: 'Settings', to: '/settings', cap: 'access_settings' },
   { id: 'feedback', label: 'Feedback', to: '/feedback' },

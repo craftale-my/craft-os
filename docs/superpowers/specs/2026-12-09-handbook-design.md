@@ -26,6 +26,7 @@ entry.
 
 Category management is a sheet on `/handbook`: add, rename, reorder (up/down),
 delete. A category that still has articles cannot be deleted; the sheet says so.
+Reordering rewrites the whole order as 10, 20, 30….
 
 Empty states: no articles the reader may see → "No articles yet."; search with
 no match → "No articles match your search."
@@ -90,13 +91,15 @@ HTML and drops anything outside the schema (scripts, event handlers, unknown
 tags), so stored HTML is never injected raw. Handbook pages are lazy-loaded so
 the editor stays out of the main bundle.
 
-Leaving the editor with unsaved changes asks for confirmation.
+Unsaved changes: "Back" and "Cancel" ask before leaving, and the browser asks
+on reload or tab close. Sidebar links are not intercepted (the app's router has
+no navigation blocker).
 
 ## First content
 
 The migration seeds two categories, "Outlet Compliance" and "HR". A separate
-seed script inserts the article "After the licence: what inspectors check"
-(Chinese body, audience Managers only, published) under Outlet Compliance. The
+seed script inserts the article "拿到 License 后：各部门检查清单" (Chinese,
+audience Managers only, published) under Outlet Compliance. The
 three points the owner has not yet confirmed are marked 待确认 in the article.
 
 ## Not in this version
@@ -117,3 +120,15 @@ reminders, per-branch or per-department audiences.
 
 Dev SQL → VERIFY → browser check → PR. Prod SQL and merge wait for the owner.
 Order on prod: migration, then seed, then merge.
+
+## Files
+
+- SQL: `supabase/migration-2026-12-09-handbook.sql`, `…-handbook-verify.sql`,
+  `supabase/seed-2026-12-09-handbook-outlet-compliance.sql`.
+- App: `src/features/handbook/` (pages, `RichText.tsx`, `api.ts`, `group.ts`),
+  nav entry in `src/shared/lib/nav.ts`, capability in `src/shared/types/index.ts`.
+
+## Status
+
+2026-12-09: migration, VERIFY and seed applied on craft-os-dev; browser-checked
+there as owner and as staff. Prod untouched.

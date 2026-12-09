@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './features/auth/AuthContext'
@@ -35,6 +36,10 @@ import HrClaimsPage from './features/hr/HrClaims'
 import SchedulePage from './features/schedule/Schedule'
 import FeedbackPage from './features/feedback/FeedbackPage'
 import OrgChartPage from './features/orgchart/OrgChart'
+// Lazy: the Handbook carries a rich-text editor that no other page needs.
+const HandbookPage = lazy(() => import('./features/handbook/HandbookPage'))
+const HandbookArticlePage = lazy(() => import('./features/handbook/ArticlePage'))
+const HandbookEditorPage = lazy(() => import('./features/handbook/ArticleEditorPage'))
 import ConfirmationPage from './features/confirmation/ConfirmationPage'
 import SuppliersPage from './features/procurement/Suppliers'
 import ItemsPage from './features/procurement/Items'
@@ -236,6 +241,23 @@ function AppRoutes() {
             <AppLayout><FeedbackPage /></AppLayout>
           </ProtectedRoute>
         }
+      />
+
+      <Route
+        path="/handbook"
+        element={<ProtectedRoute><AppLayout><Suspense fallback={null}><HandbookPage /></Suspense></AppLayout></ProtectedRoute>}
+      />
+      <Route
+        path="/handbook/new"
+        element={<ProtectedRoute requireCap="manage_handbook"><AppLayout><Suspense fallback={null}><HandbookEditorPage /></Suspense></AppLayout></ProtectedRoute>}
+      />
+      <Route
+        path="/handbook/:id"
+        element={<ProtectedRoute><AppLayout><Suspense fallback={null}><HandbookArticlePage /></Suspense></AppLayout></ProtectedRoute>}
+      />
+      <Route
+        path="/handbook/:id/edit"
+        element={<ProtectedRoute requireCap="manage_handbook"><AppLayout><Suspense fallback={null}><HandbookEditorPage /></Suspense></AppLayout></ProtectedRoute>}
       />
 
       <Route
