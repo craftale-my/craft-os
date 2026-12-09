@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TYPE_LABEL, draftPath, listPath } from './docs'
+import { TYPE_LABEL, draftPath, isLedgerType, listPath, printPath, viewPath } from './docs'
 
 describe('draftPath', () => {
   it('opens each document type on its own page', () => {
@@ -13,5 +13,26 @@ describe('draftPath', () => {
     expect(draftPath({ id: 'x', doc_type: 'credit_note' })).toBe('/accounts/credit-notes/x')
     expect(listPath('credit_note')).toBe('/accounts/credit-notes')
     expect(TYPE_LABEL.knock_off).toBe('Knock-off')
+  })
+
+  it('gives the five newer types their paths and labels', () => {
+    expect(draftPath({ id: 'x', doc_type: 'purchase_order' })).toBe('/accounts/purchase-orders/x')
+    expect(draftPath({ id: 'x', doc_type: 'purchase_return' })).toBe('/accounts/purchase-returns/x')
+    expect(draftPath({ id: 'x', doc_type: 'void' })).toBe('/accounts/voids/x')
+    expect(draftPath({ id: 'x', doc_type: 'customer' })).toBe('/accounts/customers/drafts/x')
+    expect(draftPath({ id: 'x', doc_type: 'supplier' })).toBe('/accounts/suppliers/drafts/x')
+    expect(listPath('customer')).toBe('/accounts/customers')
+    expect(listPath('void')).toBe('/accounts/voids')
+    expect([TYPE_LABEL.purchase_order, TYPE_LABEL.purchase_return, TYPE_LABEL.void, TYPE_LABEL.customer, TYPE_LABEL.supplier])
+      .toEqual(['Purchase order', 'Purchase return', 'Void', 'Customer', 'Supplier'])
+  })
+
+  it('builds view and print paths for ledger types only', () => {
+    expect(viewPath('invoice', 'IV/000 1')).toBe('/accounts/view/invoice/IV%2F000%201')
+    expect(printPath('credit_note', 'CN-1')).toBe('/accounts/print/credit_note/CN-1')
+    expect(isLedgerType('knock_off')).toBe(true)
+    expect(isLedgerType('void')).toBe(false)
+    expect(isLedgerType('customer')).toBe(false)
+    expect(isLedgerType('nonsense')).toBe(false)
   })
 })

@@ -8,9 +8,10 @@ const api = vi.hoisted(() => ({ fetchDrafts: vi.fn(), callAutocount: vi.fn() }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
 
-import { AllDocumentsPage, ReceiptListPage } from './CashList'
+import { AllDocumentsPage, ReceiptListPage, VoidListPage } from './CashList'
+import { InvoiceListPage } from './TradeList'
 
-afterEach(() => { cleanup(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
 const row = (over: Partial<AcDraft>) => ({ id: 'a', doc_type: 'receipt', status: 'draft', doc_date: '2026-12-09', description: 'Payment received', total: 130, created_by: 'me', updated_at: '2026-12-09T02:00:00Z', autocount_doc_no: null, ...over }) as AcDraft
 
 describe('document lists', () => {
@@ -34,6 +35,37 @@ describe('document lists', () => {
     expect(screen.getByText('Journal entry')).toBeTruthy()
     expect(api.fetchDrafts).toHaveBeenCalledWith({ limit: 500 })
     await waitFor(() => expect(screen.queryByText('In AutoCount')).toBeNull())
+    expect(api.callAutocount).not.toHaveBeenCalled()
+  })
+
+  it('links each live number to its view and shows status, balance and Overdue', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-20T04:00:00Z'))
+    api.fetchDrafts.mockResolvedValue([])
+    const live = (over: object) => ({ docDate: '2026-12-01', description: '', party: '', total: 108, cancelled: false, ref: '', status: '', outstanding: null, dueDate: '', ...over })
+    api.callAutocount.mockResolvedValue({ ok: true, data: { more: false, rows: [
+      live({ docNo: 'I-1', status: 'Partial Payment', outstanding: 58, dueDate: '2026-12-10' }),
+      live({ docNo: 'I-2', status: 'Partial Payment', outstanding: 20, dueDate: '2026-12-31' }),
+      live({ docNo: 'I-3', status: 'Full Payment', outstanding: 0, dueDate: '2026-12-01' }),
+      live({ docNo: 'I-4', cancelled: true }),
+    ] } })
+    render(<MemoryRouter><InvoiceListPage /></MemoryRouter>)
+    expect((await screen.findByRole('link', { name: 'I-1' })).getAttribute('href')).toBe('/accounts/view/invoice/I-1')
+    expect(screen.getByText('RM 58.00 due')).toBeTruthy()
+    expect(screen.getByText('RM 20.00 due')).toBeTruthy()
+    expect(screen.getAllByText('Overdue')).toHaveLength(1)
+    expect(screen.getAllByText('Partial Payment')).toHaveLength(2)
+    expect(screen.getByText('Full Payment')).toBeTruthy()
+    expect(screen.getByText('Void')).toBeTruthy()
+    expect(screen.queryByText(/use AutoCount/)).toBeNull()
+  })
+
+  it('lists void requests as drafts only, each opening its own page', async () => {
+    api.fetchDrafts.mockResolvedValue([row({ id: 'v1', doc_type: 'void', description: 'Void I-000001' })])
+    render(<MemoryRouter><VoidListPage /></MemoryRouter>)
+    expect((await screen.findByText('Void I-000001')).closest('a')?.getAttribute('href')).toBe('/accounts/voids/v1')
+    expect(api.fetchDrafts).toHaveBeenCalledWith({ docType: 'void', limit: 500 })
+    expect(screen.queryByText('In AutoCount')).toBeNull()
     expect(api.callAutocount).not.toHaveBeenCalled()
   })
 })

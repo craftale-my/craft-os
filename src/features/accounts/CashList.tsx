@@ -1,6 +1,6 @@
 import { DocumentList } from './DocumentList'
 
-const VOID_NOTE = 'Shows up to 100 entries per month. To change or void a posted document, use AutoCount.'
+const VOID_NOTE = 'Shows up to 100 entries per month. Open a document to see it, print it or void it.'
 
 export function ReceiptListPage() {
   return (
@@ -25,4 +25,10 @@ export function KnockOffListPage() {
 
 export function AllDocumentsPage() {
   return <DocumentList title="All documents" subtitle="Every document entered in Craft OS, whatever its type" />
+}
+
+export function VoidListPage() {
+  return (
+    <DocumentList docType="void" draftsOnly title="Voids" subtitle="Requests to void a document, waiting for someone else to approve them" />
+  )
 }

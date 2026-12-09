@@ -105,7 +105,7 @@ export default function ApprovalsPage() {
                   <p className="text-xs text-brown-muted">{`Entered by ${names[d.created_by] ?? 'someone'}`}</p>
                 </div>
                 <div className="text-right">
-                  <DraftStatusBadge status={d.status} />
+                  <DraftStatusBadge status={d.status} voided={!!d.voided_at} />
                   <p className="text-lg font-semibold text-brown-dark mt-1">RM {formatCents(Math.round(d.total * 100))}</p>
                 </div>
               </div>

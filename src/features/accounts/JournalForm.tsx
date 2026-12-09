@@ -5,6 +5,7 @@ import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
 import { fetchDraft, fetchMaster, saveDraft, submitDraft } from './accountsApi'
 import { DraftStatusBadge } from './DraftStatusBadge'
+import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
 import {
   emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, toPayload,
@@ -93,7 +94,7 @@ export default function JournalFormPage() {
         eyebrow="Accounts"
         title={id ? 'Journal entry' : 'New journal entry'}
         subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
-        actions={<>{draft && <DraftStatusBadge status={draft.status} />}<ButtonLink to="/accounts/journal" variant="ghost">Back</ButtonLink></>}
+        actions={<>{draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}<ViewLink draft={draft} /><ButtonLink to="/accounts/journal" variant="ghost">Back</ButtonLink></>}
       />
 
       {draft?.status === 'rejected' && draft.reject_reason && (

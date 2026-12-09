@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
+  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, liveToTrade, orderToBill, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
   type TradeFormState, type TradeKind, type TradeLine,
 } from './trade'
 
@@ -11,7 +11,7 @@ const form = (over: Partial<TradeFormState> = {}): TradeFormState => ({
   description: 'December service', lines: [line()], ...over,
 })
 
-const KINDS: TradeKind[] = ['purchase_invoice', 'quotation', 'invoice', 'credit_note']
+const KINDS: TradeKind[] = ['purchase_invoice', 'quotation', 'invoice', 'credit_note', 'purchase_order', 'purchase_return']
 
 describe('TRADE_WORDS', () => {
   it('knows each type\'s party, whether lines carry an account and whether it can go to LHDN', () => {
@@ -19,6 +19,8 @@ describe('TRADE_WORDS', () => {
     expect(TRADE_WORDS.quotation).toEqual({ one: 'quotation', party: 'Customer', partyKind: 'debtor', hasAccount: false, eInvoice: false })
     expect(TRADE_WORDS.invoice).toEqual({ one: 'invoice', party: 'Customer', partyKind: 'debtor', hasAccount: true, eInvoice: true })
     expect(TRADE_WORDS.credit_note).toEqual({ one: 'credit note', party: 'Customer', partyKind: 'debtor', hasAccount: true, eInvoice: true })
+    expect(TRADE_WORDS.purchase_order).toEqual({ one: 'purchase order', party: 'Supplier', partyKind: 'creditor', hasAccount: false, eInvoice: false })
+    expect(TRADE_WORDS.purchase_return).toEqual({ one: 'purchase return', party: 'Supplier', partyKind: 'creditor', hasAccount: true, eInvoice: false })
   })
 })
 
@@ -209,6 +211,8 @@ describe('fromTradePayload', () => {
       quotation: { ...base, lines: base.lines.map(l => ({ ...l, accNo: '' })) },
       invoice: { ...base, submitEInvoice: true },
       credit_note: { ...base, reason: 'Returned goods', ourInvoiceNo: 'I-000002', submitEInvoice: true },
+      purchase_order: { ...base, lines: base.lines.map(l => ({ ...l, accNo: '' })) },
+      purchase_return: { ...base, reason: 'Damaged', supplierInvoiceNo: 'SUP-9', supplierCNNo: 'CN-77' },
     }
     for (const kind of KINDS) expect(fromTradePayload(kind, toTradePayload(kind, each[kind]), '2026-01-01')).toEqual(each[kind])
   })
@@ -226,5 +230,55 @@ describe('quotationToInvoice', () => {
       ...emptyTrade('2026-12-10'), partyCode: '300-T001', partyName: 'Customer One', creditTerm: 'C.O.D.', location: 'HQ', description: 'December service',
       lines: [{ accNo: '', description: 'Coffee service', qty: '2', unitPrice: '55.00', taxCode: 'SV-8', deptNo: '' }],
     })
+  })
+})
+
+describe('purchase orders and returns', () => {
+  it('needs a supplier on an order, and a reason on a return, with the optional numbers capped at 50', () => {
+    expect(tradeProblems('purchase_order', form({ partyCode: '' }))).toContain('Pick the supplier')
+    expect(tradeProblems('purchase_order', form({ lines: [line({ accNo: '' })] }))).toEqual([])
+    expect(tradeProblems('purchase_return', form())).toContain('Give the reason for the purchase return')
+    expect(tradeProblems('purchase_return', form({ reason: 'Damaged' }))).toEqual([])
+    const long = 'x'.repeat(51)
+    expect(tradeProblems('purchase_return', form({ reason: 'r'.repeat(81), supplierInvoiceNo: long, supplierCNNo: long }))).toEqual([
+      'The reason is over 80 characters', 'The supplier bill number is over 50 characters', 'The supplier credit note number is over 50 characters',
+    ])
+    expect(tradeProblems('purchase_return', form({ reason: 'Damaged', lines: [line({ accNo: '' })] }))).toContain('Line 1: pick an account')
+  })
+
+  it('sends a return\'s reason and supplier numbers on the supplier side', () => {
+    const p = toTradePayload('purchase_return', form({ reason: ' Damaged ', supplierCNNo: ' CN-1 ' })) as { master: Record<string, unknown> }
+    expect(p.master).toMatchObject({ creditorCode: '300-T001', purchaseLocation: 'HQ', reason: 'Damaged', supplierInvoiceNo: '', supplierCNNo: 'CN-1' })
+    expect(p.master).not.toHaveProperty('submitEInvoice')
+    const o = toTradePayload('purchase_order', form()) as { master: Record<string, unknown>; details: Record<string, unknown>[] }
+    expect(o.master).not.toHaveProperty('reason')
+    expect(o.details[0]).not.toHaveProperty('accNo')
+  })
+})
+
+describe('orderToBill and liveToTrade', () => {
+  it('copies a purchase order draft into a bill with the accounts blank', () => {
+    const o = toTradePayload('purchase_order', form({ docDate: '2026-11-01', lines: [line({ accNo: '', qty: '2', unitPrice: '55.00' })] }))
+    expect(orderToBill(o, '2026-12-10')).toEqual({
+      ...emptyTrade('2026-12-10'), partyCode: '300-T001', partyName: 'Customer One', creditTerm: 'C.O.D.', location: 'HQ', description: 'December service',
+      lines: [{ accNo: '', description: 'Coffee service', qty: '2', unitPrice: '55.00', taxCode: '', deptNo: '' }],
+    })
+  })
+
+  it('maps a live quotation into an invoice, reading fields in any case and dropping the accounts', () => {
+    const doc = {
+      master: { DocNo: 'QT-1', debtorCode: '300-T001', DebtorName: 'Customer One', creditTerm: '30 DAYS', salesLocation: 'HQ', description: 'Coffee bar', docDate: '2026-11-01T00:00:00' },
+      details: [{ accNo: '500-0000', description: 'Setup', qty: 2, unitPrice: 55, taxCode: 'SV-8', subTotal: 110 }],
+    }
+    expect(liveToTrade('quotation', doc, '2026-12-10')).toEqual({
+      ...emptyTrade('2026-12-10'), partyCode: '300-T001', partyName: 'Customer One', creditTerm: '30 DAYS', location: 'HQ', description: 'Coffee bar',
+      lines: [{ accNo: '', description: 'Setup', qty: '2', unitPrice: '55.00', taxCode: 'SV-8', deptNo: '' }],
+    })
+  })
+
+  it('maps a live purchase order into a purchase invoice on the supplier side, and survives an empty document', () => {
+    const f = liveToTrade('purchase_order', { master: { creditorCode: '400-T001', creditorName: 'Supplier One', purchaseLocation: 'HQ', creditTerm: 'C.O.D.', description: 'Beans' }, details: [{ description: 'Beans', qty: 10, unitPrice: 4.5 }] }, '2026-12-10')
+    expect(f).toMatchObject({ partyCode: '400-T001', partyName: 'Supplier One', location: 'HQ', description: 'Beans', lines: [{ description: 'Beans', qty: '10', unitPrice: '4.50' }] })
+    expect(liveToTrade('quotation', null, '2026-12-10')).toEqual(emptyTrade('2026-12-10'))
   })
 })

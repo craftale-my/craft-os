@@ -1,6 +1,6 @@
 import { DocumentList } from './DocumentList'
 
-const VOID_NOTE = 'Shows up to 100 entries per month. To change or void a posted document, use AutoCount.'
+const VOID_NOTE = 'Shows up to 100 entries per month. Open a document to see it, print it or void it.'
 
 export function InvoiceListPage() {
   return (

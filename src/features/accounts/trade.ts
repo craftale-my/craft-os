@@ -1,13 +1,17 @@
-// Purchase invoices, quotations, invoices and credit notes: one form model for the four.
+// Purchase invoices and orders and returns, quotations, invoices and credit notes: one form model for the six.
 // supabase/functions/autocount/documents.ts repeats the checks on the server; that copy is the one that counts.
 
-export type TradeKind = 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note'
+import { asObj, asRows, textOf, numberOf, type Obj } from './liveDoc'
+
+export type TradeKind = 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'purchase_order' | 'purchase_return'
 
 export const TRADE_WORDS: Record<TradeKind, { one: string; party: 'Customer' | 'Supplier'; partyKind: 'debtor' | 'creditor'; hasAccount: boolean; eInvoice: boolean }> = {
   purchase_invoice: { one: 'purchase invoice', party: 'Supplier', partyKind: 'creditor', hasAccount: true, eInvoice: false },
   quotation: { one: 'quotation', party: 'Customer', partyKind: 'debtor', hasAccount: false, eInvoice: false },
   invoice: { one: 'invoice', party: 'Customer', partyKind: 'debtor', hasAccount: true, eInvoice: true },
   credit_note: { one: 'credit note', party: 'Customer', partyKind: 'debtor', hasAccount: true, eInvoice: true },
+  purchase_order: { one: 'purchase order', party: 'Supplier', partyKind: 'creditor', hasAccount: false, eInvoice: false },
+  purchase_return: { one: 'purchase return', party: 'Supplier', partyKind: 'creditor', hasAccount: true, eInvoice: false },
 }
 
 export interface TradeLine { accNo: string; description: string; qty: string; unitPrice: string; taxCode: string; deptNo: string }
@@ -21,10 +25,13 @@ export interface TradeFormState {
   location: string
   description: string
   note: string
-  /** Purchase invoice only. */
+  /** Purchase invoice; optional on a purchase return. */
   supplierInvoiceNo: string
+  /** Purchase return only, optional. */
+  supplierCNNo: string
   /** Credit note only. */
   ourInvoiceNo: string
+  /** Credit note and purchase return. */
   reason: string
   submitEInvoice: boolean
   lines: TradeLine[]
@@ -34,7 +41,7 @@ export const emptyTradeLine = (): TradeLine => ({ accNo: '', description: '', qt
 
 export const emptyTrade = (today: string): TradeFormState => ({
   docDate: today, partyCode: '', partyName: '', creditTerm: '', location: '', description: '', note: '',
-  supplierInvoiceNo: '', ourInvoiceNo: '', reason: '', submitEInvoice: false, lines: [emptyTradeLine()],
+  supplierInvoiceNo: '', supplierCNNo: '', ourInvoiceNo: '', reason: '', submitEInvoice: false, lines: [emptyTradeLine()],
 })
 
 const QTY_MAX = 10_000_000
@@ -107,6 +114,12 @@ export function tradeProblems(kind: TradeKind, f: TradeFormState, partyCodes?: r
     if (f.reason.trim().length > 80) out.push('The reason is over 80 characters')
     if (f.ourInvoiceNo.trim().length > 50) out.push('The invoice number is over 50 characters')
   }
+  if (kind === 'purchase_return') {
+    if (!f.reason.trim()) out.push('Give the reason for the purchase return')
+    if (f.reason.trim().length > 80) out.push('The reason is over 80 characters')
+    if (f.supplierInvoiceNo.trim().length > 50) out.push('The supplier bill number is over 50 characters')
+    if (f.supplierCNNo.trim().length > 50) out.push('The supplier credit note number is over 50 characters')
+  }
 
   let used = 0
   f.lines.forEach((l, i) => {
@@ -142,6 +155,8 @@ export function toTradePayload(kind: TradeKind, f: TradeFormState): Record<strin
       description: f.description.trim(), note: f.note.trim(), inclusiveTax: false,
       ...(kind === 'purchase_invoice' ? { supplierInvoiceNo: f.supplierInvoiceNo.trim() } : {}),
       ...(kind === 'credit_note' ? { ourInvoiceNo: f.ourInvoiceNo.trim(), reason: f.reason.trim() } : {}),
+      ...(kind === 'purchase_return'
+        ? { reason: f.reason.trim(), supplierInvoiceNo: f.supplierInvoiceNo.trim(), supplierCNNo: f.supplierCNNo.trim() } : {}),
       ...(w.eInvoice ? { submitEInvoice: f.submitEInvoice } : {}),
     },
     details: usedLines(f).map(l => ({
@@ -171,9 +186,10 @@ export function fromTradePayload(kind: TradeKind, p: unknown, today: string): Tr
     partyCode: str(creditor ? m.creditorCode : m.debtorCode), partyName: str(creditor ? m.creditorName : m.debtorName),
     creditTerm: str(m.creditTerm), location: str(creditor ? m.purchaseLocation : m.salesLocation),
     description: str(m.description), note: str(m.note),
-    supplierInvoiceNo: kind === 'purchase_invoice' ? str(m.supplierInvoiceNo) : '',
+    supplierInvoiceNo: kind === 'purchase_invoice' || kind === 'purchase_return' ? str(m.supplierInvoiceNo) : '',
+    supplierCNNo: kind === 'purchase_return' ? str(m.supplierCNNo) : '',
     ourInvoiceNo: kind === 'credit_note' ? str(m.ourInvoiceNo) : '',
-    reason: kind === 'credit_note' ? str(m.reason) : '',
+    reason: kind === 'credit_note' || kind === 'purchase_return' ? str(m.reason) : '',
     submitEInvoice: w.eInvoice && m.submitEInvoice === true,
     lines: lines.length ? lines : [emptyTradeLine()],
   }
@@ -186,4 +202,38 @@ export function quotationToInvoice(p: unknown, today: string): TradeFormState {
     ...emptyTrade(today), partyCode: q.partyCode, partyName: q.partyName, creditTerm: q.creditTerm, location: q.location,
     description: q.description, lines: q.lines.map(l => ({ ...l, accNo: '' })),
   }
+}
+
+/** A new purchase invoice started from a purchase order's payload: the accountant still picks an account per line. */
+export function orderToBill(p: unknown, today: string): TradeFormState {
+  const o = fromTradePayload('purchase_order', p, today)
+  return {
+    ...emptyTrade(today), partyCode: o.partyCode, partyName: o.partyName, creditTerm: o.creditTerm, location: o.location,
+    description: o.description, lines: o.lines.map(l => ({ ...l, accNo: '' })),
+  }
+}
+
+/** The stored-payload shape of a live quotation or purchase order, so a copy goes through the same mapping as a draft's. */
+function livePayload(source: 'quotation' | 'purchase_order', doc: unknown): Record<string, unknown> {
+  const d = asObj(doc)
+  const m: Obj = asObj(d.master)
+  const supplier = source === 'purchase_order'
+  return {
+    master: {
+      ...(supplier
+        ? { creditorCode: textOf(m, 'creditorCode'), creditorName: textOf(m, 'creditorName'), purchaseLocation: textOf(m, 'purchaseLocation', 'location') }
+        : { debtorCode: textOf(m, 'debtorCode'), debtorName: textOf(m, 'debtorName'), salesLocation: textOf(m, 'salesLocation', 'location') }),
+      creditTerm: textOf(m, 'creditTerm'), description: textOf(m, 'description'),
+    },
+    details: asRows(d.details).map(l => ({
+      description: textOf(l, 'description'), qty: numberOf(l, 'qty') ?? 0, unitPrice: numberOf(l, 'unitPrice') ?? 0,
+      taxCode: textOf(l, 'taxCode'), deptNo: textOf(l, 'deptNo'),
+    })),
+  }
+}
+
+/** A new invoice or purchase invoice started from the live quotation or purchase order, as AutoCount holds it. */
+export function liveToTrade(source: 'quotation' | 'purchase_order', doc: unknown, today: string): TradeFormState {
+  const p = livePayload(source, doc)
+  return source === 'quotation' ? quotationToInvoice(p, today) : orderToBill(p, today)
 }

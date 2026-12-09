@@ -1,5 +1,9 @@
 export type DocType =
   | 'receipt' | 'payment' | 'journal' | 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'knock_off'
+  | 'purchase_order' | 'purchase_return' | 'void' | 'customer' | 'supplier'
+
+/** The types that exist as documents in AutoCount, so they can be opened, voided and printed. */
+export type LedgerDocType = Exclude<DocType, 'void' | 'customer' | 'supplier'>
 
 export type DraftStatus = 'draft' | 'submitted' | 'approved' | 'pushing' | 'posted' | 'failed' | 'unknown' | 'needs_review' | 'rejected'
 
@@ -25,6 +29,8 @@ export interface AcDraft {
   last_error: string | null
   /** The receipt or payment this knock-off settles, when the system created it. */
   parent_id: string | null
+  /** Set once an approved void of this document has posted. */
+  voided_at: string | null
 }
 
 export type MasterKind =
@@ -52,4 +58,34 @@ export interface LiveRow {
   total: number
   cancelled: boolean
   ref: string
+  /** AutoCount's status text, e.g. 'Full Payment' or 'Pending'; '' when it has none. */
+  status: string
+  /** What is still owed, or null for a type that has no balance. */
+  outstanding: number | null
+  /** YYYY-MM-DD, or ''. */
+  dueDate: string
+}
+
+/** A document as AutoCount holds it: the master, its lines and, for a receipt or payment, its payment methods. */
+export interface LiveDocument {
+  master?: Record<string, unknown>
+  details?: Record<string, unknown>[]
+  paymentDetails?: Record<string, unknown>[]
+  [key: string]: unknown
+}
+
+export interface DocumentResult {
+  document: LiveDocument
+  /** The knock-offs that settled it; null when AutoCount could not say. */
+  settledBy: { docNo: string; date: string; amount: number }[] | null
+}
+
+export interface AgingRow {
+  partyCode: string
+  partyName: string
+  docNo: string
+  docDate: string
+  dueDate: string
+  total: number
+  outstanding: number
 }

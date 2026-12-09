@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { TradeKind } from './trade'
 import type { AcDraft } from './types'
 
-const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchMaster: vi.fn(), saveDraft: vi.fn(), submitDraft: vi.fn() }))
+const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchMaster: vi.fn(), saveDraft: vi.fn(), submitDraft: vi.fn(), fetchDocument: vi.fn() }))
 const files = vi.hoisted(() => ({ fetchAttachments: vi.fn(), uploadAttachment: vi.fn(), removeAttachment: vi.fn(), attachmentUrl: vi.fn() }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../../shared/lib/supabase', () => ({ supabase: {} }))
@@ -14,7 +14,7 @@ vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } })
 
 import TradeFormPage from './TradeForm'
 
-const BASE: Record<TradeKind, string> = { invoice: 'invoices', quotation: 'quotations', credit_note: 'credit-notes', purchase_invoice: 'bills' }
+const BASE: Record<TradeKind, string> = { invoice: 'invoices', quotation: 'quotations', credit_note: 'credit-notes', purchase_invoice: 'bills', purchase_order: 'purchase-orders', purchase_return: 'purchase-returns' }
 const show = (path: string, kind: TradeKind = 'invoice') => render(
   <MemoryRouter initialEntries={[path]}>
     <Routes>
@@ -413,5 +413,65 @@ describe('TradeFormPage', () => {
     // Same block as the buttons, not the page header.
     expect(alert.parentElement?.parentElement?.contains(screen.getByRole('button', { name: 'Save draft' }))).toBe(true)
     expect(alert.closest('form, main, body') && screen.queryAllByText(alert.textContent!)).toHaveLength(1)
+  })
+
+  it('starts an invoice from the live quotation named in the link', async () => {
+    api.fetchDocument.mockResolvedValue({ document: {
+      master: { docNo: 'QT-000001', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: '30 DAYS', salesLocation: 'HQ', description: 'Coffee bar' },
+      details: [{ description: 'Setup', qty: 2, unitPrice: 55, taxCode: 'SV-8' }],
+    }, settledBy: [] })
+    show('/accounts/invoices/new?fromDoc=quotation:QT-000001')
+    await screen.findByLabelText('Customer')
+    await waitFor(() => expect(value('Customer')).toBe('300-T001'))
+    expect(api.fetchDocument).toHaveBeenCalledWith('quotation', 'QT-000001')
+    expect(value('Customer name')).toBe('Customer One')
+    expect(value('Credit term')).toBe('30 DAYS')
+    expect(value('Location')).toBe('HQ')
+    expect(value('Description')).toBe('Coffee bar')
+    expect(value('Line 1 description')).toBe('Setup')
+    expect(value('Line 1 quantity')).toBe('2')
+    expect(value('Line 1 price')).toBe('55.00')
+    expect(value('Line 1 tax code')).toBe('SV-8')
+    expect(value('Line 1 account')).toBe('')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('starts a purchase invoice from a live purchase order, on the supplier side', async () => {
+    api.fetchDocument.mockResolvedValue({ document: {
+      master: { creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: 'C.O.D.', purchaseLocation: 'HQ', description: 'Beans' },
+      details: [{ description: 'Beans', qty: 10, unitPrice: 4.5 }],
+    }, settledBy: [] })
+    show('/accounts/bills/new?fromDoc=purchase_order:PO-1', 'purchase_invoice')
+    await waitFor(() => expect(value('Supplier')).toBe('400-T001'))
+    expect(api.fetchDocument).toHaveBeenCalledWith('purchase_order', 'PO-1')
+    expect(value('Line 1 quantity')).toBe('10')
+    expect(value('Line 1 account')).toBe('')
+  })
+
+  it('starts a purchase invoice from a purchase order draft', async () => {
+    const po = { master: { creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: 'C.O.D.', purchaseLocation: 'HQ', description: 'Beans' }, details: [{ description: 'Beans', qty: 10, unitPrice: 4.5 }] }
+    api.fetchDraft.mockResolvedValue(draft({ id: 'p1', doc_type: 'purchase_order', status: 'posted', payload: po }))
+    show('/accounts/bills/new?from=p1', 'purchase_invoice')
+    await waitFor(() => expect(value('Supplier')).toBe('400-T001'))
+    expect(value('Line 1 price')).toBe('4.50')
+  })
+
+  it('opens blank with a notice when the live document cannot be loaded, and ignores a source of the wrong type', async () => {
+    api.fetchDocument.mockRejectedValue(new Error('gone'))
+    show('/accounts/invoices/new?fromDoc=quotation:QT-9')
+    expect((await screen.findByRole('status')).textContent).toBe('Could not load the quotation to copy from.')
+    expect(value('Customer')).toBe('')
+    cleanup()
+    api.fetchDocument.mockClear()
+    show('/accounts/invoices/new?fromDoc=purchase_order:PO-1')
+    await screen.findByLabelText('Customer')
+    expect(api.fetchDocument).not.toHaveBeenCalled()
+  })
+
+  it('links a posted draft to its AutoCount view, with a Void badge once it is voided', async () => {
+    api.fetchDraft.mockResolvedValue(draft({ status: 'posted', autocount_doc_no: 'I-000001', payload: QUOTE, voided_at: '2026-12-10T00:00:00Z' }))
+    show('/accounts/invoices/d1')
+    expect((await screen.findByRole('link', { name: 'Open in AutoCount view' })).getAttribute('href')).toBe('/accounts/view/invoice/I-000001')
+    expect(screen.getByText('Void')).toBeTruthy()
   })
 })

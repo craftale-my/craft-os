@@ -1,10 +1,10 @@
 import { supabase } from '../../shared/lib/supabase'
 import type { MethodInfo } from './cashbook'
 import type { OpenItem } from './knockoff'
-import type { AcDraft, DocType, DraftStatus, MasterKind, MasterRow } from './types'
+import type { AcDraft, AgingRow, DocType, DocumentResult, DraftStatus, LedgerDocType, MasterKind, MasterRow } from './types'
 
 const DRAFT_COLUMNS = 'id, push_ref, doc_type, status, payload, doc_date, party_code, total, description, created_by, created_at, ' +
-  'updated_at, submitted_at, approved_by, approved_at, reject_reason, fail_kind, autocount_doc_no, last_error, parent_id'
+  'updated_at, submitted_at, approved_by, approved_at, reject_reason, fail_kind, autocount_doc_no, last_error, parent_id, voided_at'
 
 export async function fetchDrafts(opts: { docType?: DocType; statuses?: DraftStatus[]; limit?: number } = {}): Promise<AcDraft[]> {
   let q = supabase.from('ac_drafts').select(DRAFT_COLUMNS).order('updated_at', { ascending: false }).limit(opts.limit ?? 200)
@@ -72,6 +72,49 @@ export async function fetchOpenItems(accNo: string, date: string): Promise<OpenI
   const r = await callAutocount<{ rows: OpenItem[] }>({ action: 'open_items', accNo, date })
   if (!r.ok) throw new Error(r.error)
   return r.data.rows
+}
+
+const need = <T>(r: CallResult<T>): T => {
+  if (!r.ok) throw new Error(r.error)
+  return r.data
+}
+
+/** A document live from AutoCount, with the knock-offs that settled it (null when AutoCount could not say). */
+export async function fetchDocument(docType: LedgerDocType, docNo: string): Promise<DocumentResult> {
+  const r = need(await callAutocount<{ document?: DocumentResult['document']; settledBy?: DocumentResult['settledBy'] }>({ action: 'get_document', docType, docNo }))
+  return { document: r.document ?? {}, settledBy: Array.isArray(r.settledBy) ? r.settledBy : null }
+}
+
+export type PartySide = 'customer' | 'supplier'
+
+/** Every unpaid invoice (or bill) with its customer (or supplier). */
+export async function fetchAging(side: PartySide): Promise<{ rows: AgingRow[]; truncated: boolean }> {
+  const r = need(await callAutocount<{ rows?: AgingRow[]; truncated?: boolean }>({ action: 'aging', side }))
+  return { rows: r.rows ?? [], truncated: r.truncated === true }
+}
+
+/** A customer's or supplier's full record, live. */
+export async function fetchParty(side: PartySide, code: string): Promise<Record<string, unknown>> {
+  return need(await callAutocount<{ record: Record<string, unknown> }>({ action: 'get_party', side, code })).record
+}
+
+export async function fetchCompanyProfile(): Promise<Record<string, unknown>> {
+  return need(await callAutocount<{ profile?: Record<string, unknown> }>({ action: 'company_profile' })).profile ?? {}
+}
+
+export type DocStatus = 'pending' | 'success' | 'lost' | 'closed'
+
+/** Marks a quotation or purchase order; it changes no ledger figure, so it needs no approval. */
+export async function setDocStatus(docType: 'quotation' | 'purchase_order', docNo: string, status: DocStatus, lostReason?: string): Promise<void> {
+  need(await callAutocount({ action: 'set_status', docType, docNo, status, ...(status === 'lost' && lostReason ? { lostReason } : {}) }))
+}
+
+/** The Craft OS draft that created a document, if one did. */
+export async function fetchDraftByDocNo(docType: DocType, docNo: string): Promise<AcDraft | null> {
+  const { data, error } = await supabase.from('ac_drafts').select(DRAFT_COLUMNS)
+    .eq('doc_type', docType).eq('autocount_doc_no', docNo).eq('status', 'posted').order('created_at', { ascending: false }).limit(1)
+  if (error) throw new Error(`Loading the document failed: ${error.message}`)
+  return ((data ?? [])[0] as unknown as AcDraft | undefined) ?? null
 }
 
 export async function saveManual(kind: MasterKind, code: string, name: string): Promise<void> {

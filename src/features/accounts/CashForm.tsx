@@ -9,6 +9,7 @@ import {
   type CashFormState, type CashKind, type CashLine, type CashMethod, type MethodInfo,
 } from './cashbook'
 import { DraftStatusBadge } from './DraftStatusBadge'
+import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
 import { formatCents } from './journal'
 import type { AcDraft, MasterRow } from './types'
@@ -122,7 +123,7 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
         eyebrow="Accounts"
         title={id ? (kind === 'receipt' ? 'Receipt' : 'Payment') : (kind === 'receipt' ? 'New receipt' : 'New payment')}
         subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
-        actions={<>{draft && <DraftStatusBadge status={draft.status} />}<ButtonLink to={LIST[kind]} variant="ghost">Back</ButtonLink></>}
+        actions={<>{draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}<ViewLink draft={draft} /><ButtonLink to={LIST[kind]} variant="ghost">Back</ButtonLink></>}
       />
 
       {draft?.status === 'rejected' && draft.reject_reason && (

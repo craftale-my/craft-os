@@ -23,7 +23,7 @@ import ApprovalsPage from './Approvals'
 const draft = (over: Partial<AcDraft>): AcDraft => ({
   id: 'd1', push_ref: 'CO-1', doc_type: 'journal', status: 'submitted', doc_date: '2026-12-09', party_code: null,
   total: 100, description: 'December accrual', created_by: 'acct', created_at: '', updated_at: '', submitted_at: '',
-  approved_by: null, approved_at: null, reject_reason: null, fail_kind: null, autocount_doc_no: null, last_error: null, parent_id: null,
+  approved_by: null, approved_at: null, reject_reason: null, fail_kind: null, autocount_doc_no: null, last_error: null, parent_id: null, voided_at: null,
   payload: { master: {}, details: [{ accNo: '904-0000', description: 'Salaries', dr: 100, cr: 0 }, { accNo: '410-0000', description: 'Accruals', dr: 0, cr: 100 }] },
   ...over,
 })
@@ -47,6 +47,18 @@ describe('ApprovalsPage', () => {
     expect(await screen.findByText('December accrual')).toBeTruthy()
     expect(screen.getByText('Entered by Aina')).toBeTruthy()
     expect(screen.getByText('904-0000')).toBeTruthy()
+  })
+
+  it('shows an approver what a void will cancel and why, and lets a second person approve it', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({
+      id: 'v1', doc_type: 'void', description: 'Void I-000001', total: 108,
+      payload: { target: { docType: 'invoice', docNo: 'I-000001' }, voidReason: 'Wrong customer', docDate: '2026-12-10' },
+    })])
+    show()
+    expect(await screen.findByText('Void I-000001', { selector: 'p.text-base' })).toBeTruthy()
+    expect(screen.getByText('Void Invoice I-000001')).toBeTruthy()
+    expect(screen.getByText('Reason: Wrong customer')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
   })
 
   it('lists documents that need checking with the ones that failed', async () => {

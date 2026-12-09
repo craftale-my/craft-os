@@ -3,14 +3,15 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
-import { fetchDraft, fetchMaster, saveDraft, submitDraft } from './accountsApi'
+import { fetchDocument, fetchDraft, fetchMaster, saveDraft, submitDraft } from './accountsApi'
 import { Attachments } from './Attachments'
 import { TYPE_LABEL, listPath } from './docs'
 import { DraftStatusBadge } from './DraftStatusBadge'
+import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
 import { formatCents } from './journal'
 import {
-  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
+  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, liveToTrade, orderToBill, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
   type TradeFormState, type TradeKind, type TradeLine,
 } from './trade'
 import type { AcDraft, MasterRow } from './types'
@@ -29,12 +30,24 @@ function Options({ rows, value }: { rows: MasterRow[]; value: string }) {
   )
 }
 
-// The routes of all four types render this one component, so without a key React would carry one document's state,
+/** What a new document of this kind can be copied from: an invoice from a quotation, a purchase invoice from a purchase order. */
+const COPY_FROM: Partial<Record<TradeKind, 'quotation' | 'purchase_order'>> = { invoice: 'quotation', purchase_invoice: 'purchase_order' }
+
+/** `?fromDoc=quotation:QT-1`: the type and number of a live AutoCount document, when this kind may be copied from that type. */
+function liveSource(kind: TradeKind, raw: string | null): { type: 'quotation' | 'purchase_order'; docNo: string } | null {
+  if (!raw) return null
+  const at = raw.indexOf(':')
+  const type = raw.slice(0, at)
+  const docNo = raw.slice(at + 1)
+  return at > 0 && docNo && type === COPY_FROM[kind] ? { type, docNo } : null
+}
+
+// The routes of all six types render this one component, so without a key React would carry one document's state,
 // its id included, into the next (a quotation's into the invoice copied from it).
 export default function TradeFormPage({ kind }: { kind: TradeKind }) {
   const { id } = useParams()
   const [params] = useSearchParams()
-  return <TradeForm key={`${kind}/${id ?? 'new'}/${params.get('from') ?? ''}`} kind={kind} />
+  return <TradeForm key={`${kind}/${id ?? 'new'}/${params.get('from') ?? ''}/${params.get('fromDoc') ?? ''}`} kind={kind} />
 }
 
 function TradeForm({ kind }: { kind: TradeKind }) {
@@ -44,8 +57,9 @@ function TradeForm({ kind }: { kind: TradeKind }) {
   const { staff } = useAuth()
   const w = TRADE_WORDS[kind]
   const list = listPath(kind) ?? '/accounts'
-  // Only a new invoice can start from a quotation.
-  const from = !id && kind === 'invoice' ? params.get('from') : null
+  const copyFrom = COPY_FROM[kind]
+  const from = !id && copyFrom ? params.get('from') : null
+  const liveRaw = !id ? params.get('fromDoc') : null
   const today = useMemo(() => businessDateMYT(new Date()), [])
   const [draftId] = useState(() => (id ?? crypto.randomUUID()).toLowerCase())
   const [draft, setDraft] = useState<AcDraft | null>(null)
@@ -68,14 +82,16 @@ function TradeForm({ kind }: { kind: TradeKind }) {
 
   useEffect(() => {
     let alive = true
+    const live = liveSource(kind, liveRaw)
     ;(async () => {
       try {
-        const [party, acc, term, loc, tax, dept, existing, source] = await Promise.all([
+        const [party, acc, term, loc, tax, dept, existing, source, liveDoc] = await Promise.all([
           fetchMaster(w.partyKind), w.hasAccount ? fetchMaster('account') : Promise.resolve([] as MasterRow[]),
           fetchMaster('credit_term'), fetchMaster('location'), fetchMaster('tax_code'), fetchMaster('department'),
           id ? fetchDraft(id) : Promise.resolve(null),
           // A quotation that cannot be read is no reason to refuse a blank invoice.
           from ? fetchDraft(from).catch(() => null) : Promise.resolve(null),
+          live ? fetchDocument(live.type, live.docNo).then(r => r.document).catch(() => null) : Promise.resolve(null),
         ])
         if (!alive) return
         setParties(party); setAccounts(acc); setTerms(term); setLocations(loc); setTaxCodes(tax); setDepartments(dept)
@@ -89,8 +105,15 @@ function TradeForm({ kind }: { kind: TradeKind }) {
           }
           return
         }
-        if (from && source?.doc_type !== 'quotation') setNotice('Could not load the quotation to copy from.')
-        const start = source?.doc_type === 'quotation' ? quotationToInvoice(source.payload, today) : emptyTrade(today)
+        const what = copyFrom ? TRADE_WORDS[copyFrom].one : ''
+        let start = emptyTrade(today)
+        if (live) {
+          if (liveDoc) start = liveToTrade(live.type, liveDoc, today)
+          else setNotice(`Could not load the ${TRADE_WORDS[live.type].one} to copy from.`)
+        } else if (from) {
+          if (copyFrom && source?.doc_type === copyFrom) start = (copyFrom === 'quotation' ? quotationToInvoice : orderToBill)(source.payload, today)
+          else setNotice(`Could not load the ${what} to copy from.`)
+        }
         setForm({ ...start, location: start.location || (loc.length === 1 ? loc[0].code : '') })
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : String(e))
@@ -99,7 +122,7 @@ function TradeForm({ kind }: { kind: TradeKind }) {
       }
     })()
     return () => { alive = false }
-  }, [id, from, kind, today, w.partyKind, w.hasAccount])
+  }, [id, from, liveRaw, copyFrom, kind, today, w.partyKind, w.hasAccount])
 
   const editable = draft ? canEdit(draft, staff?.id) : !id && !missing
   const total = tradeTotal(form)
@@ -163,7 +186,8 @@ function TradeForm({ kind }: { kind: TradeKind }) {
       title={id ? TYPE_LABEL[kind] : `New ${w.one}`}
       subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
       actions={<>
-        {draft && <DraftStatusBadge status={draft.status} />}
+        {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}
+        <ViewLink draft={draft} />
         {draft && kind === 'quotation' && <ButtonLink to={`/accounts/invoices/new?from=${draft.id}`} variant="secondary">Copy to invoice</ButtonLink>}
         <ButtonLink to={list} variant="ghost">Back</ButtonLink>
       </>}

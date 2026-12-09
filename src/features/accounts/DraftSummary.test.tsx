@@ -131,4 +131,61 @@ describe('DraftSummary', () => {
     expect(screen.queryByText(/^Credits/)).toBeNull()
     expect(screen.queryByText('no customer account yet')).toBeNull()
   })
+
+  it('shows a purchase order without accounts and a purchase return with its reason and numbers', () => {
+    render(<DraftSummary d={d({ doc_type: 'purchase_order', payload: {
+      master: { creditorCode: '400-T001', creditorName: 'Supplier One', purchaseLocation: 'HQ', creditTerm: 'C.O.D.' },
+      details: [{ description: 'Beans', qty: 10, unitPrice: 4.5 }],
+    } })} />)
+    expect(screen.getByText('From Supplier One · 400-T001 · credit term C.O.D. · location HQ')).toBeTruthy()
+    expect(screen.getByText('10 × 4.50')).toBeTruthy()
+    expect(screen.queryByText(/supplier bill/)).toBeNull()
+    cleanup()
+    render(<DraftSummary d={d({ doc_type: 'purchase_return', payload: {
+      master: { creditorCode: '400-T001', creditorName: 'Supplier One', purchaseLocation: 'HQ', creditTerm: 'C.O.D.', reason: 'Damaged', supplierInvoiceNo: 'SUP-9', supplierCNNo: 'CN-77' },
+      details: [{ accNo: '610-0000', description: 'Beans', qty: 1, unitPrice: 20 }],
+    } })} />)
+    expect(screen.getByText('Reason: Damaged')).toBeTruthy()
+    expect(screen.getByText('Supplier bill SUP-9')).toBeTruthy()
+    expect(screen.getByText('Supplier credit note CN-77')).toBeTruthy()
+    expect(screen.getByText('610-0000')).toBeTruthy()
+  })
+
+  it('flags a purchase return with no reason', () => {
+    render(<DraftSummary d={d({ doc_type: 'purchase_return', payload: { master: { creditorCode: '400-T001', creditorName: 'S', creditTerm: 'C.O.D.', purchaseLocation: 'HQ' }, details: [] } })} />)
+    expect(screen.getByText('reason missing').className).toMatch(/text-bad/)
+    expect(screen.queryByText(/supplier bill/)).toBeNull()
+  })
+
+  it('shows what a void cancels and why, and calls a knock-off\'s void a deletion', () => {
+    render(<DraftSummary d={d({ doc_type: 'void', payload: { target: { docType: 'invoice', docNo: 'I-000001' }, voidReason: 'Wrong customer', docDate: '2026-12-10' } })} />)
+    expect(screen.getByText('Void Invoice I-000001')).toBeTruthy()
+    expect(screen.getByText('Reason: Wrong customer')).toBeTruthy()
+    cleanup()
+    render(<DraftSummary d={d({ doc_type: 'void', payload: { target: { docType: 'knock_off', docNo: 'KO-1' }, voidReason: 'Mismatch' } })} />)
+    expect(screen.getByText('Delete knock-off KO-1')).toBeTruthy()
+  })
+
+  it('flags a void with no reason', () => {
+    render(<DraftSummary d={d({ doc_type: 'void', payload: { target: { docType: 'receipt', docNo: 'OR-1' } } })} />)
+    expect(screen.getByText('reason missing').className).toMatch(/text-bad/)
+  })
+
+  it('shows a new or changed customer or supplier with each filled field', () => {
+    render(<DraftSummary d={d({ doc_type: 'customer', payload: { mode: 'create', record: {
+      accNo: '300-T009', companyName: 'New Cafe Sdn Bhd', registerNo: '', address: '1 Jalan Kopi', phone1: '03-1234', creditTerm: '30 DAYS', currencyCode: 'MYR', isActive: true,
+    } } })} />)
+    expect(screen.getByText('New customer')).toBeTruthy()
+    expect(screen.getByText('300-T009')).toBeTruthy()
+    expect(screen.getByText('New Cafe Sdn Bhd')).toBeTruthy()
+    expect(screen.getByText('1 Jalan Kopi')).toBeTruthy()
+    expect(screen.getByText('03-1234')).toBeTruthy()
+    expect(screen.getByText('30 DAYS')).toBeTruthy()
+    expect(screen.getByText('Yes')).toBeTruthy()
+    expect(screen.queryByText('Registration no.')).toBeNull()
+    cleanup()
+    render(<DraftSummary d={d({ doc_type: 'supplier', payload: { mode: 'edit', record: { accNo: '400-T001', companyName: 'Supplier One', isActive: false } } })} />)
+    expect(screen.getByText('Change supplier')).toBeTruthy()
+    expect(screen.getByText('No')).toBeTruthy()
+  })
 })

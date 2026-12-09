@@ -122,6 +122,7 @@ export const NAV: NavEntry[] = [
       { id: 'acc-payments',  label: 'Payments',  to: '/accounts/payments',  cap: 'accounts_entry' },
       { id: 'acc-journal',   label: 'Journal',   to: '/accounts/journal',   cap: 'accounts_entry' },
       { id: 'acc-knockoffs', label: 'Open Items', to: '/accounts/knockoffs', cap: 'accounts_entry' },
+      { id: 'acc-voids',     label: 'Voids',     to: '/accounts/voids',     cap: 'accounts_entry' },
       { id: 'acc-approvals', label: 'Approvals', to: '/accounts/approvals', cap: 'accounts_approve' },
       { id: 'acc-settings',  label: 'Accounts Settings', to: '/accounts/settings', cap: 'accounts_approve' },
     ],

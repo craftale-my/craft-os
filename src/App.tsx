@@ -64,7 +64,10 @@ import JournalFormPage from './features/accounts/JournalForm'
 import ApprovalsPage from './features/accounts/Approvals'
 import CashFormPage from './features/accounts/CashForm'
 import KnockOffFormPage from './features/accounts/KnockOffForm'
-import { AllDocumentsPage, KnockOffListPage, PaymentListPage, ReceiptListPage } from './features/accounts/CashList'
+import { AllDocumentsPage, KnockOffListPage, PaymentListPage, ReceiptListPage, VoidListPage } from './features/accounts/CashList'
+import DocumentViewPage from './features/accounts/DocumentView'
+import VoidFormPage from './features/accounts/VoidForm'
+import PrintDocumentPage from './features/accounts/PrintDocument'
 import AccountsSettingsPage from './features/accounts/AccountsSettings'
 import TradeFormPage from './features/accounts/TradeForm'
 import { BillListPage, CreditNoteListPage, InvoiceListPage, QuotationListPage } from './features/accounts/TradeList'
@@ -386,6 +389,12 @@ function AppRoutes() {
       <Route path="/accounts/knockoffs" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffListPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/view/:docType/:docNo" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><DocumentViewPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/voids" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><VoidListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/voids/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><VoidFormPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/voids/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><VoidFormPage /></AppLayout></ProtectedRoute>} />
+      {/* The sheet is the whole page: no menu or header around it, so it prints clean. */}
+      <Route path="/accounts/print/:docType/:docNo" element={<ProtectedRoute requireCap="accounts_entry"><PrintDocumentPage /></ProtectedRoute>} />
       <Route path="/accounts/approvals" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><ApprovalsPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/settings" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><AccountsSettingsPage /></AppLayout></ProtectedRoute>} />
 

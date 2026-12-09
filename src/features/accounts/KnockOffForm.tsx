@@ -5,6 +5,7 @@ import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
 import { fetchDraft, fetchMaster, fetchOpenItems, saveDraft, submitDraft } from './accountsApi'
 import { DraftStatusBadge } from './DraftStatusBadge'
+import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
 import { formatCents } from './journal'
 import { emptyKo, fromKoPayload, koMatchable, koProblems, koTotals, mergeKoLines, toKoPayload, type KoFormState } from './knockoff'
@@ -102,7 +103,7 @@ export default function KnockOffFormPage() {
         title={id ? 'Knock-off' : 'Open items'}
         subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></>
           : draft?.parent_id ? 'Created by Craft OS to settle a receipt or payment' : 'Match a customer\'s or supplier\'s open documents against each other'}
-        actions={<>{draft && <DraftStatusBadge status={draft.status} />}<ButtonLink to="/accounts/knockoffs" variant="ghost">Back</ButtonLink></>}
+        actions={<>{draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}<ViewLink draft={draft} /><ButtonLink to="/accounts/knockoffs" variant="ghost">Back</ButtonLink></>}
       />
 
       {draft?.status === 'rejected' && draft.reject_reason && (

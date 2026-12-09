@@ -1,4 +1,5 @@
 import { Attachments } from './Attachments'
+import { TYPE_LABEL } from './docs'
 import { formatCents } from './journal'
 import { TRADE_WORDS, type TradeKind } from './trade'
 import type { AcDraft } from './types'
@@ -29,11 +30,53 @@ function LineText({ l }: { l: Row }) {
   )
 }
 
+const PARTY_FIELDS: [string, string][] = [
+  ['accNo', 'Code'], ['companyName', 'Name'], ['registerNo', 'Registration no.'], ['address', 'Address'], ['postCode', 'Postcode'],
+  ['phone1', 'Phone'], ['emailAddress', 'Email'], ['attention', 'Attention'], ['creditTerm', 'Credit term'],
+]
+
 /** Everything in a draft that will be posted, for the person approving it. */
 export function DraftSummary({ d }: { d: AcDraft }) {
   const master = (d.payload.master ?? {}) as Row
   const lines = rows(d.payload.details)
   const memo = text(master.note)
+
+  if (d.doc_type === 'void') {
+    const target = (d.payload.target ?? {}) as Row
+    const type = text(target.docType)
+    const label = type === 'knock_off' ? 'Delete knock-off' : `Void ${TYPE_LABEL[type as keyof typeof TYPE_LABEL] ?? type}`
+    const reason = text(d.payload.voidReason)
+    return (
+      <div className="mt-3">
+        <p className="text-sm font-medium text-brown-dark">{`${label} ${text(target.docNo)}`}</p>
+        {reason ? <p className="text-sm text-brown-dark whitespace-pre-line mt-1">{`Reason: ${reason}`}</p> : <p className="text-sm text-bad mt-1">reason missing</p>}
+      </div>
+    )
+  }
+
+  if (d.doc_type === 'customer' || d.doc_type === 'supplier') {
+    const record = (d.payload.record ?? {}) as Row
+    const what = d.doc_type
+    return (
+      <div className="mt-3">
+        <p className="text-sm font-medium text-brown-dark">{d.payload.mode === 'edit' ? `Change ${what}` : `New ${what}`}</p>
+        <table className="w-full text-sm mt-2"><tbody>
+          {PARTY_FIELDS.filter(([k]) => text(record[k])).map(([k, label]) => (
+            <tr key={k} className="border-t border-border-mid/60">
+              <td className={`${TD} w-40 text-xs text-brown-muted`}>{label}</td>
+              <td className="py-1.5">{text(record[k])}</td>
+            </tr>
+          ))}
+          {typeof record.isActive === 'boolean' && (
+            <tr className="border-t border-border-mid/60">
+              <td className={`${TD} w-40 text-xs text-brown-muted`}>Active</td>
+              <td className="py-1.5">{record.isActive ? 'Yes' : 'No'}</td>
+            </tr>
+          )}
+        </tbody></table>
+      </div>
+    )
+  }
 
   if (d.doc_type === 'knock_off') {
     return (
@@ -105,9 +148,11 @@ export function DraftSummary({ d }: { d: AcDraft }) {
         {d.doc_type === 'purchase_invoice' && (text(master.supplierInvoiceNo)
           ? <p className="text-sm text-brown-dark mt-1">{`Supplier bill ${text(master.supplierInvoiceNo)}`}</p>
           : <p className="text-sm text-bad mt-1">supplier bill number missing</p>)}
-        {d.doc_type === 'credit_note' && (text(master.reason)
+        {(d.doc_type === 'credit_note' || d.doc_type === 'purchase_return') && (text(master.reason)
           ? <p className="text-sm text-brown-dark mt-1">{`Reason: ${text(master.reason)}`}</p>
           : <p className="text-sm text-bad mt-1">reason missing</p>)}
+        {d.doc_type === 'purchase_return' && text(master.supplierInvoiceNo) && <p className="text-sm text-brown-dark">{`Supplier bill ${text(master.supplierInvoiceNo)}`}</p>}
+        {d.doc_type === 'purchase_return' && text(master.supplierCNNo) && <p className="text-sm text-brown-dark">{`Supplier credit note ${text(master.supplierCNNo)}`}</p>}
         {d.doc_type === 'credit_note' && text(master.ourInvoiceNo) && <p className="text-xs text-brown-muted">{`Credits ${text(master.ourInvoiceNo)}`}</p>}
         {w.eInvoice && (master.submitEInvoice === true
           ? <p className="text-sm font-medium text-brown-dark mt-1">e-Invoice: will be submitted to LHDN</p>
