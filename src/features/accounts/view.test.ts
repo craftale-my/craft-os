@@ -59,7 +59,22 @@ describe('toViewModel', () => {
 })
 
 describe('viewActions', () => {
-  const vm = (docType: Parameters<typeof toViewModel>[0], master: Record<string, unknown>) => toViewModel(docType, { master: { docNo: 'X/1', ...master } })
+  const vm = (docType: Parameters<typeof toViewModel>[0], master: Record<string, unknown>) =>
+    toViewModel(docType, { master: { docNo: 'X/1', ...(['journal', 'receipt', 'payment'].includes(docType) ? { docNo2: 'CO-1' } : { ref: 'CO-1' }), ...master } })
+
+  it('lets only a document entered in Craft OS be changed', () => {
+    for (const t of ['invoice', 'quotation', 'purchase_order', 'purchase_invoice', 'credit_note', 'purchase_return'] as const) {
+      expect(viewActions(vm(t, {})).canChange).toBe(true)
+      expect(viewActions(vm(t, { ref: 'INV-9' })).canChange).toBe(false)
+      expect(viewActions(vm(t, { ref: '' })).canChange).toBe(false)
+    }
+    for (const t of ['journal', 'receipt', 'payment'] as const) {
+      expect(toViewModel(t, { master: { docNo2: 'CO-7' } }).ref).toBe('CO-7')
+      expect(viewActions(vm(t, {})).canChange).toBe(true)
+      expect(viewActions(vm(t, { docNo2: 'x' })).canChange).toBe(false)
+      expect(viewActions(vm(t, { docNo2: '' })).canChange).toBe(false)
+    }
+  })
 
   it('offers won and lost on a pending quotation, reopen otherwise, and copies it to an invoice', () => {
     expect(viewActions(vm('quotation', { status: 'Pending' }))).toEqual({

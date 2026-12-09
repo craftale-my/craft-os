@@ -374,9 +374,10 @@ async function actionDashboard(cfg: AcConfig) {
     const receivable = await actionAging(cfg, { side: 'customer' })
     const payable = await actionAging(cfg, { side: 'supplier' })
     const invoices = await readListing(cfg, 'invoice', addDays(today, -29), today, LEDGER_MAX_PAGES)
+    const creditNotes = await readListing(cfg, 'credit_note', addDays(today, -29), today, LEDGER_MAX_PAGES)
     const quotations = await readListing(cfg, 'quotation', addDays(today, -364), today, LEDGER_MAX_PAGES)
     return buildDashboard({
-      asOf: new Date().toISOString(), today, invoices: invoices.rows, quotations: quotations.rows,
+      asOf: new Date().toISOString(), today, invoices: invoices.rows, creditNotes: creditNotes.rows, quotations: quotations.rows,
       receivable: receivable.rows, payable: payable.rows, payableTruncated: payable.truncated,
     })
   })

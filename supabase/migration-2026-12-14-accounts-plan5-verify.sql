@@ -111,6 +111,10 @@ select pg_temp.expect_error($q$select ac_save_draft('eeeeeef1-eeee-4eee-8eee-eee
   '{"target":{"docType":"invoice","docNo":"I-9"},"basis":"b","record":{}}', null, null, 0, null)$q$,
   'The document has no date.', '2 a change with no date');
 
+select pg_temp.expect_error($q$select ac_save_draft('eeeeeef1-eeee-4eee-8eee-eeeeeeeeeeee', 'amend',
+  '{"target":{"docType":"invoice","docNo":"I-9"},"basis":"b","docDate":"2026-12-14","record":{}}', null, null, null, null)$q$,
+  'A change needs its new total.', '2 a change with no total');
+
 -- ---- 3. one waiting change per document, and no void while it waits --------------------------
 select pg_temp.expect_error($q$select ac_save_draft('eeeeeee2-eeee-4eee-8eee-eeeeeeeeeeee', 'amend',
   '{"target":{"docType":"invoice","docNo":"i-verify-5\t"},"basis":"b","docDate":"2026-12-14","record":{}}', null, null, 0, null)$q$,

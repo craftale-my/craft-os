@@ -88,7 +88,7 @@ export function toViewModel(docType: LedgerDocType, document: LiveDocument | nul
     docNo: textOf(m, 'docNo'), docDate: dayOf(textOf(m, 'docDate')), dueDate: dayOf(textOf(m, 'dueDate')), creditTerm: textOf(m, 'creditTerm'),
     partyCode: textOf(m, 'debtorCode', 'creditorCode') || (layout === 'knockoff' ? textOf(m, 'accNo') : ''),
     partyName: textOf(m, 'debtorName', 'creditorName', 'dealWith'),
-    description: textOf(m, 'description'), note: textOf(m, 'note'), ref: textOf(m, 'ref'),
+    description: textOf(m, 'description'), note: textOf(m, 'note'), ref: textOf(m, layout === 'trade' ? 'ref' : 'docNo2'),
     status: textOf(m, 'status'), cancelled, voidReason: cancelled ? textOf(m, 'voidReason') : '',
     lines, methods, beforeTax, tax, total,
     outstanding: !cancelled && (layout === 'trade' || layout === 'cash') ? centsOf(m, 'outstandingAmount') : null,
@@ -125,23 +125,28 @@ function payAction(vm: ViewModel): ViewActions['pay'] {
   return null
 }
 
+/** Whether Craft OS entered this document: its own reference (what the view shows as "Our reference") starts with CO-. */
+export const enteredHere = (vm: Pick<ViewModel, 'ref'>): boolean => vm.ref.startsWith('CO-')
+
 export function viewActions(vm: ViewModel): ViewActions {
   const status = vm.status.trim().toLowerCase()
   const pending = status === 'pending'
   const no = encodeURIComponent(vm.docNo)
   // A voided document can be neither re-marked nor copied: it no longer exists as a live document.
   if (vm.cancelled) return { canVoid: false, canChange: false, status: [], copy: null, pay: null }
+  // Only what Craft OS entered can be changed: a change replaces the whole document, and our forms own only some of its fields.
+  const mine = enteredHere(vm)
   if (vm.docType === 'quotation') {
     const decided = ['lost', 'success', 'won', 'closed'].some(w => status.includes(w))
-    return { canVoid: true, canChange: true, status: pending ? ['won', 'lost'] : decided ? ['reopen'] : [], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` }, pay: null }
+    return { canVoid: true, canChange: mine, status: pending ? ['won', 'lost'] : decided ? ['reopen'] : [], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` }, pay: null }
   }
   if (vm.docType === 'purchase_order') {
     return {
-      canVoid: true, canChange: true, status: pending || status === 'open' || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
+      canVoid: true, canChange: mine, status: pending || status === 'open' || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
       copy: { label: 'Copy to purchase invoice', to: `/accounts/bills/new?fromDoc=purchase_order:${no}` }, pay: null,
     }
   }
-  return { canVoid: true, canChange: isChangeable(vm.docType), status: [], copy: null, pay: payAction(vm) }
+  return { canVoid: true, canChange: mine && isChangeable(vm.docType), status: [], copy: null, pay: payAction(vm) }
 }
 
 /** Past due: owing something, with a due date before today. Dates are YYYY-MM-DD, so text order is date order. */

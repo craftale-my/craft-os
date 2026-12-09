@@ -165,7 +165,11 @@ begin
     exception when others then
       v_date := null;
     end;
-    -- The new total and the party, which only the caller has worked out; shown in lists, never sent.
+    -- The new total and the party, which only the caller has worked out; shown in lists, never sent. The total is
+    -- never defaulted: a change posted without one would stamp 0.00 on the original.
+    if p_total is null and v_problem is null then
+      v_problem := 'A change needs its new total.';
+    end if;
     v_total := coalesce(p_total, 0);
     v_desc := 'Change ' || v_tgt_no;
     v_party := nullif(trim(coalesce(p_party_code, '')), '');
@@ -267,7 +271,7 @@ begin
     v_date := null;
   end;
   for v_orig in
-    update ac_drafts o set amended_at = now(), payload = v_rec, total = v.total,
+    update ac_drafts o set amended_at = now(), payload = v_rec, total = coalesce(v.total, o.total),
                            doc_date = coalesce(v_date, o.doc_date),
                            description = case when jsonb_typeof(v_rec #> '{master,description}') = 'string'
                                               then left(v_rec #>> '{master,description}', 200) else o.description end,

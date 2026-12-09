@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  emptyParty, emptyTax, fromPartyPayload, openSummary, ownedSide, partyFromRecord, partyProblems, taxFromRecord, taxProblems, toPartyPayload, type PartyFormState, type TaxFormState,
+  STATES, emptyParty, emptyTax, fromPartyPayload, openSummary, ownedSide, partyFromRecord, partyProblems, taxFromRecord, taxProblems, toPartyPayload, type PartyFormState, type TaxFormState,
 } from './party'
 import type { OpenItem } from './knockoff'
 
@@ -104,15 +104,23 @@ describe('a change carries what it started from', () => {
 })
 
 const tax = (over: Partial<TaxFormState> = {}): TaxFormState => ({
-  ...emptyTax('Nine Sdn Bhd'), address: 'Lot 9', postCode: '50000', city: 'KL', phone: '03-9', emailAddress: 'a@b.my', ...over,
+  ...emptyTax('Nine Sdn Bhd'), tin: 'C123', address: 'Lot 9', postCode: '50000', city: 'KL', phone: '03-9', emailAddress: 'a@b.my', ...over,
 })
 
 describe('tax details', () => {
   it('starts from the party name and Malaysia', () => {
     expect(emptyTax('Nine')).toEqual({
       name: 'Nine', tin: '', businessRegistrationNumber: '', sstRegistrationNumber: '', identityType: '', identityNo: '', address: '', postCode: '', city: '',
-      stateCode: '', countryCode: 'MYS', phone: '', emailAddress: '',
+      stateCode: '14', countryCode: 'MYS', phone: '', emailAddress: '',
     })
+  })
+
+  it('lists the seventeen LHDN state codes', () => {
+    expect(STATES).toHaveLength(17)
+    expect(STATES.map(s => s.code)).toEqual(Array.from({ length: 17 }, (_, i) => String(i + 1).padStart(2, '0')))
+    expect(STATES.find(s => s.code === '10')?.name).toBe('Selangor')
+    expect(STATES.find(s => s.code === '14')?.name).toBe('Wilayah Persekutuan Kuala Lumpur')
+    expect(STATES.find(s => s.code === '17')?.name).toBe('Not Applicable')
   })
 
   it('reads a live tax entity, tolerating nulls and numbers', () => {
@@ -126,7 +134,7 @@ describe('tax details', () => {
     expect(partyProblems(ok(), null)).toEqual([])
     expect(partyProblems(ok(), tax())).toEqual([])
     expect(partyProblems(ok(), emptyTax(''))).toEqual([
-      'Tax details: the name is missing', 'Tax details: the address is missing', 'Tax details: the post code is missing',
+      'Tax details: the name is missing', 'Tax details: the TIN is missing', 'Tax details: the address is missing', 'Tax details: the post code is missing',
       'Tax details: the city is missing', 'Tax details: the phone is missing', 'Tax details: the email is missing',
     ])
     expect(taxProblems(tax({ address: '   ' }))).toEqual(['Tax details: the address is missing'])

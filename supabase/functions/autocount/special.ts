@@ -15,6 +15,14 @@ const LABEL: Record<LedgerDocType, string> = {
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 
+/** A discount that is neither blank nor zero (AutoCount writes it as text such as "10%", or as a number). */
+function nonZero(v: unknown): boolean {
+  if (typeof v === 'number') return v !== 0
+  if (typeof v !== 'string' || !v.trim()) return false
+  const n = Number(v.trim())
+  return Number.isNaN(n) || n !== 0
+}
+
 type Result = { outcome: Outcome; f: FinishFields }
 
 /** An AutoCount reply that is not ok, as a push outcome. `missing` is what a 404 means for this call. */
@@ -93,6 +101,15 @@ async function amendResult(ports: PushPorts, d: DraftRow): Promise<Result> {
   if (!isObj(master)) return UNEXPECTED
   if (!isCashDocOf(docType, live.body)) return failed(`${typed} is not a ${LABEL[docType]}`)
   if (field(master, 'cancelled') === true) return failed(`${typed} is void and cannot be changed`)
+
+  // A PUT replaces the whole document and our forms own only some of its fields: only what Craft OS made is safe to change.
+  if (!(spec.refField && text(field(master, spec.refField)).startsWith('CO-'))) {
+    return failed(`${typed} was not entered in Craft OS. Change it in AutoCount.`)
+  }
+  const liveLines = field(live.body, 'details')
+  if (Array.isArray(liveLines) && liveLines.some(l => text(field(l, 'productCode')) !== '' || nonZero(field(l, 'discount')))) {
+    return failed(`${typed} has product or discount lines, which cannot be changed here. Change it in AutoCount.`)
+  }
 
   // What the create path would send, on the document's own number and with the reference that links it to its draft.
   const docNo = text(field(master, 'docNo')) || typed

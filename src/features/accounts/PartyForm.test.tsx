@@ -155,15 +155,18 @@ describe('PartyFormPage', () => {
       fireEvent.click(screen.getByLabelText('This supplier has tax details'))
       expect(value('Tax name')).toBe('Ab Sdn Bhd')
       expect(value('Country')).toBe('MYS')
+      expect(value('State')).toBe('14')
+      expect(screen.getAllByRole('option', { name: /^(0[1-9]|1[0-7]) / })).toHaveLength(17)
       fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
       expect(await screen.findByText('Tax details: the address is missing')).toBeTruthy()
+      expect(screen.getByText('Tax details: the TIN is missing')).toBeTruthy()
       expect(api.saveDraft).not.toHaveBeenCalled()
       type('Tax address', 'Lot 9'); type('Post code', '50000'); type('City', 'KL'); type('Tax phone', '03-9'); type('Tax email', 'a@b.my'); type('TIN', 'C9')
-      type('Identity type', 'BRN')
+      type('Identity type', 'BRN'); type('State', '10')
       fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
       await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
       const { payload } = api.saveDraft.mock.calls[0][0]
-      expect(payload.tax).toMatchObject({ name: 'Ab Sdn Bhd', tin: 'C9', identityType: 'BRN', address: 'Lot 9', postCode: '50000', city: 'KL', countryCode: 'MYS', phone: '03-9', emailAddress: 'a@b.my' })
+      expect(payload.tax).toMatchObject({ name: 'Ab Sdn Bhd', tin: 'C9', identityType: 'BRN', stateCode: '10', address: 'Lot 9', postCode: '50000', city: 'KL', countryCode: 'MYS', phone: '03-9', emailAddress: 'a@b.my' })
       expect(payload).not.toHaveProperty('taxOriginal')
     })
 
@@ -179,6 +182,14 @@ describe('PartyFormPage', () => {
       expect(payload.tax.tin).toBe('C999')
       expect(payload.taxOriginal.tin).toBe('C123')
       expect(payload.taxOriginal).not.toHaveProperty('ignored')
+    })
+
+    it('keeps a loaded state that is not in the list selectable as itself', async () => {
+      api.fetchParty.mockResolvedValue({ record: live, tax: { ...liveTax, stateCode: 'Selangor' } })
+      show('customer', '/accounts/customers/new?code=300-T001')
+      await screen.findByDisplayValue('Customer One')
+      expect(value('State')).toBe('Selangor')
+      expect(screen.getByRole('option', { name: 'Selangor' })).toBeTruthy()
     })
 
     it('sends no tax when the switch is turned off, but still the taxOriginal it loaded', async () => {

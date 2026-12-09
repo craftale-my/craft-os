@@ -768,7 +768,7 @@ export const TAX_KEYS = [
 /** Label and AutoCount's length limit of each, and the six AutoCount's own form requires. */
 export const TAX_FIELDS: Record<typeof TAX_KEYS[number], { label: string; max: number; required?: boolean }> = {
   name: { label: 'name', max: 100, required: true },
-  tin: { label: 'TIN', max: 20 },
+  tin: { label: 'TIN', max: 20, required: true },
   businessRegistrationNumber: { label: 'business registration number', max: 20 },
   sstRegistrationNumber: { label: 'SST number', max: 17 },
   identityType: { label: 'identity type', max: 8 },
@@ -793,15 +793,17 @@ function checkTax(payload: Obj): string | null {
     if (required && !text(v)) return `The tax details have no ${label}`
     if (text(v).length > max) return `The tax ${label} is over ${max} characters`
   }
+  if (text(tax.stateCode) && !/^\d{2}$/.test(text(tax.stateCode))) return 'The tax state is not a state code'
   return null
 }
 
 /**
- * The text a customer or supplier record's `taxEntity` holds to link a tax entity. NOT yet confirmed on the test
- * book: for now the entity's TIN, or its name when the TIN is blank. The one place that knows.
+ * The text a customer or supplier record's `taxEntity` holds to link a tax entity: `TIN:<tin>` (verified on a live
+ * book, e.g. `TIN:C12345678900`). Empty when the entity has no TIN.
  */
 export function taxEntityLink(entity: unknown): string {
-  return text(field(entity, 'tin')) || text(field(entity, 'name'))
+  const tin = text(field(entity, 'tin'))
+  return tin ? `TIN:${tin}` : ''
 }
 
 /** Whether a tax entity (a listing row or a full record) is the one a party's `taxEntity` text names. */
@@ -809,16 +811,15 @@ export function linksToTaxEntity(entity: unknown, link: string): boolean {
   const want = link.trim().toLowerCase()
   if (!want) return false
   const id = field(entity, 'taxEntityId')
-  return taxEntityLink(entity).toLowerCase() === want || (id !== undefined && id !== null && String(id).trim().toLowerCase() === want)
+  const mine = taxEntityLink(entity).toLowerCase()
+  return (mine !== '' && mine === want) || (id !== undefined && id !== null && String(id).trim().toLowerCase() === want)
 }
 
-/** An entity with the same TIN as these details, or the same name when their TIN is blank. */
+/** An entity with the same TIN as these details. */
 export function taxEntityMatching(rows: readonly unknown[], tax: unknown): unknown {
   const tin = text(field(tax, 'tin')).toLowerCase()
-  const name = text(field(tax, 'name')).toLowerCase()
-  if (tin) return rows.find(r => text(field(r, 'tin')).toLowerCase() === tin)
-  if (name) return rows.find(r => text(field(r, 'name')).toLowerCase() === name)
-  return undefined
+  if (!tin) return undefined
+  return rows.find(r => text(field(r, 'tin')).toLowerCase() === tin)
 }
 
 /** A tax entity as created: our details, blanks as null, and the defaults AutoCount's own form uses. */

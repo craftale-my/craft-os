@@ -12,7 +12,7 @@ import JournalFormPage from './JournalForm'
 import TradeFormPage from './TradeForm'
 import type { TradeKind } from './trade'
 import type { AcDraft } from './types'
-import { toViewModel } from './view'
+import { enteredHere, toViewModel } from './view'
 
 const LIST = '/accounts/changes'
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -71,6 +71,9 @@ function ChangeLoader() {
       if (live) {
         const vm = toViewModel(target.docType, live)
         if (vm.cancelled && (!draft || canEdit(draft, staff?.id))) return fail(`${target.docNo} is void and cannot be changed.`, draft)
+        if (!enteredHere(vm) && (!draft || canEdit(draft, staff?.id))) {
+          return fail(`${target.docNo} was not entered in Craft OS. Change it in AutoCount.`, draft)
+        }
         const master = asRecord(live.master)
         if (!draft && master.inclusiveTax === true) return fail(`${target.docNo} has tax-inclusive prices, which cannot be changed here yet.`)
       }

@@ -163,21 +163,24 @@ function owed(rows: readonly AgingRow[], today: string) {
 const QUOTATION_STATUS: Record<number, 'pending' | 'won' | 'lost'> = { 0: 'pending', 1: 'won', 2: 'lost' }
 
 /**
- * The Overview's figures: live invoices of the 30 days to today by day (every day present), what customers owe us
+ * The Overview's figures: live invoices less live credit notes of the 30 days to today by day (every day present), what customers owe us
  * and we owe suppliers (aging rows; overdue = due before today), and live quotations by status.
  */
 export function buildDashboard(a: {
-  asOf: string; today: string; invoices: readonly unknown[]; quotations: readonly unknown[]
+  asOf: string; today: string; invoices: readonly unknown[]; creditNotes: readonly unknown[]; quotations: readonly unknown[]
   receivable: readonly AgingRow[]; payable: readonly AgingRow[]; payableTruncated: boolean
 }): Dashboard {
   const first = addDays(a.today, -29)
   const byDay = new Map<string, number>()
   for (let i = 0; i < 30; i++) byDay.set(addDays(first, i), 0)
-  for (const row of a.invoices) {
-    const m = field(row, 'master')
-    const date = text(field(m, 'docDate')).slice(0, 10)
-    if (field(m, 'cancelled') === true || !byDay.has(date)) continue
-    byDay.set(date, (byDay.get(date) ?? 0) + cents(field(m, 'netTotal')))
+  // Sales as AutoCount's home page shows them: invoices less credit notes, each on its own date. A day may go negative.
+  for (const [rows, sign] of [[a.invoices, 1], [a.creditNotes, -1]] as const) {
+    for (const row of rows) {
+      const m = field(row, 'master')
+      const date = text(field(m, 'docDate')).slice(0, 10)
+      if (field(m, 'cancelled') === true || !byDay.has(date)) continue
+      byDay.set(date, (byDay.get(date) ?? 0) + sign * cents(field(m, 'netTotal')))
+    }
   }
   const days = [...byDay].map(([date, c]) => ({ date, total: amount(c) }))
   const salesTotal = [...byDay.values()].reduce((s, c) => s + c, 0)

@@ -991,7 +991,7 @@ describe('checkPayload (party tax details)', () => {
   })
 
   it('needs the six fields AutoCount\'s own form needs', () => {
-    const need: Array<[string, string]> = [['name', 'name'], ['address', 'address'], ['postCode', 'post code'], ['city', 'city'], ['phone', 'phone'], ['emailAddress', 'email']]
+    const need: Array<[string, string]> = [['name', 'name'], ['tin', 'TIN'], ['address', 'address'], ['postCode', 'post code'], ['city', 'city'], ['phone', 'phone'], ['emailAddress', 'email']]
     for (const [k, label] of need) {
       expect(checkPayload('supplier', partyPayload({ tax: tax({ [k]: ' ' }) }))).toBe(`The tax details have no ${label}`)
     }
@@ -1003,7 +1003,7 @@ describe('checkPayload (party tax details)', () => {
     const max: Array<[string, number, string]> = [
       ['name', 100, 'name'], ['tin', 20, 'TIN'], ['businessRegistrationNumber', 20, 'business registration number'],
       ['sstRegistrationNumber', 17, 'SST number'], ['identityType', 8, 'identity type'], ['identityNo', 30, 'identity number'],
-      ['address', 200, 'address'], ['postCode', 10, 'post code'], ['city', 50, 'city'], ['stateCode', 50, 'state'],
+      ['address', 200, 'address'], ['postCode', 10, 'post code'], ['city', 50, 'city'],
       ['countryCode', 3, 'country'], ['phone', 25, 'phone'], ['emailAddress', 255, 'email'],
     ]
     for (const [k, n, label] of max) {
@@ -1014,6 +1014,15 @@ describe('checkPayload (party tax details)', () => {
   })
 })
 
+describe('checkPayload (tax state)', () => {
+  it('takes a two-digit state code, or none', () => {
+    expect(checkPayload('customer', partyPayload({ tax: tax({ stateCode: '10' }) }))).toBeNull()
+    expect(checkPayload('customer', partyPayload({ tax: tax({ stateCode: '' }) }))).toBeNull()
+    for (const bad of ['Selangor', '1', '100', '1a'])
+      expect(checkPayload('customer', partyPayload({ tax: tax({ stateCode: bad }) }))).toBe('The tax state is not a state code')
+  })
+})
+
 describe('tax entity helpers', () => {
   const rows = [
     { TaxEntityId: 7, Name: 'Alpha Sdn Bhd', TIN: 'C1234567890' },
@@ -1021,24 +1030,25 @@ describe('tax entity helpers', () => {
     { TaxEntityId: 9, Name: 'Gamma', TIN: null },
   ]
 
-  it('links a party by TIN, or by name when the TIN is blank', () => {
-    expect(taxEntityLink(rows[0])).toBe('C1234567890')
-    expect(taxEntityLink(rows[1])).toBe('Beta Trading')
-    expect(taxEntityLink({ tin: ' T-1 ', name: 'x' })).toBe('T-1')
+  it('links a party as TIN:<tin>, and not at all without a TIN', () => {
+    expect(taxEntityLink(rows[0])).toBe('TIN:C1234567890')
+    expect(taxEntityLink(rows[1])).toBe('')
+    expect(taxEntityLink({ tin: ' T-1 ', name: 'x' })).toBe('TIN:T-1')
   })
 
   it('finds the entity a link names, whatever the case, or by its id', () => {
-    expect(rows.find(r => linksToTaxEntity(r, 'c1234567890'))).toBe(rows[0])
-    expect(rows.find(r => linksToTaxEntity(r, ' beta trading '))).toBe(rows[1])
+    expect(rows.find(r => linksToTaxEntity(r, 'tin:c1234567890'))).toBe(rows[0])
+    expect(rows.find(r => linksToTaxEntity(r, ' TIN:C1234567890 '))).toBe(rows[0])
+    expect(rows.find(r => linksToTaxEntity(r, 'beta trading'))).toBeUndefined()
     expect(rows.find(r => linksToTaxEntity(r, '9'))).toBe(rows[2])
     expect(rows.find(r => linksToTaxEntity(r, 'nobody'))).toBeUndefined()
     expect(rows.find(r => linksToTaxEntity(r, ''))).toBeUndefined()
   })
 
-  it('matches new tax details to an entity by TIN, or by name when our TIN is blank', () => {
+  it('matches new tax details to an entity by TIN only', () => {
     expect(taxEntityMatching(rows, { tin: ' c1234567890 ', name: 'Other' })).toBe(rows[0])
     expect(taxEntityMatching(rows, { tin: 'C999', name: 'Alpha Sdn Bhd' })).toBeUndefined()
-    expect(taxEntityMatching(rows, { tin: '', name: 'GAMMA ' })).toBe(rows[2])
+    expect(taxEntityMatching(rows, { tin: '', name: 'GAMMA ' })).toBeUndefined()
     expect(taxEntityMatching(rows, { tin: '', name: '' })).toBeUndefined()
   })
 

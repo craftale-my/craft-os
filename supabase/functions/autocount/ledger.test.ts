@@ -122,7 +122,7 @@ describe('buildDashboard', () => {
     const d = buildDashboard({
       asOf: '2026-12-09T04:00:00.000Z', today: '2026-12-09',
       invoices: [inv('I-1', '2026-12-09', 10.1), inv('I-2', '2026-12-09', 5), inv('I-3', '2026-11-10', 1), inv('I-4', '2026-11-09', 99), inv('I-5', '2026-12-01', 50, { Cancelled: true })],
-      quotations: [], receivable: [], payable: [], payableTruncated: false,
+      creditNotes: [], quotations: [], receivable: [], payable: [], payableTruncated: false,
     })
     expect(d.asOf).toBe('2026-12-09T04:00:00.000Z')
     expect(d.sales.days).toHaveLength(30)
@@ -132,9 +132,23 @@ describe('buildDashboard', () => {
     expect(d.sales.total).toBe(16.1)
   })
 
+  it('takes live credit notes off the sales, each on its own day, a day may go negative', () => {
+    const cn = (docNo: string, date: string, total: number, over: Record<string, unknown> = {}) => inv(docNo, date, total, over)
+    const d = buildDashboard({
+      asOf: 'x', today: '2026-12-09',
+      invoices: [inv('I-1', '2026-12-09', 200)],
+      creditNotes: [cn('C-1', '2026-12-09', 5), cn('C-2', '2026-12-01', 3), cn('C-3', '2026-12-02', 50, { Cancelled: true }), cn('C-4', '2026-10-01', 9)],
+      quotations: [], receivable: [], payable: [], payableTruncated: false,
+    })
+    expect(d.sales.days[29]).toEqual({ date: '2026-12-09', total: 195 })
+    expect(d.sales.days.find(x => x.date === '2026-12-01')).toEqual({ date: '2026-12-01', total: -3 })
+    expect(d.sales.days.find(x => x.date === '2026-12-02')).toEqual({ date: '2026-12-02', total: 0 })
+    expect(d.sales.total).toBe(192)
+  })
+
   it('sums what customers owe us and what we owe suppliers, overdue when due before today', () => {
     const d = buildDashboard({
-      asOf: 'x', today: '2026-12-09', invoices: [], quotations: [],
+      asOf: 'x', today: '2026-12-09', invoices: [], creditNotes: [], quotations: [],
       receivable: [aging(100, '2026-12-08'), aging(50, '2026-12-09'), aging(25.5, '')],
       payable: [aging(10, '2026-01-01')], payableTruncated: true,
     })
@@ -145,7 +159,7 @@ describe('buildDashboard', () => {
   it('counts quotations by status: pending 0, won 1, lost 2, void ones left out', () => {
     const q = (no: string, status: unknown, total: number, over: Record<string, unknown> = {}) => inv(no, '2026-10-01', total, { DocumentStatus: status, ...over })
     const d = buildDashboard({
-      asOf: 'x', today: '2026-12-09', invoices: [], receivable: [], payable: [], payableTruncated: false,
+      asOf: 'x', today: '2026-12-09', invoices: [], creditNotes: [], receivable: [], payable: [], payableTruncated: false,
       quotations: [q('Q1', 0, 10), q('Q2', 0, 5), q('Q3', 1, 100), q('Q4', '2', 7), q('Q5', 1, 1000, { Cancelled: true }), q('Q6', 9, 3)],
     })
     expect(d.quotations).toEqual({ pending: { count: 2, total: 15 }, won: { count: 1, total: 100 }, lost: { count: 1, total: 7 } })

@@ -82,11 +82,11 @@ describe('pushAmend', () => {
     expect((p.put.mock.calls[0][2] as { master: Record<string, unknown> }).master).toMatchObject({ docNo: 'JV-1', docNo2: 'CO-j', description: 'New' })
 
     const rRecord = receiptRecord
-    const rLive = { master: { docType: 'OR', docNo: 'OR-1', docDate: '2026-12-09', dealWith: 'A', description: 'Old', docNo2: '' }, details: rRecord.details, paymentDetails: rRecord.paymentDetails }
+    const rLive = { master: { docType: 'OR', docNo: 'OR-1', docDate: '2026-12-09', dealWith: 'A', description: 'Old', docNo2: 'CO-r' }, details: rRecord.details, paymentDetails: rRecord.paymentDetails }
     const q = ports(rLive)
     expect(await pushAmend(q, await draft(rRecord, { docType: 'receipt', docNo: 'OR-1' }, {}, rLive))).toBe('posted')
     expect(q.put.mock.calls[0][0]).toBe('/payment')
-    expect((q.put.mock.calls[0][2] as { master: Record<string, unknown> }).master).toMatchObject({ docType: 'OR', docNo: 'OR-1', docNo2: '' })
+    expect((q.put.mock.calls[0][2] as { master: Record<string, unknown> }).master).toMatchObject({ docType: 'OR', docNo: 'OR-1', docNo2: 'CO-r' })
   })
 
   it('takes a document that already holds the change as done, sending nothing (also how a resend learns it worked)', async () => {
@@ -116,6 +116,40 @@ describe('pushAmend', () => {
     const p = ports()
     expect(await pushAmend(p, await draft(undefined, undefined, { needs_lookup: true }))).toBe('posted')
     expect(p.put).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a document that was not entered in Craft OS, sending nothing', async () => {
+    const msg = 'i-000004 was not entered in Craft OS. Change it in AutoCount.'
+    for (const ref of ['', null, 'INV-77', 'co-orig']) {
+      const p = ports(live({ ref }))
+      expect(await pushAmend(p, await draft())).toBe('failed_validation')
+      expect(p.finish).toHaveBeenCalledWith('a1', 'failed_validation', { error: msg }, 3)
+      expect(p.put).not.toHaveBeenCalled()
+    }
+    const jRecord = {
+      master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL', description: 'New', note: '' },
+      details: [{ accNo: '100-0000', dr: 5, cr: 0 }, { accNo: '200-0000', dr: 0, cr: 5 }],
+    }
+    const jLive = { master: { docNo: 'JV-1', docDate: '2026-12-09', journalType: 'GENERAL', description: 'Old', docNo2: 'X-1' }, details: jRecord.details }
+    const q = ports(jLive)
+    expect(await pushAmend(q, await draft(jRecord, { docType: 'journal', docNo: 'JV-1' }, {}, jLive))).toBe('failed_validation')
+    expect(q.finish).toHaveBeenCalledWith('a1', 'failed_validation', { error: 'JV-1 was not entered in Craft OS. Change it in AutoCount.' }, 3)
+  })
+
+  it('refuses a document with product or discount lines, sending nothing', async () => {
+    const msg = 'i-000004 has product or discount lines, which cannot be changed here. Change it in AutoCount.'
+    const line = { accNo: '500-0000', description: 'Beans 1kg', qty: 2, unitPrice: 45.5, taxCode: null, deptNo: null }
+    for (const extra of [{ productCode: 'BEAN-1' }, { discount: '10%' }, { discount: 5 }]) {
+      const doc = { ...live(), details: [line, { ...line, ...extra }] }
+      const p = ports(doc)
+      expect(await pushAmend(p, await draft(undefined, undefined, {}, doc))).toBe('failed_validation')
+      expect(p.finish).toHaveBeenCalledWith('a1', 'failed_validation', { error: msg }, 3)
+      expect(p.put).not.toHaveBeenCalled()
+    }
+    const blank = { ...live(), details: [{ ...line, productCode: ' ', discount: '' }, { ...line, productCode: null, discount: 0 }, { ...line, discount: '0' }] }
+    const b = ports(blank)
+    expect(await pushAmend(b, await draft(undefined, undefined, {}, blank))).toBe('posted') // blank product and zero discount are not refused
+    expect(b.put).toHaveBeenCalledTimes(1)
   })
 
   it('refuses a void document, a missing one, and a receipt that is a payment voucher', async () => {

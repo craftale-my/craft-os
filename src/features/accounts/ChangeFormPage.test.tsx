@@ -39,7 +39,7 @@ const INVOICE = {
   document: {
     master: {
       docNo: 'I-000004', docDate: '2026-12-01T00:00:00', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: '30 DAYS', description: 'Coffee',
-      note: '', salesLocation: 'HQ', inclusiveTax: false, cancelled: false, netTotal: 25, status: 'Pending',
+      note: '', salesLocation: 'HQ', inclusiveTax: false, cancelled: false, netTotal: 25, status: 'Pending', ref: 'CO-abc',
     },
     details: [{ accNo: '500-0000', description: 'Service', qty: 2, unitPrice: 12.5, taxCode: '', deptNo: '' }],
   },
@@ -47,14 +47,14 @@ const INVOICE = {
 }
 const JOURNAL = {
   document: {
-    master: { docNo: 'GJ-000002', docDate: '2026-12-01T00:00:00', journalType: 'GENERAL', description: 'Accrual', note: '', cancelled: false },
+    master: { docNo: 'GJ-000002', docDate: '2026-12-01T00:00:00', journalType: 'GENERAL', description: 'Accrual', note: '', cancelled: false, docNo2: 'CO-j' },
     details: [{ accNo: '500-0000', description: 'A', dr: 10, cr: 0 }, { accNo: '300-T001', description: 'B', dr: 0, cr: 10 }],
   },
   settledBy: [], basis: 'fp-j',
 }
 const RECEIPT = {
   document: {
-    master: { docNo: 'OR-000007', docType: 'OR', docDate: '2026-12-05T00:00:00', dealWith: 'Customer One', description: 'Payment received', note: '', cancelled: false },
+    master: { docNo: 'OR-000007', docType: 'OR', docDate: '2026-12-05T00:00:00', dealWith: 'Customer One', description: 'Payment received', note: '', cancelled: false, docNo2: 'CO-r' },
     details: [{ accNo: '300-T001', description: 'Payment', amount: 130 }],
     paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 130, chequeNo: '' }],
   },
@@ -167,6 +167,19 @@ describe('ChangeFormPage: a posted invoice', () => {
     show('/accounts/changes/new?type=invoice&no=I-000004')
     expect((await screen.findByRole('alert')).textContent).toBe('I-000004 is void and cannot be changed.')
     expect(screen.queryByLabelText('Description')).toBeNull()
+  })
+
+  it('shows the error and no form for a document that was not entered in Craft OS', async () => {
+    for (const ref of ['', 'INV-77']) {
+      api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, master: { ...INVOICE.document.master, ref } } })
+      show('/accounts/changes/new?type=invoice&no=I-000004')
+      expect((await screen.findByRole('alert')).textContent).toBe('I-000004 was not entered in Craft OS. Change it in AutoCount.')
+      expect(screen.queryByLabelText('Description')).toBeNull()
+      cleanup()
+    }
+    api.fetchDocument.mockResolvedValue({ ...JOURNAL, document: { ...JOURNAL.document, master: { ...JOURNAL.document.master, docNo2: '' } } })
+    show('/accounts/changes/new?type=journal&no=GJ-000002')
+    expect((await screen.findByRole('alert')).textContent).toBe('GJ-000002 was not entered in Craft OS. Change it in AutoCount.')
   })
 
   it('shows AutoCount\'s answer and no form when the document is gone', async () => {

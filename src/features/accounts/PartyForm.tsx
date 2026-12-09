@@ -8,7 +8,7 @@ import { DraftStatusBadge } from './DraftStatusBadge'
 import { canEdit } from './draftStatus'
 import { DiscardButton } from './DiscardButton'
 import {
-  IDENTITY_TYPES, PARTY_WORDS, emptyParty, emptyTax, fromPartyPayload, partyFromRecord, partyProblems, taxFromRecord, toPartyPayload,
+  IDENTITY_TYPES, PARTY_WORDS, STATES, emptyParty, emptyTax, fromPartyPayload, partyFromRecord, partyProblems, taxFromRecord, toPartyPayload,
   type PartyFormState, type TaxFormState,
 } from './party'
 import type { AcDraft, MasterRow } from './types'
@@ -210,7 +210,14 @@ function PartyForm({ side }: { side: PartySide }) {
                     </div>
                     <div className="grid gap-4 sm:grid-cols-3 mt-4">
                       {taxText('city', 'City')}
-                      {taxText('stateCode', 'State')}
+                      <div>
+                        <label className={LABEL} htmlFor="pt-stateCode">State</label>
+                        <select id="pt-stateCode" className={INPUT} disabled={!editable} value={tax.stateCode} onChange={e => setTaxField({ stateCode: e.target.value })}>
+                          {!tax.stateCode && <option value="" />}
+                          {STATES.map(st => <option key={st.code} value={st.code}>{`${st.code} ${st.name}`}</option>)}
+                          {tax.stateCode && !STATES.some(st => st.code === tax.stateCode) && <option value={tax.stateCode}>{tax.stateCode}</option>}
+                        </select>
+                      </div>
                       {taxText('countryCode', 'Country')}
                     </div>
                     <div className="grid gap-4 sm:grid-cols-2 mt-4">

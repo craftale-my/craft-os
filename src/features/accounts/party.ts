@@ -58,16 +58,26 @@ export interface TaxFormState {
   emailAddress: string
 }
 
+/** LHDN's two-digit state codes, which AutoCount stores as the tax entity's `stateCode`. */
+export const STATES: ReadonlyArray<{ code: string; name: string }> = [
+  ['01', 'Johor'], ['02', 'Kedah'], ['03', 'Kelantan'], ['04', 'Melaka'], ['05', 'Negeri Sembilan'], ['06', 'Pahang'], ['07', 'Pulau Pinang'],
+  ['08', 'Perak'], ['09', 'Perlis'], ['10', 'Selangor'], ['11', 'Terengganu'], ['12', 'Sabah'], ['13', 'Sarawak'],
+  ['14', 'Wilayah Persekutuan Kuala Lumpur'], ['15', 'Wilayah Persekutuan Labuan'], ['16', 'Wilayah Persekutuan Putrajaya'], ['17', 'Not Applicable'],
+].map(([code, name]) => ({ code, name }))
+
+/** Kuala Lumpur: where new tax details start. */
+export const DEFAULT_STATE_CODE = '14'
+
 export const emptyTax = (partyName: string): TaxFormState => ({
   name: partyName, tin: '', businessRegistrationNumber: '', sstRegistrationNumber: '', identityType: '', identityNo: '', address: '', postCode: '',
-  city: '', stateCode: '', countryCode: 'MYS', phone: '', emailAddress: '',
+  city: '', stateCode: DEFAULT_STATE_CODE, countryCode: 'MYS', phone: '', emailAddress: '',
 })
 
 export const IDENTITY_TYPES = ['NRIC', 'BRN', 'PASSPORT', 'ARMY'] as const
 
 /** Each tax field with its server limit and the words a problem uses; `required` mirrors AutoCount's own form. */
 export const TAX_LIMITS: [keyof TaxFormState, string, number, boolean][] = [
-  ['name', 'name', 100, true], ['tin', 'TIN', 20, false], ['businessRegistrationNumber', 'business registration no.', 20, false],
+  ['name', 'name', 100, true], ['tin', 'TIN', 20, true], ['businessRegistrationNumber', 'business registration no.', 20, false],
   ['sstRegistrationNumber', 'SST no.', 17, false], ['identityType', 'identity type', 8, false], ['identityNo', 'identity no.', 30, false],
   ['address', 'address', 200, true], ['postCode', 'post code', 10, true], ['city', 'city', 50, true], ['stateCode', 'state', 50, false],
   ['countryCode', 'country', 3, false], ['phone', 'phone', 25, true], ['emailAddress', 'email', 255, true],

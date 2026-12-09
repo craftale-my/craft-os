@@ -426,17 +426,14 @@ describe('pushParty with tax details', () => {
       address: '1 Jalan Satu', postCode: '50000', city: 'KL', stateCode: null, countryCode: 'MYS', phone: '03-1', emailAddress: 'a@x.test',
       classification: 'B', msicCode: '00000', businessActivityDescription: 'NOT APPLICABLE',
     }])
-    expect(p.create.mock.calls[1]).toEqual(['/debtor', { ...sent, taxEntity: 'C100' }])
+    expect(p.create.mock.calls[1]).toEqual(['/debtor', { ...sent, taxEntity: 'TIN:C100' }])
   })
 
-  it('uses an entity with the same TIN, or the same name when the TIN is blank, creating none', async () => {
+  it('uses an entity with the same TIN, creating none', async () => {
     const p = world({ entities: [entity({ tin: 'c100', name: 'Other name' })] })
     expect(await pushParty(p, createDraft({ tax: tax() }))).toBe('posted')
     expect(p.create).toHaveBeenCalledTimes(1)
-    expect(p.create).toHaveBeenCalledWith('/debtor', { ...sent, taxEntity: 'c100' })
-    const q = world({ entities: [entity({ tin: '', name: 'ALPHA SDN BHD' })] })
-    expect(await pushParty(q, createDraft({ tax: tax({ tin: '' }) }))).toBe('posted')
-    expect(q.create).toHaveBeenCalledWith('/debtor', { ...sent, taxEntity: 'ALPHA SDN BHD' })
+    expect(p.create).toHaveBeenCalledWith('/debtor', { ...sent, taxEntity: 'TIN:c100' })
   })
 
   it('a resend after an unknown answer finds the entity the first attempt created', async () => {
@@ -474,7 +471,7 @@ describe('pushParty with tax details', () => {
   })
 
   it('updates the linked entity with only what this change altered, over the live record', async () => {
-    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity({ phone: '03-9' })] })
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'TIN:C100' }), entities: [entity({ phone: '03-9' })] })
     expect(await pushParty(p, editDraft({ tax: tax({ city: 'Petaling Jaya' }), taxOriginal: tax() }))).toBe('posted')
     expect(p.get).toHaveBeenCalledWith('/taxentity', { taxEntityId: '7' })
     expect(p.put).toHaveBeenCalledTimes(1)
@@ -482,20 +479,20 @@ describe('pushParty with tax details', () => {
   })
 
   it('relinks the party when a TIN change changes the link text', async () => {
-    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity()] })
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'TIN:C100' }), entities: [entity()] })
     expect(await pushParty(p, editDraft({ tax: tax({ tin: 'C200' }), taxOriginal: tax() }))).toBe('posted')
     expect(p.put.mock.calls[0][0]).toBe('/taxentity')
-    expect(p.put.mock.calls[1]).toEqual(['/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'C200' }])
+    expect(p.put.mock.calls[1]).toEqual(['/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'TIN:C200' }])
   })
 
   it('sends nothing when the entity and the link already hold the change', async () => {
-    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity({ city: 'PJ' })] })
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'TIN:C100' }), entities: [entity({ city: 'PJ' })] })
     expect(await pushParty(p, editDraft({ tax: tax({ city: 'PJ' }), taxOriginal: tax() }))).toBe('posted')
     expect(p.put).not.toHaveBeenCalled()
   })
 
   it('refuses a tax field AutoCount changed after the change was entered, touching nothing', async () => {
-    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity({ city: 'Ipoh' })] })
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'TIN:C100' }), entities: [entity({ city: 'Ipoh' })] })
     expect(await pushParty(p, editDraft({ tax: tax({ city: 'PJ' }), taxOriginal: tax() }))).toBe('failed_validation')
     expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation',
       { error: 'AutoCount\'s tax city changed after this was entered. Open the record again and enter the change again.' }, 2)
@@ -503,7 +500,7 @@ describe('pushParty with tax details', () => {
   })
 
   it('refuses a party conflict before any tax step', async () => {
-    const p = world({ party: ok({ ...liveParty, companyName: 'Moved', taxEntity: 'C100' }), entities: [entity()] })
+    const p = world({ party: ok({ ...liveParty, companyName: 'Moved', taxEntity: 'TIN:C100' }), entities: [entity()] })
     const d = partyDraft('edit', 'customer', { companyName: 'Mine' }, { companyName: 'Was' })
     expect(await pushParty(p, { ...d, payload: { ...d.payload, tax: tax({ city: 'PJ' }), taxOriginal: tax() } })).toBe('failed_validation')
     expect(p.get.mock.calls.map(c => c[0])).toEqual(['/debtor'])
@@ -514,7 +511,7 @@ describe('pushParty with tax details', () => {
     const p = world({ party: ok(liveParty), afterCreate: [entity()] })
     expect(await pushParty(p, editDraft({ tax: tax() }))).toBe('posted')
     expect(p.create.mock.calls[0][0]).toBe('/taxentity')
-    expect(p.put).toHaveBeenCalledWith('/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'C100' })
+    expect(p.put).toHaveBeenCalledWith('/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'TIN:C100' })
   })
 
   it('refuses a link that names no entity Craft OS can find', async () => {
@@ -526,10 +523,24 @@ describe('pushParty with tax details', () => {
   })
 
   it('leaves the link alone when the change carries no tax details', async () => {
-    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }) })
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'TIN:C100' }) })
     expect(await pushParty(p, editDraft({}))).toBe('posted')
     expect(p.get.mock.calls.map(c => c[0])).toEqual(['/debtor'])
     expect(p.put).not.toHaveBeenCalled()
+  })
+
+  it('refuses tax details without a TIN, reading nothing', async () => {
+    const p = world()
+    expect(await pushParty(p, createDraft({ tax: tax({ tin: '' }) }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'The tax details have no TIN' }, 2)
+    expect(p.get).not.toHaveBeenCalled()
+  })
+
+  it('refuses a tax state that is not a code, reading nothing', async () => {
+    const p = world()
+    expect(await pushParty(p, createDraft({ tax: tax({ stateCode: 'Selangor' }) }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'The tax state is not a state code' }, 2)
+    expect(p.get).not.toHaveBeenCalled()
   })
 
   it('refuses tax details that miss a required field, reading nothing', async () => {
