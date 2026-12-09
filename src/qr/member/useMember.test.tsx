@@ -9,7 +9,7 @@ import type { TableState } from '../useQrMenu'
 afterEach(() => { cleanup(); vi.useRealTimers() })
 beforeEach(() => { localStorage.clear(); sessionStorage.clear(); resetMemberMemory() })
 
-const me = (points = 0): MemberMe => ({ phoneMasked: '+60 ••• ••6789', points, rate: 1, entries: [] })
+const me = (points = 0): MemberMe => ({ phoneMasked: '+60 ••• ••6789', points, rate: 1, rewardsEnabled: false, entries: [] })
 function fakeApi(over: Partial<MemberApi> = {}): MemberApi {
   return {
     requestCode: vi.fn(async () => ({ ok: true as const })),
@@ -18,6 +18,10 @@ function fakeApi(over: Partial<MemberApi> = {}): MemberApi {
     memberSignOut: vi.fn(async () => {}),
     memberLinkTable: vi.fn(async () => ({ linked: true, phoneMasked: '+60 ••• ••6789' })),
     memberPublicSettings: vi.fn(async () => ({ qrEnabled: true, rate: 1 })),
+    memberRewards: vi.fn(async () => null),
+    redeemStart: vi.fn(async () => null),
+    redeemCancel: vi.fn(async () => {}),
+    setBirthday: vi.fn(async () => null),
     ...over,
   }
 }

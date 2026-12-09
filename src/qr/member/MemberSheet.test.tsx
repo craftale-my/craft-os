@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import MemberSheet, { entryText } from './MemberSheet'
 import type { Member } from './useMember'
-import type { MemberApi, RequestReason, VerifyReason } from './memberApi'
+import type { MemberApi, MemberMe, MemberReward, MemberRewards, RedeemReason, RedeemStart, RequestReason, VerifyReason } from './memberApi'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
@@ -13,15 +13,19 @@ const outMember = (over: Partial<Member> = {}): Member => ({
 })
 const inMember = (over: Partial<Member> = {}): Member => outMember({
   status: 'in', token: 'tok',
-  me: { phoneMasked: '+60 ••• ••6789', points: 120, rate: 1, entries: [
-    { at: '2026-11-22T06:00:00Z', branchName: 'Craft Cafe Cheras', points: 42, kind: 'earn' },
-    { at: '2026-11-21T06:00:00Z', branchName: null, points: -5, kind: 'refund' },
+  me: { phoneMasked: '+60 ••• ••6789', points: 120, rate: 1, rewardsEnabled: false, entries: [
+    { at: '2026-11-22T06:00:00Z', branchName: 'Craft Cafe Cheras', points: 42, kind: 'earn', reason: null },
+    { at: '2026-11-21T06:00:00Z', branchName: null, points: -5, kind: 'refund', reason: null },
   ] }, ...over,
 })
-type Api = Pick<MemberApi, 'requestCode' | 'verifyCode'>
+type Api = Pick<MemberApi, 'requestCode' | 'verifyCode' | 'memberRewards' | 'redeemStart' | 'redeemCancel' | 'setBirthday'>
 const api = (over: Partial<Api> = {}): Api => ({
   requestCode: vi.fn(async () => ({ ok: true as const })),
   verifyCode: vi.fn(async () => ({ ok: true as const, token: 'tok' })),
+  memberRewards: vi.fn(async () => null),
+  redeemStart: vi.fn(async () => null),
+  redeemCancel: vi.fn(async () => {}),
+  setBirthday: vi.fn(async () => ({ ok: true as const })),
   ...over,
 })
 
@@ -183,12 +187,12 @@ describe('MemberSheet — signed in', () => {
     expect(screen.getByText('How points work: 2 points for every RM 1 you pay.')).toBeTruthy()
   })
   it('shows at most five entries', () => {
-    const e = { at: '2026-11-22T06:00:00Z', branchName: 'X', points: 1, kind: 'earn' }
-    render(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 7, rate: 1, entries: Array(7).fill(e) } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
+    const e = { at: '2026-11-22T06:00:00Z', branchName: 'X', points: 1, kind: 'earn', reason: null }
+    render(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 7, rate: 1, rewardsEnabled: false, entries: Array(7).fill(e) } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
     expect(screen.getByRole('list', { name: 'Last entries' }).children.length).toBe(5)
   })
   it('entry dates are Malaysia days', () => {
-    expect(entryText({ at: '2026-11-21T17:30:00Z', branchName: 'Craft Cafe Cheras', points: 3, kind: 'earn' })).toBe('22 Nov · Craft Cafe Cheras · +3')
+    expect(entryText({ at: '2026-11-21T17:30:00Z', branchName: 'Craft Cafe Cheras', points: 3, kind: 'earn', reason: null })).toBe('22 Nov · Craft Cafe Cheras · +3')
   })
 })
 
@@ -204,7 +208,7 @@ describe('MemberSheet — success copy', () => {
     expect(dialog.textContent).toContain('Loading your points…')
     expect(dialog.textContent).toContain('Order from this table and your points are added when the bill is paid.')
     expect(dialog.textContent).not.toMatch(/go to|••/)
-    rerender(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 0, rate: 1, entries: [] } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
+    rerender(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 0, rate: 1, rewardsEnabled: false, entries: [] } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
     expect(screen.getByText('0 points')).toBeTruthy()
     rerender(<MemberSheet member={inMember()} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
     expect(screen.getByText('120 points')).toBeTruthy()
@@ -282,5 +286,274 @@ describe('MemberSheet — dialog', () => {
     await waitFor(() => expect(live.textContent).toBe('Sending…'))
     await act(async () => { done({ ok: true }) })
     expect(live.textContent).toBe('')
+  })
+})
+
+// ── Craft Rewards (spec 2026-12-09-loyalty-rewards-design.md §5 Guest) ──────────────────────────────────────────
+const small: MemberReward = { id: 'r1', name: 'RM 3 off a drink', kind: 'points', pointsCost: 50, ready: true, missing: 0, slots: [{ slotNo: 1, label: 'Drink', capSen: 300 }] }
+const drink: MemberReward = { id: 'r2', name: 'Any drink', kind: 'points', pointsCost: 150, ready: false, missing: 22, slots: [{ slotNo: 1, label: 'Drink', capSen: 1800 }] }
+const rewardsList = (over: Partial<MemberRewards> = {}): MemberRewards => ({
+  enabled: true, points: 128, rewards: [small, drink],
+  birthday: { set: false, day: null, month: null, due: false, used: false },
+  next: { name: 'Any drink', missing: 22 }, ...over,
+})
+const rewardsMe = (over: Partial<MemberMe> = {}): MemberMe => ({
+  phoneMasked: '+60 ••• ••6789', points: 128, rate: 1, rewardsEnabled: true, entries: [
+    { at: '2026-12-07T06:00:00Z', branchName: 'Craft Cafe Cheras', points: -150, kind: 'redeem', reason: 'Any drink' },
+    { at: '2026-12-06T06:00:00Z', branchName: null, points: 30, kind: 'bonus', reason: 'welcome' },
+    { at: '2026-12-05T06:00:00Z', branchName: 'Craft Cafe Cheras', points: 150, kind: 'redeem_return', reason: 'Any drink' },
+    { at: '2026-12-04T06:00:00Z', branchName: null, points: -64, kind: 'expire', reason: null },
+    { at: '2026-12-03T06:00:00Z', branchName: 'Craft Cafe Cheras', points: 42, kind: 'earn', reason: null },
+  ], ...over,
+})
+const rewardsMember = (over: Partial<Member> = {}) => inMember({ me: rewardsMe(), ...over })
+const started: RedeemStart & { ok: true } = { ok: true, code: '482913', expiresAt: '2026-12-09T10:05:00Z', rewardName: 'RM 3 off a drink', pointsCost: 50 }
+const rewardsApi = (over: Partial<Api> = {}) => api({
+  memberRewards: vi.fn(async () => rewardsList()),
+  redeemStart: vi.fn(async (): Promise<RedeemStart | null> => started),
+  ...over,
+})
+async function toList(a: Api, member = rewardsMember()) {
+  const r = render(<MemberSheet member={member} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+  await screen.findByRole('progressbar')
+  fireEvent.click(screen.getByRole('button', { name: 'Use a reward' }))
+  await screen.findByRole('dialog', { name: 'Use a reward' })
+  return r
+}
+async function toCode(a: Api, member = rewardsMember()) {
+  const r = await toList(a, member)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /RM 3 off a drink/ })) })
+  await screen.findByRole('dialog', { name: 'Show the cashier' })
+  return r
+}
+
+describe('MemberSheet — rewards off', () => {
+  it("member_me says rewards are off: today's sheet, the rewards are not read", () => {
+    const a = rewardsApi()
+    render(<MemberSheet member={inMember()} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    expect(screen.getByText('120 points')).toBeTruthy()
+    expect(screen.getByText('How points work: 1 point for every RM 1 you pay.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Use a reward' })).toBeNull()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(screen.queryByText(/12 months/)).toBeNull()
+    expect(a.memberRewards).not.toHaveBeenCalled()
+  })
+  it("the rewards list says off (switched off since): today's sheet", async () => {
+    const a = rewardsApi({ memberRewards: vi.fn(async () => rewardsList({ enabled: false })) })
+    render(<MemberSheet member={rewardsMember()} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('128 points').className).toContain('text-[28px]'))
+    expect(screen.queryByRole('button', { name: 'Use a reward' })).toBeNull()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+})
+
+describe('MemberSheet — rewards on', () => {
+  it('YOUR POINTS, the balance in large digits, the bar to the next reward, Use a reward, the entries, the footer', async () => {
+    const a = rewardsApi()
+    render(<MemberSheet member={rewardsMember()} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    const title = screen.getByRole('heading', { name: 'Your points' })
+    expect(title.className).toContain('uppercase')
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+    const balance = screen.getByText('128', { exact: false, selector: 'p' })
+    expect(balance.className).toContain('type-condensed')
+    expect(balance.className).toContain('tabular-nums')
+    expect(a.memberRewards).toHaveBeenCalledWith('tok')
+    const bar = await screen.findByRole('progressbar')
+    expect(bar.getAttribute('aria-valuenow')).toBe('85')
+    expect(screen.getByText('22 pts to Any drink')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Use a reward' })).toBeTruthy()
+    expect(screen.getByText('7 Dec · Any drink · −150')).toBeTruthy()
+    expect(screen.getByText('6 Dec · Welcome bonus · +30')).toBeTruthy()
+    expect(screen.getByText('5 Dec · Reward returned · +150')).toBeTruthy()
+    expect(screen.getByText('4 Dec · Points expired · −64')).toBeTruthy()
+    expect(screen.getByText('3 Dec · Craft Cafe Cheras · +42')).toBeTruthy()
+    expect(screen.getByText('Points stay as long as you earn once every 12 months.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+  })
+  it('with every reward affordable: You can use any reward. and a full bar', async () => {
+    render(<MemberSheet member={rewardsMember()} api={rewardsApi({ memberRewards: vi.fn(async () => rewardsList({ next: null })) })} tableToken="TABLETOK" onClose={() => {}} />)
+    expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('100')
+    expect(screen.getByText('You can use any reward.')).toBeTruthy()
+  })
+  it('a list that cannot be read: the balance still shows; the list offers Try again', async () => {
+    const memberRewards = vi.fn(async (): Promise<MemberRewards | null> => { throw new Error('Load failed') })
+    render(<MemberSheet member={rewardsMember()} api={rewardsApi({ memberRewards })} tableToken="TABLETOK" onClose={() => {}} />)
+    await waitFor(() => expect(memberRewards).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Use a reward' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('No connection. Try again.')
+    memberRewards.mockImplementation(async () => rewardsList())
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('button', { name: /RM 3 off a drink/ })).toBeTruthy()
+  })
+  it('the list: Back returns to the balance', async () => {
+    await toList(rewardsApi())
+    expect(screen.getByText('22 more')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+  })
+  it('a dead token while reading the list signs out quietly', async () => {
+    const member = rewardsMember()
+    render(<MemberSheet member={member} api={rewardsApi({ memberRewards: vi.fn(async () => null) })} tableToken="TABLETOK" onClose={() => {}} />)
+    await waitFor(() => expect(member.forget).toHaveBeenCalledWith('tok'))
+  })
+})
+
+describe('MemberSheet — a reward code', () => {
+  it('picking a ready reward asks for a code and shows it', async () => {
+    const a = rewardsApi()
+    await toCode(a)
+    expect(a.redeemStart).toHaveBeenCalledWith('tok', 'r1')
+    expect(screen.getByLabelText('Code 4 8 2 9 1 3')).toBeTruthy()
+    expect(screen.getByText('50 pts will be used')).toBeTruthy()
+  })
+  it('a double tap starts one code', async () => {
+    let answer: (v: RedeemStart) => void = () => {}
+    const redeemStart = vi.fn(() => new Promise<RedeemStart | null>((r) => { answer = r }))
+    await toList(rewardsApi({ redeemStart }))
+    const b = screen.getByRole('button', { name: /RM 3 off a drink/ })
+    fireEvent.click(b); fireEvent.click(b)
+    expect(redeemStart).toHaveBeenCalledTimes(1)
+    await act(async () => { answer(started) })
+    expect(screen.getByRole('dialog', { name: 'Show the cashier' })).toBeTruthy()
+  })
+  const reasons: [RedeemReason, string][] = [
+    ['not_enough', 'You need more points for this one.'],
+    ['not_due', 'Your birthday dessert is not ready yet.'],
+    ['off', 'That reward is not available right now.'],
+    ['unknown_reward', 'That reward is not available right now.'],
+    ['network', 'No connection. Try again.'],
+  ]
+  it.each(reasons)('refused (%s) shows its copy on the list and reads the list again', async (reason, text) => {
+    const a = rewardsApi({ redeemStart: vi.fn(async () => ({ ok: false as const, reason })) })
+    await toList(a)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /RM 3 off a drink/ })) })
+    expect(screen.getByRole('alert').textContent).toBe(text)
+    expect(screen.getByRole('dialog', { name: 'Use a reward' })).toBeTruthy()
+    await waitFor(() => expect(a.memberRewards).toHaveBeenCalledTimes(2))
+  })
+  it('a reply the page does not understand reads as no connection', async () => {
+    await toList(rewardsApi({ redeemStart: vi.fn(async () => { throw new Error('Unexpected reply from the server') }) }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /RM 3 off a drink/ })) })
+    expect(screen.getByRole('alert').textContent).toBe('No connection. Try again.')
+  })
+  it('a dead token while starting a code signs out quietly', async () => {
+    const member = rewardsMember()
+    await toList(rewardsApi({ redeemStart: vi.fn(async () => null) }), member)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /RM 3 off a drink/ })) })
+    expect(member.forget).toHaveBeenCalledWith('tok')
+  })
+  it('Cancel cancels the code on the server and goes back to the list', async () => {
+    const a = rewardsApi()
+    await toCode(a)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(a.redeemCancel).toHaveBeenCalledWith('tok')
+    expect(screen.getByRole('dialog', { name: 'Use a reward' })).toBeTruthy()
+  })
+  it('a Cancel that gets no reply still goes back', async () => {
+    const a = rewardsApi({ redeemCancel: vi.fn(async () => { throw new Error('Load failed') }) })
+    await toCode(a)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })) })
+    expect(screen.getByRole('dialog', { name: 'Use a reward' })).toBeTruthy()
+  })
+  it('an expired code: Get a new code asks again for the same reward', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T10:00:00Z'))
+    const a = rewardsApi()
+    await toCode(a)
+    await act(async () => { vi.advanceTimersByTime(300_000) })
+    expect(screen.getByText('This code has expired.')).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get a new code' })) })
+    expect(a.redeemStart).toHaveBeenCalledTimes(2)
+    expect(a.redeemStart).toHaveBeenLastCalledWith('tok', 'r1')
+  })
+  it('while the code shows, the balance is read every 5 s; when it changes the sheet returns to the balance', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T10:00:00Z'))
+    const a = rewardsApi()
+    const member = rewardsMember()
+    const { rerender } = await toCode(a, member)
+    expect(member.refresh).not.toHaveBeenCalled()
+    await act(async () => { vi.advanceTimersByTime(5000) })
+    expect(member.refresh).toHaveBeenCalledTimes(1)
+    await act(async () => { vi.advanceTimersByTime(5000) })
+    expect(member.refresh).toHaveBeenCalledTimes(2)
+    // the cashier applied it: 50 points went
+    rerender(<MemberSheet member={{ ...member, me: rewardsMe({ points: 78 }) }} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+    const calls = (member.refresh as ReturnType<typeof vi.fn>).mock.calls.length
+    await act(async () => { vi.advanceTimersByTime(15_000) })
+    expect((member.refresh as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls)   // no more polling
+  })
+  it('the polling stops a minute after the code expired, and when the sheet closes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T10:00:00Z'))
+    const member = rewardsMember()
+    const { unmount } = await toCode(rewardsApi(), member)
+    await act(async () => { vi.advanceTimersByTime(360_000) })
+    const calls = (member.refresh as ReturnType<typeof vi.fn>).mock.calls.length
+    await act(async () => { vi.advanceTimersByTime(30_000) })
+    expect((member.refresh as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls)
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('MemberSheet — birthday', () => {
+  it('Add your birthday saves day and month, then reads the list again', async () => {
+    const a = rewardsApi()
+    await toList(a)
+    fireEvent.click(screen.getByRole('button', { name: 'Add your birthday' }))
+    fireEvent.change(screen.getByLabelText('Day'), { target: { value: '14' } })
+    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '3' } })
+    ;(a.memberRewards as ReturnType<typeof vi.fn>).mockImplementation(async () => rewardsList({ birthday: { set: true, day: 14, month: 3, due: false, used: false } }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+    expect(a.setBirthday).toHaveBeenCalledWith('tok', 14, 3)
+    expect(await screen.findByText('Free dessert in March')).toBeTruthy()
+  })
+  it('refused and no reply show their copy', async () => {
+    const setBirthday = vi.fn(async (): Promise<{ ok: false; reason: 'invalid' } | null> => ({ ok: false, reason: 'invalid' }))
+    await toList(rewardsApi({ setBirthday }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add your birthday' }))
+    fireEvent.change(screen.getByLabelText('Day'), { target: { value: '31' } })
+    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '2' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+    expect(screen.getByRole('alert').textContent).toBe('That date does not exist.')
+    setBirthday.mockImplementation(async () => { throw new Error('Load failed') })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+    expect(screen.getByRole('alert').textContent).toBe('No connection. Try again.')
+  })
+  it('Tab reaches the selects and stays inside', async () => {
+    await toList(rewardsApi())
+    fireEvent.click(screen.getByRole('button', { name: 'Add your birthday' }))
+    const day = screen.getByLabelText('Day')
+    const back = screen.getByRole('button', { name: 'Back' })
+    back.focus()
+    fireEvent.keyDown(back, { key: 'Tab' })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(back)
+    expect(day.tagName).toBe('SELECT')
+  })
+})
+
+describe('MemberSheet — another token', () => {
+  it("a new token here drops the code and never shows the other member's list", async () => {
+    const a = rewardsApi()
+    const member = rewardsMember()
+    const { rerender } = await toCode(a, member)
+    let answer: (v: MemberRewards) => void = () => {}
+    ;(a.memberRewards as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise<MemberRewards>((r) => { answer = r }))
+    rerender(<MemberSheet member={{ ...member, token: 'tok2' }} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+    expect(screen.queryByRole('progressbar')).toBeNull()              // tok's list is not shown for tok2
+    expect(a.memberRewards).toHaveBeenLastCalledWith('tok2')
+    await act(async () => { answer(rewardsList({ next: null })) })
+    expect(screen.getByText('You can use any reward.')).toBeTruthy()
+  })
+  it('focus moves to the dialog when the view changes', async () => {
+    await toList(rewardsApi())
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
   })
 })
