@@ -10,7 +10,7 @@ import { PhCreditsModal } from './PhCreditsModal'
 
 const inputCls = 'w-full px-3 py-2 rounded-lg border border-[#D4C5B0] bg-white text-sm text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
 const labelCls = 'block text-xs font-semibold text-brown-medium mb-1'
-const LEAVE_TYPES: LeaveType[] = ['annual', 'medical', 'unpaid', 'maternity', 'paternity', 'public_holiday']
+const LEAVE_TYPES: LeaveType[] = ['annual', 'medical', 'emergency', 'unpaid', 'maternity', 'paternity', 'public_holiday']
 
 function daysBetween(start: string, end: string): number {
   const s = new Date(start)
@@ -44,14 +44,18 @@ function StatusBadge({ status }: { status: string }) {
 async function ensureEntitlement(staffMember: Staff, year: number): Promise<LeaveEntitlement> {
   const { data } = await supabase.from('leave_entitlements').select('*').eq('staff_id', staffMember.id).eq('year', year).maybeSingle()
   if (data) return data as LeaveEntitlement
-  const { data: rule } = await supabase.from('system_rules').select('value').eq('key', 'leave_medical_annual').maybeSingle()
-  const medical_entitled = rule ? parseInt((rule as { value: string }).value) || 14 : 14
+  // Medical days are set by the database from length of service
+  // (leave_entitlements_set_defaults trigger) — not chosen here.
   const { data: created } = await supabase
     .from('leave_entitlements')
-    .insert({ staff_id: staffMember.id, year, annual_entitled: 0, medical_entitled })
+    .insert({ staff_id: staffMember.id, year, annual_entitled: 0 })
     .select('*')
     .single()
-  return created as LeaveEntitlement
+  if (created) return created as LeaveEntitlement
+  // Two loads racing to create the same (staff, year) row: the loser's insert
+  // is rejected by the unique key, so read the winner's row instead.
+  const { data: existing } = await supabase.from('leave_entitlements').select('*').eq('staff_id', staffMember.id).eq('year', year).maybeSingle()
+  return existing as LeaveEntitlement
 }
 
 // ─── Apply leave modal ──────────────────────────────────────────────────────────
@@ -150,6 +154,9 @@ function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliest
             <p className={`text-xs ${overLimit ? 'text-red-600 font-bold' : 'text-brown-faint'}`}>
               Available: {phAvailable} day(s){phEarliestExpiry ? `, earliest expiry ${new Date(phEarliestExpiry).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })}` : ''}
             </p>
+          )}
+          {form.leave_type === 'emergency' && (
+            <p className="text-xs text-brown-faint">For urgent matters when you could not apply ahead. Tell your supervisor directly as well, and say what happened below.</p>
           )}
           <div>
             <label className={labelCls}>Reason</label>
@@ -527,9 +534,9 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
       status: 'approved', reviewed_by: managerId ?? null, reviewed_at: new Date().toISOString(),
     }).eq('id', req.id)
 
-    if (req.leave_type === 'medical' || req.leave_type === 'unpaid') {
+    if (req.leave_type === 'medical' || req.leave_type === 'unpaid' || req.leave_type === 'emergency') {
       const ent = await ensureEntitlement(allStaff.find(s => s.id === req.staff_id) ?? { id: req.staff_id, joined_at: null } as Staff, new Date().getFullYear())
-      const field = req.leave_type === 'unpaid' ? 'unpaid_used' : 'medical_used'
+      const field = req.leave_type === 'unpaid' ? 'unpaid_used' : req.leave_type === 'emergency' ? 'emergency_used' : 'medical_used'
       await supabase.from('leave_entitlements').update({ [field]: (ent[field as keyof LeaveEntitlement] as number) + req.total_days }).eq('id', ent.id)
     }
 
@@ -593,6 +600,7 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Staff</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Annual</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Medical</th>
+                <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Emergency</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">Unpaid</th>
                 <th className="text-left px-3 py-2.5 font-semibold text-brown-faint">PH</th>
               </tr>
@@ -605,6 +613,7 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
                     <td className="px-3 py-2 font-medium text-brown-dark">{s.name}</td>
                     <td className="px-3 py-2">{alBalanceFor(s.id).toFixed(1)}</td>
                     <td className="px-3 py-2">{ent ? `${ent.medical_entitled - ent.medical_used}/${ent.medical_entitled}` : '—'}</td>
+                    <td className="px-3 py-2">{ent?.emergency_used ?? 0}</td>
                     <td className="px-3 py-2">{ent?.unpaid_used ?? 0}</td>
                     <td className="px-3 py-2">
                       {phCountFor(s.id) > 0 ? (

@@ -649,6 +649,8 @@ export interface Attendance {
   late_excused: boolean
   late_excused_by: string | null
   late_excused_at: string | null
+  /** Set by the hourly flag_missed_clock_outs() job: clocked in, never clocked out. */
+  missed_clock_out?: boolean
   notes: string | null
   recorded_by: string | null
   created_at: string

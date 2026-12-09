@@ -5,7 +5,7 @@ import { useCan } from '../../shared/lib/permissions'
 import type { Staff, Attendance, AttendanceStatus, AttendanceBreak, ScheduledShift, ShiftType, ScheduleLeaveType } from '../../shared/types'
 import { ATTENDANCE_STATUS_LABELS, ATTENDANCE_STATUS_COLORS, BRANCHES, DEPT_LABELS, MONTHS_FULL, DEFAULT_BREAK_MINUTES, computeBreakOvertime, SCHEDULE_LEAVE_LABELS, DEPT_SHIFT_COLORS } from '../../shared/types'
 import { toCSV, downloadCSV } from '../../shared/lib/csv'
-import { calcLateness, localDateStr, prevDateStr, resolveAttendanceDate } from '../../shared/lib/attendance'
+import { calcLateness, localDateStr, manualClockOutIso, prevDateStr, resolveAttendanceDate } from '../../shared/lib/attendance'
 import { writeOutcome, writeOutcomeWithRow, type WriteOutcome, type WriteOutcomeWithRow } from '../../shared/lib/db-write'
 import { DEFAULT_WRITTEN_EXPLANATION_THRESHOLD_MINUTES, LATE_REASON_LABELS, type LateReasonCode } from '../../shared/lib/lateReason'
 import { buildStaffReport } from '../../shared/lib/attendance-report'
@@ -164,6 +164,25 @@ export function DailyRoster({ allStaff, managerId }: { allStaff: Staff[]; manage
     else { setRosterError(null); load() }
   }
 
+  // A session that was never clocked out: the supervisor enters the time the
+  // staff member actually left. Guarded on clock_out still being empty so a
+  // late self clock-out is never overwritten.
+  const [clockOutDraft, setClockOutDraft] = useState<Record<string, string>>({})
+  async function saveClockOut(staffId: string, rec: Attendance) {
+    const iso = manualClockOutIso(rec.date, clockOutDraft[staffId] ?? '', rec.clock_in)
+    if (!iso) { setRosterError('Enter the clock-out time first.'); return }
+    if (new Date(iso).getTime() > Date.now()) { setRosterError('That clock-out time is still in the future.'); return }
+    setSaving(staffId)
+    const note = 'Clock-out entered by supervisor'
+    const outcome = writeOutcome(await supabase.from('attendance').update({
+      clock_out: iso,
+      notes: rec.notes ? `${rec.notes} · ${note}` : note,
+    }).eq('id', rec.id).is('clock_out', null).select('id'))
+    setSaving(null)
+    if (!outcome.ok) setRosterError(`Could not save the clock-out — ${outcome.reason}`)
+    else { setRosterError(null); setClockOutDraft(d => ({ ...d, [staffId]: '' })); load() }
+  }
+
   const visibleStaff = hideIdleResigned(allStaff, new Set(Object.keys(records))).filter(s => {
     if (filterBranch && s.branch !== filterBranch) return false
     if (filterDept && s.department !== filterDept) return false
@@ -288,6 +307,27 @@ export function DailyRoster({ allStaff, managerId }: { allStaff: Staff[]; manage
                     {rec.clock_in && <span>In: <span className="font-medium text-brown-medium">{fmtTime(rec.clock_in)}</span></span>}
                     {rec.clock_out && <span>Out: <span className="font-medium text-brown-medium">{fmtTime(rec.clock_out)}</span></span>}
                   </div>
+
+                  {/* Never clocked out — flagged by the hourly job, or simply a past day */}
+                  {rec.clock_in && !rec.clock_out && (rec.missed_clock_out || date < todayStr()) && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[#FDF3F0] text-[#9E4A30]">No clock-out</span>
+                      <input
+                        type="time"
+                        aria-label={`Clock-out time for ${s.name}`}
+                        value={clockOutDraft[s.id] ?? ''}
+                        onChange={e => setClockOutDraft(d => ({ ...d, [s.id]: e.target.value }))}
+                        className="px-2 py-1 rounded-lg border border-[#D4C5B0] bg-white text-xs text-brown-dark"
+                      />
+                      <button
+                        disabled={saving === s.id || !clockOutDraft[s.id]}
+                        onClick={() => saveClockOut(s.id, rec)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#C4813A] text-white disabled:opacity-50"
+                      >
+                        Save clock-out
+                      </button>
+                    </div>
+                  )}
 
                   {/* Breaks (per-break from attendance_breaks) */}
                   {(breaksByAtt[rec.id] ?? [])
