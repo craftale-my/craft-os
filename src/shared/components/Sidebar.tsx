@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, Fragment } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import {
   User, CheckSquare, ClipboardList, FolderKanban,
@@ -22,6 +22,8 @@ import { NotificationBell } from '../../features/notifications/NotificationBell'
 import { FeedbackButton } from '../../features/feedback/FeedbackButton'
 import { useNewFeedbackCount } from '../../features/feedback/useNewFeedbackCount'
 import { openCustomerService } from '../lib/customerService'
+import { HandbookSidebarNav } from '../../features/handbook/HandbookSidebarNav'
+import { clearHandbookNav } from '../../features/handbook/navStore'
 
 // 叶子项与模块共用一张表:切换器里的模块格子也要出图标。
 const ICONS: Record<string, LucideIcon> = {
@@ -304,12 +306,17 @@ export function SidebarContent({ onNavigate, onClose }: {
         className="flex-1 px-3 space-y-1 overflow-y-auto pb-2 min-h-0"
       >
         {pages.map(leaf => (
-          <NavLink
-            key={leaf.id}
-            leaf={leaf}
-            active={active?.leafId === leaf.id}
-            onNavigate={onNavigate}
-          />
+          <Fragment key={leaf.id}>
+            <NavLink
+              leaf={leaf}
+              active={active?.leafId === leaf.id}
+              onNavigate={onNavigate}
+            />
+            {/* The Handbook opens into its categories while you are in it. */}
+            {leaf.id === 'handbook-articles' && active?.leafId === leaf.id && (
+              <HandbookSidebarNav onNavigate={onNavigate} />
+            )}
+          </Fragment>
         ))}
       </nav>
 
@@ -326,7 +333,7 @@ export function SidebarContent({ onNavigate, onClose }: {
         ))}
         {staff?.cs_role && <CustomerServiceLink onNavigate={onNavigate} />}
         <button
-          onClick={() => { signOut(); onNavigate() }}
+          onClick={() => { clearHandbookNav(); signOut(); onNavigate() }}
           className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm text-[#D4C4B0] hover:bg-[#5A3A22] hover:text-[#F5F0E8] transition-colors"
         >
           <LogOut size={16} className="flex-shrink-0" />
