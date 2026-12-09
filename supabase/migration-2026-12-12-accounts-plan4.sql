@@ -5,8 +5,9 @@
 --
 -- P1  ac_drafts.doc_type gains purchase_order, purchase_return, void, customer, supplier.
 -- P2  ac_drafts.voided_at: set on a posted draft when a void of its AutoCount document posts.
--- P3  One AutoCount number per document type no longer applies to customer and supplier drafts: their "number" is
---     the party code, and the same customer may be changed many times.
+-- P3  One AutoCount number per document type no longer applies to customer, supplier and void drafts: a party's
+--     "number" is its code, and the same customer may be changed many times; a void's is its target's number, and
+--     targets of different types may share one (an invoice and a credit note both numbered 1-0001).
 -- P4  ac_save_draft: the five new types. One waiting void per target, one waiting change per customer or supplier.
 -- P5  ac_bill_taken ignores a voided purchase invoice: its supplier bill number is free again.
 -- P6  ac_finish / ac_resolve: a posted void stamps voided_at on the draft(s) that made its target.
@@ -28,7 +29,7 @@ alter table ac_drafts add column if not exists voided_at timestamptz;
 -- ── P3 ──────────────────────────────────────────────────────────────────────
 drop index if exists ac_drafts_doc_no_uidx;
 create unique index ac_drafts_doc_no_uidx on ac_drafts (doc_type, autocount_doc_no)
-  where autocount_doc_no is not null and doc_type not in ('customer', 'supplier');
+  where autocount_doc_no is not null and doc_type not in ('customer', 'supplier', 'void');
 
 -- ── P5 ──────────────────────────────────────────────────────────────────────
 -- Restated from migration-2026-12-11-accounts-trade.sql; the only change is "and o.voided_at is null".
@@ -46,7 +47,8 @@ end $$;
 revoke all on function ac_bill_taken(uuid, text, text) from public, anon, authenticated;
 
 -- ── P4 helpers ──────────────────────────────────────────────────────────────
--- Does another void draft, not rejected, target this document? Type exact, number without case or surrounding
+-- Does another void draft, not rejected and not failed (a failed one cannot be withdrawn and must not block
+-- for ever), target this document? Type exact, number without case or surrounding
 -- whitespace. The advisory lock makes two saves of a void of the same document wait for each other (as ac_bill_taken).
 create or replace function ac_void_taken(p_id uuid, p_type text, p_no text) returns boolean
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -55,7 +57,7 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('ac_void|' || p_type || '|' || lower(p_no), 0));
   return exists (
     select 1 from ac_drafts o
-     where o.id <> p_id and o.doc_type = 'void' and o.status <> 'rejected'
+     where o.id <> p_id and o.doc_type = 'void' and o.status not in ('rejected', 'failed')
        and o.payload #>> '{target,docType}' = p_type
        and lower(regexp_replace(coalesce(o.payload #>> '{target,docNo}', ''), '^\s+|\s+$', '', 'g')) = lower(p_no));
 end $$;
@@ -70,7 +72,7 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('ac_party|' || p_type || '|' || upper(p_party), 0));
   return exists (
     select 1 from ac_drafts o
-     where o.id <> p_id and o.doc_type = p_type and o.status not in ('posted', 'rejected')
+     where o.id <> p_id and o.doc_type = p_type and o.status not in ('posted', 'rejected', 'failed')
        and upper(o.party_code) = upper(p_party));
 end $$;
 revoke all on function ac_party_taken(uuid, text, text) from public, anon, authenticated;
@@ -254,8 +256,9 @@ begin
 end $$;
 revoke all on function ac_stamp_voided(uuid) from public, anon, authenticated;
 
--- ac_finish and ac_resolve restated from migration-2026-12-10-accounts-cashbook.sql. Changes: a customer or supplier
--- draft skips the "number already used" check (its number is the party code), and a posted void stamps voided_at.
+-- ac_finish and ac_resolve restated from migration-2026-12-10-accounts-cashbook.sql. Changes: a customer, supplier or
+-- void draft skips the "number already used" check (its number is the party code or the target's), and a posted void
+-- stamps voided_at.
 create or replace function ac_finish(p_id uuid, p_outcome text, p_doc_no text, p_location text,
                                      p_error text, p_retry_at timestamptz, p_attempt integer) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -279,7 +282,7 @@ begin
     if length(trim(coalesce(p_doc_no, ''))) = 0 then
       raise exception 'ac_finish: a posted document needs its AutoCount number';
     end if;
-    if v.doc_type not in ('customer', 'supplier')
+    if v.doc_type not in ('customer', 'supplier', 'void')
        and exists (select 1 from ac_drafts o where o.doc_type = v.doc_type and o.autocount_doc_no = p_doc_no and o.id <> p_id) then
       v_outcome := 'needs_review';
       v_error := 'AutoCount reported number ' || p_doc_no || ', which another Craft OS document already holds. '
@@ -340,7 +343,7 @@ begin
   if v.status <> 'needs_review' then raise exception 'Only a document that needs checking can be resolved.'; end if;
   if p_action = 'mark_posted' then
     if length(trim(coalesce(p_doc_no, ''))) = 0 then raise exception 'Enter the AutoCount document number.'; end if;
-    if v.doc_type not in ('customer', 'supplier')
+    if v.doc_type not in ('customer', 'supplier', 'void')
        and exists (select 1 from ac_drafts o where o.doc_type = v.doc_type and o.autocount_doc_no = trim(p_doc_no) and o.id <> p_id) then
       raise exception 'Another Craft OS document already has AutoCount number %.', trim(p_doc_no);
     end if;

@@ -187,8 +187,8 @@ do $$ begin
      or (select status from ac_drafts where id = 'ddddddd2-dddd-4ddd-8ddd-dddddddddddd') <> 'posted' then
     raise exception 'VERIFY FAIL: 6 the order or the return did not post';
   end if;
-  if not exists (select 1 from pg_indexes where indexname = 'ac_drafts_doc_no_uidx' and indexdef like '%customer%supplier%') then
-    raise exception 'VERIFY FAIL: 6 ac_drafts_doc_no_uidx still covers customers and suppliers';
+  if not exists (select 1 from pg_indexes where indexname = 'ac_drafts_doc_no_uidx' and indexdef like '%customer%supplier%void%') then
+    raise exception 'VERIFY FAIL: 6 ac_drafts_doc_no_uidx still covers customers, suppliers or voids';
   end if;
 end $$;
 
@@ -263,6 +263,48 @@ reset role;
 do $$ begin
   if (select voided_at from ac_drafts where id = 'dddddd11-dddd-4ddd-8ddd-dddddddddddd') is null then
     raise exception 'VERIFY FAIL: 8 a void marked posted by a person did not stamp the journal';
+  end if;
+end $$;
+
+-- ---- 9. voids of two types' documents with the same number both finish ------------------
+-- ddddddd6 voids invoice I-VERIFY-1, ddddddf3 credit note I-VERIFY-1 (section 3): each reports its target's number.
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_submit('ddddddd6-dddd-4ddd-8ddd-dddddddddddd');
+select ac_submit('ddddddf3-dddd-4ddd-8ddd-dddddddddddd');
+reset role;
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+select ac_approve('ddddddd6-dddd-4ddd-8ddd-dddddddddddd');
+select ac_approve('ddddddf3-dddd-4ddd-8ddd-dddddddddddd');
+reset role;
+select pg_temp.post('ddddddd6-dddd-4ddd-8ddd-dddddddddddd', 'posted', 'I-VERIFY-1');
+select pg_temp.post('ddddddf3-dddd-4ddd-8ddd-dddddddddddd', 'needs_review', null);
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+select ac_resolve('ddddddf3-dddd-4ddd-8ddd-dddddddddddd', 'mark_posted', 'I-VERIFY-1');
+reset role;
+do $$ begin
+  if (select count(*) from ac_drafts where id in ('ddddddd6-dddd-4ddd-8ddd-dddddddddddd', 'ddddddf3-dddd-4ddd-8ddd-dddddddddddd')
+                                       and status = 'posted' and autocount_doc_no = 'I-VERIFY-1') <> 2 then
+    raise exception 'VERIFY FAIL: 9 two voids with the same number did not both post';
+  end if;
+end $$;
+-- And by ac_finish alone: a third void, of a purchase order also numbered I-VERIFY-1, while two voids hold that number.
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_save_draft('dddddd13-dddd-4ddd-8ddd-dddddddddddd', 'void',
+  '{"target":{"docType":"purchase_order","docNo":"I-VERIFY-1"},"voidReason":"third type","docDate":"2026-12-12"}', null, null, 0, null);
+select ac_submit('dddddd13-dddd-4ddd-8ddd-dddddddddddd');
+reset role;
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+select ac_approve('dddddd13-dddd-4ddd-8ddd-dddddddddddd');
+reset role;
+select pg_temp.post('dddddd13-dddd-4ddd-8ddd-dddddddddddd', 'posted', 'I-VERIFY-1');
+do $$ begin
+  if (select status from ac_drafts where id = 'dddddd13-dddd-4ddd-8ddd-dddddddddddd') <> 'posted' then
+    raise exception 'VERIFY FAIL: 9 ac_finish held a void''s number against another void';
   end if;
 end $$;
 

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
-  DOC, PUSHABLE, STATUS_CODES, agingRows, agingUnknownParties, checkPayload, partyBody, readPages, settledBy, statusBody, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, rowsCarryRef, withPushRef,
+  DOC, PUSHABLE, STATUS_CODES, agingRows, agingUnknownParties, checkPayload, isCashDocOf, partyBody, readOpenItems, readPages, settledBy, statusBody, statusLogLine, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, rowsCarryRef, withPushRef,
 } from './documents.ts'
 
 const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number; description?: unknown }>, master: Record<string, unknown> = {}) => ({
@@ -632,7 +632,7 @@ const party = (over: M = {}, mode: unknown = 'create') => ({ mode, record: recor
 describe('checkPayload (customer and supplier)', () => {
   it('accepts a full record and one with only what is required', () => {
     expect(checkPayload('customer', party())).toBeNull()
-    expect(checkPayload('supplier', party({}, 'edit'))).toBeNull()
+    expect(checkPayload('supplier', { ...party({}, 'edit'), original: record() })).toBeNull()
     expect(checkPayload('customer', party({ registerNo: '', address: null, postCode: undefined, phone1: '', emailAddress: '', attention: '' }))).toBeNull()
   })
 
@@ -647,6 +647,15 @@ describe('checkPayload (customer and supplier)', () => {
     expect(checkPayload('supplier', party({ creditTerm: ' ' }))).toBe('The record has no credit term')
     expect(checkPayload('supplier', party({ currencyCode: 'USD' }))).toBe('The record must be in MYR')
     expect(checkPayload('supplier', party({ isActive: 'yes' }))).toBe('The record does not say whether it is active')
+  })
+
+  it('needs what an edit started from, and checks the currency of a new record only', () => {
+    expect(checkPayload('customer', party({}, 'edit'))).toBe('The change does not say what it started from')
+    expect(checkPayload('customer', { ...party({}, 'edit'), original: [] })).toBe('The change does not say what it started from')
+    expect(checkPayload('customer', { ...party({}, 'edit'), original: null })).toBe('The change does not say what it started from')
+    expect(checkPayload('customer', { ...party({ currencyCode: 'USD' }, 'edit'), original: record({ currencyCode: 'USD' }) })).toBeNull()
+    expect(checkPayload('customer', { ...party({ currencyCode: undefined }, 'edit'), original: record() })).toBeNull()
+    expect(checkPayload('customer', { ...party(), original: 'ignored' })).toBeNull()
   })
 
   it('refuses optional text over its limit or not text', () => {
@@ -745,5 +754,54 @@ describe('aging without an outstanding amount (purchase invoices)', () => {
   it('fills the amount from the open items and leaves out what it cannot fill', () => {
     const got = agingRows('supplier', rows, new Map([['PI-1', 4]]))
     expect(got.map(r => [r.docNo, r.outstanding])).toEqual([['PI-1', 4]])
+  })
+})
+
+describe('isCashDocOf', () => {
+  it('holds a receipt or payment voucher to its own AutoCount type', () => {
+    expect(isCashDocOf('receipt', { master: { docNo: 'OR-1', docType: 'OR' } })).toBe(true)
+    expect(isCashDocOf('receipt', { master: { docNo: 'PV-1', docType: 'PV' } })).toBe(false)
+    expect(isCashDocOf('payment', { master: { docNo: 'PV-1', docType: 'PV' } })).toBe(true)
+    expect(isCashDocOf('payment', { master: { docNo: 'OR-1', docType: 'OR' } })).toBe(false)
+    expect(isCashDocOf('payment', { master: { docNo: 'X' } })).toBe(false)
+    expect(isCashDocOf('payment', null)).toBe(false)
+  })
+  it('lets every other type through', () => {
+    expect(isCashDocOf('invoice', { master: { docNo: 'I-1' } })).toBe(true)
+    expect(isCashDocOf('journal', null)).toBe(true)
+  })
+})
+
+describe('statusLogLine', () => {
+  it('says what was marked and by whom, and nothing else', () => {
+    expect(statusLogLine('quotation', 'QT-1', 'lost', 'u-1')).toBe('autocount set_status quotation QT-1 lost by u-1')
+  })
+})
+
+describe('readOpenItems', () => {
+  const ok = (body: unknown) => ({ kind: 'ok' as const, status: 200, body, location: null })
+  it('reads each supplier in turn with a pause between, keeping what is still owed', async () => {
+    const sleep = vi.fn(async () => {})
+    const read = vi.fn(async (accNo: string) => ok(accNo === '400-A'
+      ? [{ docNo: 'PI-1', amount: -100, knockOffAmount: 60 }, { DocNo: 'PI-2', Amount: -5, KnockOffAmount: 0 }, { docNo: '', amount: -1 }]
+      : [{ docNo: 'PI-9', amount: -10.1, knockOffAmount: 0 }]))
+    const got = await readOpenItems(['400-A', '400-B'], read, sleep)
+    expect(read.mock.calls.map(c => c[0])).toEqual(['400-A', '400-B'])
+    expect(sleep.mock.calls).toEqual([[150]])
+    expect(got.truncated).toBe(false)
+    expect([...got.open]).toEqual([['PI-1', 40], ['PI-2', 5], ['PI-9', 10.1]])
+  })
+  it('stops at a refusal or a failure, keeping what was read', async () => {
+    for (const bad of [
+      async () => ({ kind: 'rate_limited' as const, retryAt: null }),
+      async () => ({ kind: 'unknown' as const, message: 'HTTP 502' }),
+      async () => { throw new Error('network') },
+    ]) {
+      const read = vi.fn(async (accNo: string) => (accNo === '400-B' ? bad() : ok([{ docNo: 'PI-1', amount: -9, knockOffAmount: 0 }])))
+      const got = await readOpenItems(['400-A', '400-B', '400-C'], read, async () => {})
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(got.truncated).toBe(true)
+      expect([...got.open]).toEqual([['PI-1', 9]])
+    }
   })
 })

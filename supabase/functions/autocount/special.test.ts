@@ -43,10 +43,31 @@ describe('pushVoid', () => {
     expect(p.finish).toHaveBeenCalledWith('v1', 'posted', { docNo: 'I-000010', location: null }, 1)
   })
 
+  it('reports AutoCount\'s own number for the target, or the typed one when the read carries none', async () => {
+    const p = ports({ get: vi.fn(async () => ok({ master: { docNo: 'I-000010', cancelled: false } })) })
+    expect(await pushVoid(p, voidDraft({ docType: 'invoice', docNo: ' i-000010 ' }))).toBe('posted')
+    expect(p.finish).toHaveBeenCalledWith('v1', 'posted', { docNo: 'I-000010', location: null }, 1)
+    const q = ports({ get: vi.fn(async () => ok({ master: { cancelled: true } })) })
+    expect(await pushVoid(q, voidDraft({ docType: 'invoice', docNo: 'i-000010' }))).toBe('posted')
+    expect(q.finish).toHaveBeenCalledWith('v1', 'posted', { docNo: 'i-000010', location: null }, 1)
+  })
+
   it('voids a receipt through /payment', async () => {
-    const p = ports()
-    await pushVoid(p, voidDraft({ docType: 'receipt', docNo: 'OR-1' }))
+    const p = ports({ get: vi.fn(async () => ok({ master: { docNo: 'OR-1', docType: 'OR' } })) })
+    expect(await pushVoid(p, voidDraft({ docType: 'receipt', docNo: 'OR-1' }))).toBe('posted')
     expect(p.voidDoc).toHaveBeenCalledWith('/payment', 'OR-1', 'Entered twice')
+  })
+
+  it('refuses to void a payment voucher as a receipt, or a receipt as a payment', async () => {
+    const asPv = ports({ get: vi.fn(async () => ok({ master: { docNo: 'X-1', docType: 'PV' } })) })
+    expect(await pushVoid(asPv, voidDraft({ docType: 'receipt', docNo: 'X-1' }))).toBe('failed_validation')
+    expect(asPv.finish).toHaveBeenCalledWith('v1', 'failed_validation', { error: 'X-1 is not a receipt' }, 1)
+    expect(asPv.voidDoc).not.toHaveBeenCalled()
+    const asOr = ports({ get: vi.fn(async () => ok({ master: { docNo: 'X-1', docType: 'OR', cancelled: true } })) })
+    expect(await pushVoid(asOr, voidDraft({ docType: 'payment', docNo: 'X-1' }))).toBe('failed_validation')
+    expect(asOr.finish).toHaveBeenCalledWith('v1', 'failed_validation', { error: 'X-1 is not a payment' }, 1)
+    const untyped = ports({ get: vi.fn(async () => ok({ master: { docNo: 'X-1' } })) })
+    expect(await pushVoid(untyped, voidDraft({ docType: 'payment', docNo: 'X-1' }))).toBe('failed_validation')
   })
 
   it('does not send anything when the target is already void', async () => {
@@ -88,15 +109,29 @@ describe('pushVoid', () => {
     expect(p.voidDoc).not.toHaveBeenCalled()
   })
 
-  it('takes a missing knock-off as deleted only when an earlier attempt may have deleted it', async () => {
+  it('never takes a missing knock-off as deleted by itself: after an unknown answer a person decides', async () => {
     const gone = { get: vi.fn(async (): Promise<AcReply> => ({ kind: 'not_found' })) }
     const first = ports(gone)
     expect(await pushVoid(first, voidDraft({ docType: 'knock_off', docNo: 'KO-1' }))).toBe('failed_validation')
     expect(first.finish).toHaveBeenCalledWith('v1', 'failed_validation', { error: 'AutoCount has no knock-off KO-1' }, 1)
     const again = ports(gone)
-    expect(await pushVoid(again, voidDraft({ docType: 'knock_off', docNo: 'KO-1' }, { needs_lookup: true }))).toBe('posted')
-    expect(again.finish).toHaveBeenCalledWith('v1', 'posted', { docNo: 'KO-1', location: null }, 1)
+    expect(await pushVoid(again, voidDraft({ docType: 'knock_off', docNo: 'KO-1' }, { needs_lookup: true }))).toBe('needs_review')
+    expect(again.finish).toHaveBeenCalledWith('v1', 'needs_review',
+      { error: 'AutoCount has no knock-off KO-1. If it was deleted, enter its number to mark this done.' }, 1)
     expect(again.remove).not.toHaveBeenCalled()
+  })
+
+  it('sends a refusal on a resend to a person, and keeps a first refusal a failure', async () => {
+    const no: AcReply = { kind: 'validation', message: 'Document is in use' }
+    const v = ports({ voidDoc: vi.fn(async () => no) })
+    expect(await pushVoid(v, voidDraft(undefined, { needs_lookup: true }))).toBe('needs_review')
+    expect(v.finish).toHaveBeenCalledWith('v1', 'needs_review', { error: 'AutoCount refused the void on a second attempt: Document is in use' }, 1)
+    const k = ports({ get: vi.fn(async () => ok({ master: { docNo: 'KO-1' } })), remove: vi.fn(async () => no) })
+    expect(await pushVoid(k, voidDraft({ docType: 'knock_off', docNo: 'KO-1' }, { needs_lookup: true }))).toBe('needs_review')
+    expect(k.finish).toHaveBeenCalledWith('v1', 'needs_review', { error: 'AutoCount refused the void on a second attempt: Document is in use' }, 1)
+    const first = ports({ voidDoc: vi.fn(async () => no) })
+    expect(await pushVoid(first, voidDraft())).toBe('failed_validation')
+    expect(first.finish).toHaveBeenCalledWith('v1', 'failed_validation', { error: 'Document is in use' }, 1)
   })
 
   it('maps every reply to a knock-off delete; a delete that finds nothing is done', async () => {
@@ -121,15 +156,23 @@ const rec = (over: Record<string, unknown> = {}) => ({
   accNo: '300-a001', companyName: 'Alpha Sdn Bhd', registerNo: '', address: '1 Jalan Satu', postCode: '50000', phone1: '',
   emailAddress: '', attention: '', currencyCode: 'MYR', creditTerm: '30 Days', isActive: true, ...over,
 })
-const partyDraft = (mode: 'create' | 'edit', type: 'customer' | 'supplier' = 'customer', over: Record<string, unknown> = {}): DraftRow => ({
+const partyDraft = (
+  mode: 'create' | 'edit', type: 'customer' | 'supplier' = 'customer', over: Record<string, unknown> = {},
+  original: Record<string, unknown> = {}, draft: Partial<DraftRow> = {},
+): DraftRow => ({
   id: 'p1', push_ref: 'CO-p', doc_type: type, needs_lookup: false, created_at: '2026-12-12T03:00:00.000Z', push_attempts: 2,
-  payload: { mode, record: rec(over) },
+  payload: { mode, record: rec(over), ...(mode === 'edit' ? { original: rec(original) } : {}) },
+  ...draft,
 })
 const sent = {
   accNo: '300-A001', companyName: 'Alpha Sdn Bhd', registerNo: null, address: '1 Jalan Satu', postCode: '50000', phone1: null,
   emailAddress: null, attention: null, currencyCode: 'MYR', creditTerm: '30 Days', isActive: true,
 }
 const absent = { get: vi.fn(async (): Promise<AcReply> => ({ kind: 'not_found' })) }
+const odd: Array<[string, unknown]> = [
+  ['no body', null], ['a list', [{ accNo: '300-A001' }]], ['a wrapper', { data: { accNo: '300-A001', companyName: 'Alpha Sdn Bhd' } }],
+  ['another code', { accNo: '300-A002', companyName: 'Alpha Sdn Bhd' }],
+]
 
 describe('pushParty (create)', () => {
   it('creates a customer that AutoCount does not have, and saves it for pickers', async () => {
@@ -149,19 +192,40 @@ describe('pushParty (create)', () => {
     expect(p.saveParty.mock.calls[0][0]).toBe('creditor')
   })
 
-  it('takes one already there with the same name as created, sending nothing', async () => {
-    const p = ports({ get: vi.fn(async () => ok({ accNo: '300-A001', companyName: ' alpha sdn BHD ' })) })
-    expect(await pushParty(p, partyDraft('create'))).toBe('posted')
+  it('takes one already there with the same name as created only after an unknown answer, sending nothing', async () => {
+    const there = { get: vi.fn(async () => ok({ accNo: '300-a001 ', companyName: ' alpha sdn BHD ' })) }
+    const p = ports(there)
+    expect(await pushParty(p, partyDraft('create', 'customer', {}, {}, { needs_lookup: true }))).toBe('posted')
     expect(p.create).not.toHaveBeenCalled()
     expect(p.saveParty).toHaveBeenCalled()
+    const q = ports(there)
+    expect(await pushParty(q, partyDraft('create'))).toBe('failed_validation')
+    expect(q.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'Code 300-A001 already exists in AutoCount' }, 2)
+    expect(q.create).not.toHaveBeenCalled()
+    expect(q.saveParty).not.toHaveBeenCalled()
   })
 
   it('refuses a code another name already uses', async () => {
     const p = ports({ get: vi.fn(async () => ok({ accNo: '300-A001', companyName: 'Other Co' })) })
-    expect(await pushParty(p, partyDraft('create'))).toBe('failed_validation')
+    expect(await pushParty(p, partyDraft('create', 'customer', {}, {}, { needs_lookup: true }))).toBe('failed_validation')
     expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'Code 300-A001 is already used by "Other Co" in AutoCount' }, 2)
     expect(p.create).not.toHaveBeenCalled()
     expect(p.saveParty).not.toHaveBeenCalled()
+  })
+
+  it('answers unknown to a record that is not the one asked for, sending nothing', async () => {
+    for (const [, body] of odd) {
+      const p = ports({ get: vi.fn(async () => ok(body)) })
+      expect(await pushParty(p, partyDraft('create', 'customer', {}, {}, { needs_lookup: true }))).toBe('unknown')
+      expect(p.finish).toHaveBeenCalledWith('p1', 'unknown', { error: 'AutoCount sent an unexpected record' }, 2)
+      expect(p.create).not.toHaveBeenCalled()
+    }
+  })
+
+  it('refuses a new record in another currency', async () => {
+    const p = ports({ ...absent })
+    expect(await pushParty(p, partyDraft('create', 'customer', { currencyCode: 'USD' }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'The record must be in MYR' }, 2)
   })
 
   it('maps every reply to the read and to the create', async () => {
@@ -181,15 +245,83 @@ describe('pushParty (create)', () => {
 })
 
 describe('pushParty (edit)', () => {
-  const live = { accNo: '300-A001', companyName: 'Alpha', taxRegisterNo: 'T-1', areaCode: 'KL', registerNo: 'R-1', phone1: '03-1' }
+  // As loaded into the form: rec() with the old name. The form changes the name only.
+  const live = {
+    accNo: '300-A001', companyName: 'Alpha', registerNo: null, address: '1 Jalan Satu', postCode: '50000', phone1: null,
+    emailAddress: null, attention: null, currencyCode: 'MYR', creditTerm: '30 Days', isActive: true, taxRegisterNo: 'T-1', areaCode: 'KL',
+  }
+  const renamed = (over: Record<string, unknown> = {}, original: Record<string, unknown> = {}, draft: Partial<DraftRow> = {}) =>
+    partyDraft('edit', 'customer', over, { companyName: 'Alpha', ...original }, draft)
 
-  it('overlays the form\'s fields on the live record, keeping fields the form does not own', async () => {
+  it('sends the live record with only the changed fields, keeping fields the form does not own', async () => {
     const p = ports({ get: vi.fn(async () => ok(live)) })
-    expect(await pushParty(p, partyDraft('edit'))).toBe('posted')
-    expect(p.put).toHaveBeenCalledWith('/debtor', { code: '300-A001' }, { ...sent, taxRegisterNo: 'T-1', areaCode: 'KL' })
+    expect(await pushParty(p, renamed())).toBe('posted')
+    expect(p.put).toHaveBeenCalledWith('/debtor', { code: '300-A001' }, { ...live, companyName: 'Alpha Sdn Bhd' })
     expect(p.create).not.toHaveBeenCalled()
     expect(p.finish).toHaveBeenCalledWith('p1', 'posted', { docNo: '300-A001', location: null }, 2)
-    expect(p.saveParty).toHaveBeenCalledWith('debtor', '300-A001', 'Alpha Sdn Bhd', true, { ...sent, taxRegisterNo: 'T-1', areaCode: 'KL' })
+    expect(p.saveParty).toHaveBeenCalledWith('debtor', '300-A001', 'Alpha Sdn Bhd', true, { ...live, companyName: 'Alpha Sdn Bhd' })
+  })
+
+  it('keeps what AutoCount changed meanwhile in fields this change did not touch', async () => {
+    const p = ports({ get: vi.fn(async () => ok({ ...live, phone1: '03-9999', creditTerm: '60 Days' })) })
+    expect(await pushParty(p, renamed())).toBe('posted')
+    expect(p.put.mock.calls[0][2]).toEqual({ ...live, phone1: '03-9999', creditTerm: '60 Days', companyName: 'Alpha Sdn Bhd' })
+  })
+
+  it('never sends the draft\'s currency', async () => {
+    const p = ports({ get: vi.fn(async () => ok({ ...live, currencyCode: 'SGD' })) })
+    expect(await pushParty(p, renamed({ currencyCode: 'USD' }, { currencyCode: 'USD' }))).toBe('posted')
+    expect(p.put.mock.calls[0][2]).toMatchObject({ currencyCode: 'SGD', companyName: 'Alpha Sdn Bhd' })
+  })
+
+  it('compares trimmed text, blank as nothing, and booleans as they are', async () => {
+    const p = ports({ get: vi.fn(async () => ok({ ...live, phone1: '  ', attention: '' })) })
+    // record and original differ only in spaces and blanks: nothing changed, nothing sent.
+    expect(await pushParty(p, partyDraft('edit', 'customer', { phone1: ' ' }, { phone1: null, attention: '  ', companyName: ' Alpha Sdn Bhd ' }))).toBe('posted')
+    expect(p.put).not.toHaveBeenCalled()
+    const q = ports({ get: vi.fn(async () => ok({ ...live, isActive: true })) })
+    expect(await pushParty(q, renamed({ isActive: false }, { companyName: 'Alpha Sdn Bhd' }))).toBe('posted')
+    expect(q.put.mock.calls[0][2]).toEqual({ ...live, isActive: false })
+  })
+
+  it('refuses a change to a field AutoCount changed after it was entered, sending nothing', async () => {
+    const labels: Array<[string, unknown, unknown, string]> = [
+      ['companyName', 'Alpha Bhd', 'Alpha Trading', 'name'], ['registerNo', 'R-2', 'R-3', 'registration number'],
+      ['address', 'A2', 'A3', 'address'], ['postCode', '50001', '50002', 'postcode'], ['phone1', '03-2', '03-3', 'phone'],
+      ['emailAddress', 'b@x.test', 'c@x.test', 'email'], ['attention', 'Mr B', 'Mr C', 'attention'],
+      ['creditTerm', '60 Days', 'C.O.D.', 'credit term'], ['isActive', false, null, 'active flag'],
+    ]
+    for (const [k, mine, theirs, label] of labels) {
+      const p = ports({ get: vi.fn(async () => ok({ ...live, companyName: 'Alpha Sdn Bhd', [k]: theirs })) })
+      expect(await pushParty(p, partyDraft('edit', 'customer', { [k]: mine }))).toBe('failed_validation')
+      expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation',
+        { error: `AutoCount's ${label} changed after this was entered. Open the record again and enter the change again.` }, 2)
+      expect(p.put).not.toHaveBeenCalled()
+      expect(p.saveParty).not.toHaveBeenCalled()
+    }
+  })
+
+  it('takes a change AutoCount already has as done, sending nothing', async () => {
+    const p = ports({ get: vi.fn(async () => ok({ ...live, companyName: 'Alpha Sdn Bhd ' })) })
+    expect(await pushParty(p, renamed())).toBe('posted')
+    expect(p.put).not.toHaveBeenCalled()
+    expect(p.finish).toHaveBeenCalledWith('p1', 'posted', { docNo: '300-A001', location: null }, 2)
+    expect(p.saveParty).toHaveBeenCalledWith('debtor', '300-A001', 'Alpha Sdn Bhd ', true, { ...live, companyName: 'Alpha Sdn Bhd ' })
+  })
+
+  it('sends only what is still to do when part of the change is already there', async () => {
+    const p = ports({ get: vi.fn(async () => ok({ ...live, companyName: 'Alpha Sdn Bhd' })) })
+    expect(await pushParty(p, renamed({ postCode: '50100' }))).toBe('posted')
+    expect(p.put.mock.calls[0][2]).toEqual({ ...live, companyName: 'Alpha Sdn Bhd', postCode: '50100' })
+  })
+
+  it('answers unknown to a record that is not the one asked for, sending nothing', async () => {
+    for (const [, body] of odd) {
+      const p = ports({ get: vi.fn(async () => ok(body)) })
+      expect(await pushParty(p, renamed())).toBe('unknown')
+      expect(p.finish).toHaveBeenCalledWith('p1', 'unknown', { error: 'AutoCount sent an unexpected record' }, 2)
+      expect(p.put).not.toHaveBeenCalled()
+    }
   })
 
   it('fails when AutoCount has no such customer or supplier', async () => {
@@ -202,13 +334,13 @@ describe('pushParty (edit)', () => {
   it('maps every reply to the read and to the update', async () => {
     for (const [r, outcome, f] of refusals) {
       const p = ports({ get: vi.fn(async () => r) })
-      expect(await pushParty(p, partyDraft('edit'))).toBe(outcome)
+      expect(await pushParty(p, renamed())).toBe(outcome)
       expect(p.finish).toHaveBeenCalledWith('p1', outcome, f, 2)
       expect(p.put).not.toHaveBeenCalled()
     }
     const run = async (r: AcReply) => {
       const p = ports({ get: vi.fn(async () => ok(live)), put: vi.fn(async () => r) })
-      return [await pushParty(p, partyDraft('edit')), p.finish.mock.calls[0][2]]
+      return [await pushParty(p, renamed()), p.finish.mock.calls[0][2]]
     }
     expect(await run({ kind: 'validation', message: 'bad' })).toEqual(['failed_validation', { error: 'bad' }])
     for (const [r, outcome, f] of refusals) expect(await run(r)).toEqual([outcome, f])
@@ -218,17 +350,21 @@ describe('pushParty (edit)', () => {
   it('keeps posted when saving the picker row fails', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     const p = ports({ get: vi.fn(async () => ok(live)), saveParty: vi.fn(async () => { throw new Error('db down') }) })
-    expect(await pushParty(p, partyDraft('edit'))).toBe('posted')
+    expect(await pushParty(p, renamed())).toBe('posted')
     expect(p.finish).toHaveBeenCalledWith('p1', 'posted', { docNo: '300-A001', location: null }, 2)
     expect(err).toHaveBeenCalledWith('autocount push: could not save debtor 300-A001 in Craft OS: db down')
     err.mockRestore()
   })
 
-  it('refuses a bad record, reading nothing', async () => {
+  it('refuses a bad record or one with no original, reading nothing', async () => {
     const p = ports()
     expect(await pushParty(p, partyDraft('edit', 'customer', { accNo: '' }))).toBe('failed_validation')
     expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'The record has no code' }, 2)
+    const q = ports()
+    expect(await pushParty(q, { ...partyDraft('edit'), payload: { mode: 'edit', record: rec() } })).toBe('failed_validation')
+    expect(q.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'The change does not say what it started from' }, 2)
     expect(p.get).not.toHaveBeenCalled()
+    expect(q.get).not.toHaveBeenCalled()
   })
 })
 

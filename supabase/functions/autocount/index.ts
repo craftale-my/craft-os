@@ -30,8 +30,10 @@ import { resolveSecretKey } from '../_shared/secretKey.ts'
 import { ACTIONS, decide, secretMatches } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
 import {
-  DOC, HAS_KNOCKOFF_DETAILS, agingRows, agingUnknownParties, isLedger, readPages, settledBy, statusBody, voidTarget, type LedgerDocType,
+  DOC, HAS_KNOCKOFF_DETAILS, agingRows, agingUnknownParties, isCashDocOf, isLedger, readOpenItems, readPages, settledBy, statusBody,
+  statusLogLine, voidTarget, type LedgerDocType,
 } from './documents.ts'
+import { memo } from './memo.ts'
 import { pushOne, pushQueue, pushSettlement, type DraftRow, type PushPorts } from './push.ts'
 import { syncAll, type SyncPorts } from './sync.ts'
 
@@ -196,21 +198,9 @@ async function actionOpenItems(cfg: AcConfig, body: Record<string, unknown>) {
   return { rows }
 }
 
-const cache = new Map<string, { at: number; value: unknown }>()
 const CACHE_MS = 60_000
-
-/** Drop every cached answer whose key starts with this document type (or 'aging'). */
-function forget(prefix: string) {
-  for (const k of [...cache.keys()]) if (k.startsWith(`${prefix}|`)) cache.delete(k)
-}
-
-async function remember<T>(key: string, ms: number, compute: () => Promise<T>): Promise<T> {
-  const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < ms) return hit.value as T
-  const value = await compute()
-  cache.set(key, { at: Date.now(), value })
-  return value
-}
+/** forget(prefix) drops every cached answer whose key starts with this document type (or 'aging'). */
+const { remember, forget } = memo()
 
 async function actionList(cfg: AcConfig, body: Record<string, unknown>) {
   const type = docType(body.docType)
@@ -218,30 +208,27 @@ async function actionList(cfg: AcConfig, body: Record<string, unknown>) {
   const to = str(body.to)
   const page = Math.max(1, Math.trunc(num(body.page)) || 1)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw new Refusal('from and to are dates (YYYY-MM-DD)')
-  const key = `${type}|${from}|${to}|${page}`
-  const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value
-  const spec = DOC[type]
-  const r = mustBeOk(await acRequest(cfg, fetch, 'GET', `${spec.path}/listing`, {
-    query: { page, startDate: from, endDate: to, ...(spec.cashDocType ? { docType: spec.cashDocType } : {}) },
-  }))
-  const data = field(r.body, 'data')
-  const list = Array.isArray(data) ? data : []
-  const rows = list.map((row) => {
-    const m = field(row, 'master')
-    const total = [field(m, 'netTotal'), field(m, 'netTotalDR'), field(m, 'localNetTotal'), field(m, 'localNetTotalDR'), field(m, 'total'), field(m, 'totalDR')].find(v => typeof v === 'number')
-    return {
-      docNo: str(field(m, 'docNo')), docDate: str(field(m, 'docDate')).slice(0, 10), description: str(field(m, 'description')),
-      party: str(field(m, 'dealWith')) || str(field(m, 'companyName')) || str(field(m, 'debtorName')) || str(field(m, 'creditorName')),
-      total: num(total), cancelled: field(m, 'cancelled') === true, ref: spec.refField ? str(field(m, spec.refField)) : '',
-      status: str(field(m, 'status')),
-      outstanding: typeof field(m, 'outstandingAmount') === 'number' ? field(m, 'outstandingAmount') as number : null,
-      dueDate: str(field(m, 'dueDate')).slice(0, 10),
-    }
+  return remember(`${type}|${from}|${to}|${page}`, CACHE_MS, async () => {
+    const spec = DOC[type]
+    const r = mustBeOk(await acRequest(cfg, fetch, 'GET', `${spec.path}/listing`, {
+      query: { page, startDate: from, endDate: to, ...(spec.cashDocType ? { docType: spec.cashDocType } : {}) },
+    }))
+    const data = field(r.body, 'data')
+    const list = Array.isArray(data) ? data : []
+    const rows = list.map((row) => {
+      const m = field(row, 'master')
+      const total = [field(m, 'netTotal'), field(m, 'netTotalDR'), field(m, 'localNetTotal'), field(m, 'localNetTotalDR'), field(m, 'total'), field(m, 'totalDR')].find(v => typeof v === 'number')
+      return {
+        docNo: str(field(m, 'docNo')), docDate: str(field(m, 'docDate')).slice(0, 10), description: str(field(m, 'description')),
+        party: str(field(m, 'dealWith')) || str(field(m, 'companyName')) || str(field(m, 'debtorName')) || str(field(m, 'creditorName')),
+        total: num(total), cancelled: field(m, 'cancelled') === true, ref: spec.refField ? str(field(m, spec.refField)) : '',
+        status: str(field(m, 'status')),
+        outstanding: typeof field(m, 'outstandingAmount') === 'number' ? field(m, 'outstandingAmount') as number : null,
+        dueDate: str(field(m, 'dueDate')).slice(0, 10),
+      }
+    })
+    return { rows, more: list.length >= 100 }
   })
-  const value = { rows, more: list.length >= 100 }
-  cache.set(key, { at: Date.now(), value })
-  return value
 }
 
 async function actionGet(cfg: AcConfig, body: Record<string, unknown>) {
@@ -249,6 +236,8 @@ async function actionGet(cfg: AcConfig, body: Record<string, unknown>) {
   const docNo = str(body.docNo)
   if (!docNo) throw new Refusal('docNo is required')
   const r = mustBeOk(await acRequest(cfg, fetch, 'GET', DOC[type].path, { query: { docNo } }))
+  // A receipt and a payment voucher share /payment: the other kind is not the document asked for.
+  if (!isCashDocOf(type, r.body)) throw new Refusal('AutoCount has no such document', 404)
   // What settled it is a second read; when that fails the document still shows (settledBy null).
   let settled: ReturnType<typeof settledBy> | null = []
   if (HAS_KNOCKOFF_DETAILS.includes(type)) {
@@ -286,15 +275,9 @@ async function actionAging(cfg: AcConfig, body: Record<string, unknown>) {
     }, AGING_MAX_PAGES)
     // A purchase invoice carries no outstanding amount: read the open items of each supplier that has unpaid ones.
     const parties = agingUnknownParties(s, rows)
-    const open = new Map<string, number>()
-    for (const accNo of parties.slice(0, AGING_MAX_PARTIES)) {
-      const r = mustBeOk(await acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo, docDate: to } }))
-      for (const row of Array.isArray(r.body) ? r.body : []) {
-        const left = Math.round((Math.abs(num(field(row, 'amount'))) - Math.abs(num(field(row, 'knockOffAmount')))) * 100) / 100
-        open.set(str(field(row, 'docNo')), left)
-      }
-    }
-    return { rows: agingRows(s, rows, open), truncated: truncated || parties.length > AGING_MAX_PARTIES }
+    const { open, truncated: partial } = await readOpenItems(parties.slice(0, AGING_MAX_PARTIES),
+      (accNo) => acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo, docDate: to } }), sleep)
+    return { rows: agingRows(s, rows, open), truncated: truncated || partial || parties.length > AGING_MAX_PARTIES }
   })
 }
 
@@ -312,13 +295,14 @@ async function actionCompanyProfile(cfg: AcConfig) {
     ({ profile: mustBeOk(await acRequest(cfg, fetch, 'GET', '/companyprofile')).body }))
 }
 
-async function actionSetStatus(cfg: AcConfig, body: Record<string, unknown>) {
+async function actionSetStatus(cfg: AcConfig, body: Record<string, unknown>, userId: string) {
   const built = statusBody(body.docType, body.status, body.lostReason)
   if ('error' in built) throw new Refusal(built.error)
   const docNo = str(body.docNo)
   if (!docNo) throw new Refusal('docNo is required')
   const type = body.docType as 'quotation' | 'purchase_order'
   mustBeOk(await acRequest(cfg, fetch, 'PUT', `${DOC[type].path}/updatestatus`, { query: { docNo }, body: built.body }))
+  console.log(statusLogLine(type, docNo, String(body.status), userId))
   forget(type)
   return { ok: true }
 }
@@ -340,6 +324,7 @@ Deno.serve(async (req) => {
   if (!access) return json({ error: `action must be one of: ${Object.keys(ACTIONS).join(', ')}` }, 400)
 
   const caller = { jobSecretOk: false, hasUser: false, canApprove: false, canEntry: false }
+  let userId = ''
   if (access === 'job') {
     caller.jobSecretOk = secretMatches(req.headers.get('x-autocount-job-secret'), Deno.env.get('AUTOCOUNT_JOB_SECRET'))
   } else {
@@ -351,6 +336,7 @@ Deno.serve(async (req) => {
       })
       const { data: userData, error: userErr } = await asCaller.auth.getUser(authHeader.replace(/^Bearer\s+/i, ''))
       caller.hasUser = !userErr && !!userData.user
+      userId = userData?.user?.id ?? ''
       if (caller.hasUser) {
         const { data: approve } = await asCaller.rpc('has_accounts_cap', { p_cap: 'accounts_approve' })
         caller.canApprove = approve === true
@@ -380,7 +366,7 @@ Deno.serve(async (req) => {
       case 'aging': return json(await actionAging(cfg, body))
       case 'get_party': return json(await actionGetParty(cfg, body))
       case 'company_profile': return json(await actionCompanyProfile(cfg))
-      case 'set_status': return json(await actionSetStatus(cfg, body))
+      case 'set_status': return json(await actionSetStatus(cfg, body, userId))
       default: return json({ error: 'Unknown action' }, 400)
     }
   } catch (e) {

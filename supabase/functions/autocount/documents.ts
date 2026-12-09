@@ -1,6 +1,6 @@
 // What differs between AutoCount document types: where each is created, which master field carries
 // our reference (push_ref), what is sent, and what we check before sending.
-import { field } from './client.ts'
+import { field, type AcReply } from './client.ts'
 
 export type DocType =
   | 'receipt' | 'payment' | 'journal' | 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'knock_off'
@@ -367,13 +367,16 @@ const PARTY_TEXT: ReadonlyArray<[string, string, number]> = [
 
 function checkParty(payload: Obj): string | null {
   if (payload.mode !== 'create' && payload.mode !== 'edit') return 'The record does not say whether it is new'
+  // What the form loaded: the push sends only what this change altered (special.ts).
+  if (payload.mode === 'edit' && !isObj(payload.original)) return 'The change does not say what it started from'
   const r = isObj(payload.record) ? payload.record : {}
   if (!text(r.accNo)) return 'The record has no code'
   if (text(r.accNo).length > 12) return 'The code is over 12 characters'
   if (!text(r.companyName)) return 'The record has no name'
   if (text(r.companyName).length > 100) return 'The name is over 100 characters'
   if (!text(r.creditTerm)) return 'The record has no credit term'
-  if (r.currencyCode !== 'MYR') return 'The record must be in MYR'
+  // An edit never sends the currency: the live one stays.
+  if (payload.mode === 'create' && r.currencyCode !== 'MYR') return 'The record must be in MYR'
   for (const [k, label, max] of PARTY_TEXT) {
     const v = r[k]
     if (v === undefined || v === null) continue
@@ -397,6 +400,46 @@ export function partyBody(record: unknown): Obj {
     creditTerm: text(r.creditTerm),
     isActive: r.isActive === true,
   }
+}
+
+/** False when a read of a receipt or payment voucher found the other one: both live under /payment. */
+export function isCashDocOf(docType: LedgerDocType, body: unknown): boolean {
+  const cash = DOC[docType].cashDocType
+  return !cash || text(field(field(body, 'master'), 'docType')) === cash
+}
+
+/** The server log line of a status mark. */
+export const statusLogLine = (docType: string, docNo: string, status: string, userId: string) =>
+  `autocount set_status ${docType} ${docNo} ${status} by ${userId}`
+
+/** Pause between two suppliers' open-item reads: the rate limit is 100 calls a minute. */
+export const OPEN_ITEMS_GAP_MS = 150
+
+/**
+ * What each party still owes per document, from its open items, one party at a time. A read that is refused or
+ * fails ends the reading: what was read is kept and the answer is truncated.
+ */
+export async function readOpenItems(
+  parties: readonly string[], read: (accNo: string) => Promise<AcReply>, sleep: (ms: number) => Promise<void>,
+): Promise<{ open: Map<string, number>; truncated: boolean }> {
+  const open = new Map<string, number>()
+  for (const [i, accNo] of parties.entries()) {
+    if (i > 0) await sleep(OPEN_ITEMS_GAP_MS)
+    let r: AcReply
+    try {
+      r = await read(accNo)
+    } catch {
+      return { open, truncated: true }
+    }
+    if (r.kind !== 'ok') return { open, truncated: true }
+    for (const row of Array.isArray(r.body) ? r.body : []) {
+      const docNo = text(field(row, 'docNo'))
+      if (!docNo) continue
+      const amount = (k: string) => { const v = field(row, k); return typeof v === 'number' && Number.isFinite(v) ? v : 0 }
+      open.set(docNo, Math.round((Math.abs(amount('amount')) - Math.abs(amount('knockOffAmount'))) * 100) / 100)
+    }
+  }
+  return { open, truncated: false }
 }
 
 /** A number AutoCount may send as a JSON number or a numeric string; anything else is null. */
