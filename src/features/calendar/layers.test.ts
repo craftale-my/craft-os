@@ -32,6 +32,13 @@ describe('eventItems', () => {
     expect(new Set(items.map(i => i.key)).size).toBe(2)
   })
 
+  it('keys stay unique when a moved occurrence lands on the day of another one', () => {
+    const exception = { event_id: 'e1', occurrence_date: '2027-01-18', is_cancelled: false, moved_to: '2027-01-04', start_time: null, end_time: null }
+    const items = eventItems([ev({})], [exception], BRANCHES, '2027-01-01', '2027-01-31')
+    expect(items.map(i => i.date)).toEqual(['2027-01-04', '2027-01-04'])
+    expect(items.map(i => i.key).sort()).toEqual(['meeting:e1:2027-01-04:2027-01-04', 'meeting:e1:2027-01-18:2027-01-04'])
+  })
+
   it('names the outlet of a one-outlet event; an all-day event has no time', () => {
     const buffet = ev({ id: 'e2', kind: 'outlet_event', title: 'Buffet', branch_id: 'b2', repeat_rule: 'none', all_day: true, start_time: null, end_time: null })
     const [item] = eventItems([buffet], [], BRANCHES, '2027-01-01', '2027-01-31')

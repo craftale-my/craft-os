@@ -27,7 +27,7 @@ export function eventItems(
   return events.flatMap(ev => {
     const outlet = ev.branch_id ? branches.find(b => b.id === ev.branch_id)?.name ?? null : null
     return occurrences(ev, exceptions, from, to).map(o => ({
-      key: `${ev.kind}:${ev.id}:${o.date}`,
+      key: `${ev.kind}:${ev.id}:${o.occurrenceDate}:${o.date}`,
       layer: ev.kind,
       date: o.date,
       title: ev.title,

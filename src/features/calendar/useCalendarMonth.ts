@@ -27,13 +27,15 @@ export function useCalendarMonth(year: number, month: number, withWork: boolean,
     let live = true
     const { from, to } = gridRange(year, month)
     setData(d => ({ ...d, loading: true }))
+    // A loader that throws counts as failed (null), same as one that returns null.
+    const safe = <T,>(p: Promise<T | null>): Promise<T | null> => p.catch(() => null)
     Promise.all([
-      loadEvents(from, to),
-      loadPublicHolidays(from, to),
-      withWork ? loadDueTasks(from, to) : Promise.resolve([]),
-      withWork ? loadDueProjects(from, to) : Promise.resolve([]),
-      loadStaffDates(),
-      loadBranches(),
+      safe(loadEvents(from, to)),
+      safe(loadPublicHolidays(from, to)),
+      withWork ? safe(loadDueTasks(from, to)) : Promise.resolve([]),
+      withWork ? safe(loadDueProjects(from, to)) : Promise.resolve([]),
+      safe(loadStaffDates()),
+      safe(loadBranches()),
     ]).then(([ev, holidays, tasks, projects, staff, branchRows]) => {
       if (!live) return
       const branches = branchRows ?? []

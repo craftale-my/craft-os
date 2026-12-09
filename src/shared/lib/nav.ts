@@ -152,7 +152,7 @@ export interface NavShell {
   pinned: NavLeaf[]
   /**
    * true ⇒ 不出切换器,所有模块的页面平铺成一张清单。一般店员只有
-   * Org Chart + Time & Pay 六项,多一层只会让他们多点一下。看页面数而不是
+   * Org Chart + Time & Pay 五项 + Calendar、Register、Handbook 共九页,多一层只会让他们多点一下。看页面数而不是
    * 看角色:Owner 在 Settings 里给某个角色加了权限,侧栏会自己跟着变。
    */
   flat: boolean

@@ -121,9 +121,65 @@ describe('CalendarPage', () => {
     renderPage()
     const grid = await screen.findByTestId('month-grid')
     await waitFor(() => expect(within(grid).getAllByText('Operation Hit Meeting')).toHaveLength(2))
-    fireEvent.click(within(grid).getByRole('button', { name: 'Fri, 15 Jan 2027' }))
+    const fifteenth = within(grid).getByRole('button', { name: 'Fri, 15 Jan 2027' })
+    expect(fifteenth.getAttribute('aria-current')).toBe('date')
+    expect(fifteenth.getAttribute('aria-pressed')).toBe('false')
+    expect(within(grid).getByRole('button', { name: 'Thu, 14 Jan 2027' }).getAttribute('aria-current')).toBeNull()
+    fireEvent.click(fifteenth)
+    expect(within(grid).getByRole('button', { name: 'Fri, 15 Jan 2027' }).getAttribute('aria-pressed')).toBe('true')
     const panel = screen.getByTestId('day-panel')
     expect(within(panel).getByText("Aina's birthday")).toBeTruthy()
+  })
+
+  it('a loader that throws is reported as failed and does not hang the page', async () => {
+    h.api.loadStaffDates.mockRejectedValue(new Error('offline'))
+    renderPage()
+    const list = await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(within(list).getAllByText('Operation Hit Meeting')).toHaveLength(2))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe("Couldn't load: Birthdays and anniversaries.")
+    expect(screen.queryByText('Loading…')).toBeNull()
+  })
+
+  it('a one-outlet event shows its outlet in the month grid chip', async () => {
+    h.api.loadEvents.mockResolvedValue({
+      events: [OPS, { ...OPS, id: 'e2', kind: 'outlet_event', title: 'Buffet', branch_id: 'b1', starts_on: '2027-01-09', all_day: true, start_time: null, end_time: null, repeat_rule: 'none', location: null }],
+      exceptions: [],
+    })
+    renderPage()
+    const grid = await screen.findByTestId('month-grid')
+    await waitFor(() => expect(within(grid).getByText('Buffet')).toBeTruthy())
+    const chip = within(grid).getByTitle('Buffet · Cheras')
+    expect(chip.textContent).toContain('Cheras')
+    // Other layers' chips stay as they were.
+    expect(within(grid).getByTitle("New Year's Day")).toBeTruthy()
+  })
+
+  it('Previous month goes back across the year; Next month twice reaches February', async () => {
+    renderPage()
+    await screen.findByTestId('agenda-list')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous month' }))
+    expect(screen.getByRole('heading', { name: 'December 2026' })).toBeTruthy()
+    await waitFor(() => expect(h.api.loadEvents).toHaveBeenCalledWith('2026-11-30', '2027-01-03'))
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    expect(screen.getByRole('heading', { name: 'February 2027' })).toBeTruthy()
+    await waitFor(() => expect(h.api.loadEvents).toHaveBeenCalledWith('2027-02-01', '2027-02-28'))
+  })
+
+  it('a day with more than three items shows three chips and +N more, which opens the day panel', async () => {
+    h.caps.add('view_team')
+    h.api.loadDueTasks.mockResolvedValue(
+      ['A', 'B', 'C', 'D', 'E'].map((x, i) => ({ id: `t${i}`, title: `Task ${x}`, due_date: '2027-01-12' })),
+    )
+    renderPage()
+    const grid = await screen.findByTestId('month-grid')
+    await waitFor(() => expect(within(grid).getByText('Task A')).toBeTruthy())
+    expect(within(grid).queryByText('Task D')).toBeNull()
+    expect(within(grid).queryByText('Task E')).toBeNull()
+    fireEvent.click(within(grid).getByRole('button', { name: '+2 more' }))
+    const panel = screen.getByTestId('day-panel')
+    for (const x of ['A', 'B', 'C', 'D', 'E']) expect(within(panel).getByText(`Task ${x}`)).toBeTruthy()
   })
 
   it('Add event opens the form, and a save reloads the month', async () => {

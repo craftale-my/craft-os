@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { BranchRow } from '../../shared/lib/branches'
 import { restoreOccurrence, saveEvent } from './api'
 import { fmtDay } from './dates'
@@ -8,7 +8,7 @@ import type { CalendarEvent, EventException, EventKind, Repeat } from './types'
 
 const inputCls =
   'w-full border border-[#D4C5B0] rounded-lg px-3 py-2 text-sm text-brown-dark bg-white focus:outline-none focus:border-[#C4813A]'
-const labelCls = 'block text-xs font-semibold text-brown-medium mb-1'
+const labelCls = 'block text-xs font-semibold text-brown-btn mb-1'
 
 const REPEATS: { value: Repeat; label: string }[] = [
   { value: 'none', label: 'Does not repeat' },
@@ -37,7 +37,14 @@ export function EventFormModal({ event, defaultDate, branches, exceptions, onClo
   const changed = event ? exceptions.filter(x => x.event_id === event.id).sort((a, b) => a.occurrence_date.localeCompare(b.occurrence_date)) : []
   const heading = !event ? 'Add event' : event.repeat_rule === 'none' ? 'Edit event' : 'Edit series'
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
+
   async function save() {
+    if (saving) return
     const problem = validateInput(input)
     if (problem) { setError(problem); return }
     setSaving(true)
@@ -49,21 +56,24 @@ export function EventFormModal({ event, defaultDate, branches, exceptions, onClo
   }
 
   async function restore(x: EventException) {
+    if (saving) return
+    setSaving(true)
     setError('')
     const outcome = await restoreOccurrence(x.event_id, x.occurrence_date)
+    setSaving(false)
     if (!outcome.ok) { setError(`Couldn't restore: ${outcome.reason}`); return }
     onSaved()
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
+      <div role="dialog" aria-modal="true" aria-labelledby="ce-heading" className="bg-canvas rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
-          <h2 className="font-bold text-brown-dark text-lg">{heading}</h2>
-          <button onClick={onClose} aria-label="Close" className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
+          <h2 id="ce-heading" className="font-bold text-brown-dark text-lg">{heading}</h2>
+          <button type="button" onClick={onClose} aria-label="Close" className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
         </div>
         <div className="px-6 py-5 space-y-4">
-          {error && <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
+          {error && <p role="alert" className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
 
           <div>
             <label htmlFor="ce-title" className={labelCls}>Title</label>
@@ -154,7 +164,7 @@ export function EventFormModal({ event, defaultDate, branches, exceptions, onClo
                     <span className="text-sm text-brown-dark">
                       {fmtDay(x.occurrence_date)} · {x.is_cancelled || !x.moved_to ? 'cancelled' : `moved to ${fmtDay(x.moved_to)}`}
                     </span>
-                    <button type="button" onClick={() => restore(x)} aria-label={`Restore ${fmtDay(x.occurrence_date)}`}
+                    <button type="button" onClick={() => restore(x)} disabled={saving} aria-label={`Restore ${fmtDay(x.occurrence_date)}`}
                       className="text-xs font-semibold text-[#C4813A] hover:underline shrink-0">
                       Restore
                     </button>
@@ -165,10 +175,10 @@ export function EventFormModal({ event, defaultDate, branches, exceptions, onClo
           )}
 
           <div className="flex gap-3 pt-1">
-            <button onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-[#D4C5B0] text-sm text-brown-medium font-medium hover:bg-[#F5EDE0]">
+            <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-[#D4C5B0] text-sm text-brown-btn font-medium hover:bg-[#F5EDE0]">
               Cancel
             </button>
-            <button onClick={save} disabled={saving} className="flex-1 py-2.5 rounded-xl bg-[#C4813A] text-white text-sm font-semibold hover:bg-[#A86C2C] disabled:opacity-60">
+            <button type="button" onClick={save} disabled={saving} className="flex-1 py-2.5 rounded-xl bg-[#C4813A] text-white text-sm font-semibold hover:bg-[#A86C2C] disabled:opacity-60">
               {saving ? 'Saving...' : 'Save'}
             </button>
           </div>

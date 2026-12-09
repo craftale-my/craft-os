@@ -19,6 +19,10 @@ const OCCURRENCE: CalendarItem = {
   key: 'meeting:e1:2027-01-18', layer: 'meeting', date: '2027-01-18', title: 'Operation Hit Meeting',
   time: '10:00', endTime: '11:00', detail: null, link: null, event: OPS, occurrenceDate: '2027-01-18', moved: false,
 }
+const MOVED: CalendarItem = {
+  ...OCCURRENCE, key: 'meeting:e1:2027-01-18:2027-01-20', date: '2027-01-20', occurrenceDate: '2027-01-18',
+  moved: true, time: '15:00', endTime: '16:00',
+}
 const BUFFET: CalendarItem = {
   key: 'outlet_event:e2:2027-01-09', layer: 'outlet_event', date: '2027-01-09', title: 'Buffet',
   time: null, endTime: null, detail: 'Kepong', link: null, occurrenceDate: '2027-01-09', moved: false,
@@ -111,5 +115,73 @@ describe('ItemDetailModal', () => {
     renderModal(TASK, true)
     expect(screen.getByRole('link', { name: 'Open in Tasks' }).getAttribute('href')).toBe('/team/tasks')
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+  })
+
+  it('a moved occurrence says where it came from', () => {
+    renderModal(MOVED, false)
+    expect(screen.getByText('Moved from Mon, 18 Jan 2027')).toBeTruthy()
+  })
+
+  it('cancelling a moved occurrence keys the exception by the rule date, not the drawn date', async () => {
+    renderModal(MOVED, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel this one' }))
+    await waitFor(() => expect(h.api.cancelOccurrence).toHaveBeenCalledWith('e1', '2027-01-18'))
+  })
+
+  it('moving a moved occurrence again keys by the rule date and keeps its own times', async () => {
+    renderModal(MOVED, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move this one' }))
+    expect((screen.getByLabelText('Start time') as HTMLInputElement).value).toBe('15:00')
+    expect((screen.getByLabelText('End time (optional)') as HTMLInputElement).value).toBe('16:00')
+    fireEvent.change(screen.getByLabelText('New date'), { target: { value: '2027-01-21' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save move' }))
+    await waitFor(() => expect(h.api.moveOccurrence).toHaveBeenCalledWith('e1', '2027-01-18', '2027-01-21', '15:00', '16:00'))
+  })
+
+  it('moving a normal occurrence to another date does not store times', async () => {
+    renderModal(OCCURRENCE, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move this one' }))
+    expect((screen.getByLabelText('Start time') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('End time (optional)') as HTMLInputElement).value).toBe('')
+    fireEvent.change(screen.getByLabelText('New date'), { target: { value: '2027-01-20' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save move' }))
+    await waitFor(() => expect(h.api.moveOccurrence).toHaveBeenCalledWith('e1', '2027-01-18', '2027-01-20', null, null))
+  })
+
+  it('setting only a Start time on a normal occurrence is accepted', async () => {
+    renderModal(OCCURRENCE, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move this one' }))
+    fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '15:00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save move' }))
+    await waitFor(() => expect(h.api.moveOccurrence).toHaveBeenCalledWith('e1', '2027-01-18', '2027-01-18', '15:00', null))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('is a labelled dialog and Escape closes it', () => {
+    const { onClose } = renderModal(OCCURRENCE, true)
+    const dialog = screen.getByRole('dialog', { name: 'Operation Hit Meeting' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('a write that throws re-enables the buttons and shows a connection message', async () => {
+    h.api.cancelOccurrence.mockRejectedValue(new Error('offline'))
+    const { onChanged } = renderModal(OCCURRENCE, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel this one' }))
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save: please check your connection and try again.")
+    expect((screen.getByRole('button', { name: 'Cancel this one' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(onChanged).not.toHaveBeenCalled()
+  })
+
+  it('Back in the move form clears the error', async () => {
+    renderModal(OCCURRENCE, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move this one' }))
+    fireEvent.change(screen.getByLabelText('New date'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save move' }))
+    expect(screen.getByRole('alert').textContent).toBe('New date is required.')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(h.api.moveOccurrence).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { cancelOccurrence, deleteEvent, moveOccurrence } from './api'
 import { fmtDay } from './dates'
@@ -7,8 +7,8 @@ import type { CalendarEvent, CalendarItem, Repeat } from './types'
 
 const inputCls =
   'w-full border border-[#D4C5B0] rounded-lg px-3 py-2 text-sm text-brown-dark bg-white focus:outline-none focus:border-[#C4813A]'
-const labelCls = 'block text-xs font-semibold text-brown-medium mb-1'
-const actionCls = 'px-3 py-2 rounded-xl border border-[#D4C5B0] text-sm text-brown-medium font-medium hover:bg-[#F5EDE0] disabled:opacity-60'
+const labelCls = 'block text-xs font-semibold text-brown-btn mb-1'
+const actionCls = 'px-3 py-2 rounded-xl border border-[#D4C5B0] text-sm text-brown-btn font-medium hover:bg-[#F5EDE0] disabled:opacity-60'
 const dangerCls = 'px-3 py-2 rounded-xl border border-[#E3C4B8] text-sm text-[#9E4A30] font-medium hover:bg-[#FBEEE9] disabled:opacity-60'
 
 const REPEAT_TEXT: Record<Exclude<Repeat, 'none'>, string> = {
@@ -34,14 +34,29 @@ export function ItemDetailModal({ item, canManage, onClose, onEdit, onChanged }:
   const [error, setError] = useState('')
   const [moving, setMoving] = useState(false)
   const [moveTo, setMoveTo] = useState(item.date)
-  const [moveStart, setMoveStart] = useState(item.time ?? '')
-  const [moveEnd, setMoveEnd] = useState(item.endTime ?? '')
+  // Pre-fill the times only when this occurrence already has its own; otherwise
+  // empty means "keep the usual ones" and no override is stored.
+  const hasOwnTimes = !!item.moved && item.time !== (ev?.start_time?.slice(0, 5) ?? null)
+  const [moveStart, setMoveStart] = useState(hasOwnTimes ? item.time ?? '' : '')
+  const [moveEnd, setMoveEnd] = useState(hasOwnTimes ? item.endTime ?? '' : '')
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   async function run(write: () => Promise<{ ok: true } | { ok: false; reason: string }>) {
     setBusy(true)
     setError('')
-    const outcome = await write()
-    setBusy(false)
+    let outcome: { ok: true } | { ok: false; reason: string }
+    try {
+      outcome = await write()
+    } catch {
+      outcome = { ok: false, reason: 'please check your connection and try again.' }
+    } finally {
+      setBusy(false)
+    }
     if (!outcome.ok) { setError(`Couldn't save: ${outcome.reason}`); return }
     onChanged()
   }
@@ -69,20 +84,20 @@ export function ItemDetailModal({ item, canManage, onClose, onEdit, onChanged }:
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
+      <div role="dialog" aria-modal="true" aria-labelledby="item-detail-heading" className="bg-canvas rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <div className="min-w-0">
             <p className="flex items-center gap-1.5 text-xs font-semibold text-brown-muted mb-1">
               <span className="w-2 h-2 rounded-full" style={{ backgroundColor: layerColor(item.layer) }} />
               {LAYERS.find(l => l.key === item.layer)?.label}
             </p>
-            <h2 className="font-bold text-brown-dark text-lg break-words">{item.title}</h2>
+            <h2 id="item-detail-heading" className="font-bold text-brown-dark text-lg break-words">{item.title}</h2>
           </div>
-          <button onClick={onClose} aria-label="Close" className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
+          <button type="button" onClick={onClose} aria-label="Close" className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
         </div>
 
         <div className="px-6 py-5 space-y-3">
-          {error && <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
+          {error && <p role="alert" className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
 
           <div className="text-sm text-brown-dark space-y-1">
             <p>{fmtDay(item.date)}</p>
@@ -134,8 +149,8 @@ export function ItemDetailModal({ item, canManage, onClose, onEdit, onChanged }:
               </div>
               <p className="text-xs text-brown-faint">Leave the times empty to keep the usual ones.</p>
               <div className="flex gap-2">
-                <button onClick={() => setMoving(false)} className={actionCls}>Back</button>
-                <button onClick={saveMove} disabled={busy} className="px-3 py-2 rounded-xl bg-[#C4813A] text-white text-sm font-semibold hover:bg-[#A86C2C] disabled:opacity-60">
+                <button type="button" onClick={() => { setError(''); setMoving(false) }} className={actionCls}>Back</button>
+                <button type="button" onClick={saveMove} disabled={busy} className="px-3 py-2 rounded-xl bg-[#C4813A] text-white text-sm font-semibold hover:bg-[#A86C2C] disabled:opacity-60">
                   Save move
                 </button>
               </div>
@@ -146,15 +161,15 @@ export function ItemDetailModal({ item, canManage, onClose, onEdit, onChanged }:
             <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E8DDD0]">
               {repeating ? (
                 <>
-                  <button onClick={cancelThis} disabled={busy} className={actionCls}>Cancel this one</button>
-                  <button onClick={() => { setError(''); setMoving(true) }} disabled={busy} className={actionCls}>Move this one</button>
-                  <button onClick={() => onEdit(ev)} disabled={busy} className={actionCls}>Edit series</button>
-                  <button onClick={remove} disabled={busy} className={dangerCls}>Delete series</button>
+                  <button type="button" onClick={cancelThis} disabled={busy} className={actionCls}>Cancel this one</button>
+                  <button type="button" onClick={() => { setError(''); setMoving(true) }} disabled={busy} className={actionCls}>Move this one</button>
+                  <button type="button" onClick={() => onEdit(ev)} disabled={busy} className={actionCls}>Edit series</button>
+                  <button type="button" onClick={remove} disabled={busy} className={dangerCls}>Delete series</button>
                 </>
               ) : (
                 <>
-                  <button onClick={() => onEdit(ev)} disabled={busy} className={actionCls}>Edit</button>
-                  <button onClick={remove} disabled={busy} className={dangerCls}>Delete</button>
+                  <button type="button" onClick={() => onEdit(ev)} disabled={busy} className={actionCls}>Edit</button>
+                  <button type="button" onClick={remove} disabled={busy} className={dangerCls}>Delete</button>
                 </>
               )}
             </div>

@@ -28,6 +28,9 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
+const TIMED_OPS: CalendarEvent = { ...OPS, all_day: false, start_time: '10:00:00', end_time: '11:00:00' }
+const CANCELLED: EventException = { event_id: 'e1', occurrence_date: '2027-01-18', is_cancelled: true, moved_to: null, start_time: null, end_time: null }
+
 describe('EventFormModal', () => {
   it('adds an event on the default date', async () => {
     const { onSaved } = renderForm()
@@ -82,6 +85,55 @@ describe('EventFormModal', () => {
     expect(screen.queryByText(/1 Mar 2027/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Restore Mon, 18 Jan 2027' }))
     await waitFor(() => expect(h.api.restoreOccurrence).toHaveBeenCalledWith('e1', '2027-01-18'))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+  })
+
+  it('editing pre-fills the form and Save sends the id with the changed title', async () => {
+    const { onSaved } = renderForm(TIMED_OPS)
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Operation Hit Meeting')
+    expect((screen.getByLabelText('Repeat') as HTMLSelectElement).value).toBe('biweekly')
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Ops Review' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(h.api.saveEvent).toHaveBeenCalledWith('e1', expect.objectContaining({
+      title: 'Ops Review', starts_on: '2027-01-04', repeat_rule: 'biweekly',
+    }))
+  })
+
+  it('a failed restore shows the reason and does not close the form', async () => {
+    h.api.restoreOccurrence.mockResolvedValue({ ok: false, reason: 'boom' })
+    const { onSaved } = renderForm(OPS, [CANCELLED])
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Mon, 18 Jan 2027' }))
+    expect(await screen.findByText("Couldn't restore: boom")).toBeTruthy()
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it('is a labelled dialog and Escape closes it', () => {
+    const { onClose } = renderForm(OPS)
+    const dialog = screen.getByRole('dialog', { name: 'Edit series' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failed save as an alert', async () => {
+    h.api.saveEvent.mockResolvedValue({ ok: false, reason: 'nope' })
+    renderForm()
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'X' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't save: nope")
+  })
+
+  it('a double click on Restore sends one write, and Save is disabled meanwhile', async () => {
+    let finish: (v: { ok: true }) => void = () => {}
+    h.api.restoreOccurrence.mockReturnValue(new Promise(res => { finish = res }))
+    const { onSaved } = renderForm(OPS, [CANCELLED])
+    const restore = screen.getByRole('button', { name: 'Restore Mon, 18 Jan 2027' })
+    fireEvent.click(restore)
+    fireEvent.click(restore)
+    expect(h.api.restoreOccurrence).toHaveBeenCalledTimes(1)
+    expect((screen.getByRole('button', { name: 'Saving...' }) as HTMLButtonElement).disabled).toBe(true)
+    finish({ ok: true })
     await waitFor(() => expect(onSaved).toHaveBeenCalled())
   })
 })

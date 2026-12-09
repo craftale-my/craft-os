@@ -41,23 +41,29 @@ export function MonthGrid({ year, month, items, today, selectedDay, onSelectDay,
                 type="button"
                 onClick={() => onSelectDay(date)}
                 aria-label={fmtDay(date)}
+                aria-current={date === today ? 'date' : undefined}
+                aria-pressed={selectedDay === date}
                 className={`self-start w-6 h-6 rounded-full text-xs font-semibold flex items-center justify-center hover:bg-[#F5EDE0] ${date === today ? 'bg-[#C4813A] text-white hover:bg-[#A86C2C]' : outside ? 'text-brown-faint' : 'text-brown-dark'}`}
               >
                 {Number(date.slice(8))}
               </button>
-              {dayItems.slice(0, MAX_PER_DAY).map(it => (
+              {dayItems.slice(0, MAX_PER_DAY).map(it => {
+                const outlet = (it.layer === 'meeting' || it.layer === 'outlet_event') && it.detail ? it.detail : null
+                return (
                 <button
                   key={it.key}
                   type="button"
                   onClick={() => onOpenItem(it)}
-                  title={it.title}
+                  title={outlet ? `${it.title} · ${outlet}` : it.title}
                   className="w-full text-left text-[11px] leading-tight rounded px-1 py-0.5 truncate text-brown-dark hover:brightness-95"
                   style={{ backgroundColor: `${layerColor(it.layer)}22`, borderLeft: `3px solid ${layerColor(it.layer)}` }}
                 >
                   {it.time && <span className="text-brown-muted mr-1">{fmtTime(it.time)}</span>}
                   <span>{it.title}</span>
+                  {outlet && <span className="text-brown-muted"> · {outlet}</span>}
                 </button>
-              ))}
+                )
+              })}
               {more > 0 && (
                 <button type="button" onClick={() => onSelectDay(date)} className="text-left text-[11px] font-semibold text-[#C4813A] px-1 hover:underline">
                   +{more} more

@@ -55,7 +55,7 @@ describe('visibleNav', () => {
 
   it('子项被 capability 全部过滤掉时整个大类消失', () => {
     // Reviews 要 view_team + conduct_reviews 两个都有;只有后者时不该冒出来,
-    // Work 模块也因为子项全被滤掉而整个消失。
+    // Work 里的 Tasks / Projects 被滤掉,但 Calendar 人人可见,所以 Work 仍在。
     const nav = visibleNav(canWith('conduct_reviews'))
     expect(ids(nav)).toEqual(['people', 'time-pay', 'work', 'pos', 'handbook', 'profile', 'feedback'])
     const people = nav.find(e => e.id === 'people')!

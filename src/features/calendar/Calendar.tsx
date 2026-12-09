@@ -21,7 +21,7 @@ function readHidden(): Layer[] {
   }
 }
 
-const navBtn = 'px-2.5 py-1.5 rounded-lg border border-[#D4C5B0] text-sm text-brown-medium hover:bg-[#F5EDE0]'
+const navBtn = 'px-2.5 py-1.5 rounded-lg border border-[#D4C5B0] text-sm text-brown-btn hover:bg-[#F5EDE0]'
 
 export default function CalendarPage() {
   const { can } = useCan()
@@ -107,7 +107,7 @@ export default function CalendarPage() {
       </div>
 
       {data.failed.length > 0 && (
-        <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2 mb-3">
+        <p role="alert" className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2 mb-3">
           Couldn't load: {data.failed.join(', ')}.
         </p>
       )}
@@ -132,6 +132,7 @@ export default function CalendarPage() {
 
       {openItem && !form && (
         <ItemDetailModal
+          key={openItem.key}
           item={openItem}
           canManage={canManage}
           onClose={() => setOpenItem(null)}
