@@ -153,7 +153,7 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
       <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown}
         className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-card p-4 outline-none sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
         <button type="button" onClick={onClose} aria-label="Close"
-          className="absolute right-2 top-2 flex h-10 w-10 items-center justify-center rounded-full text-xl text-brown-muted hover:bg-brown-track">✕</button>
+          className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full text-xl text-brown-muted hover:bg-brown-track">✕</button>
         <p aria-live="polite" className="sr-only">{busyText}</p>
         {signedIn && !member.me ? (
           <>

@@ -57,7 +57,7 @@ export default function CartPage({ menu, me, mine, others, pairs, subtotalSen, s
   const pick = aiPick && !closed && status === 'ready' && onAiAdd && onAiHide ? aiPick : null
   const strip = pick ? pairs.filter((p) => p.id !== pick.product.id) : pairs
   return (
-    <div className={earn ? 'pb-44' : 'pb-28'}>
+    <div className={earn ? 'pb-56' : 'pb-28'}>
       <PageHeader title="Cart" onBack={onBack} />
       {mine.length > 0 && (
         <section aria-labelledby="cart-mine" className="px-4 pt-4">
