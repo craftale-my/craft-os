@@ -164,14 +164,27 @@ export async function fetchOpenBills(branchId: string): Promise<OpenBillRow[]> {
   return (data ?? []) as OpenBillRow[]
 }
 
+const BILL_ITEM_COLS = (reward: boolean) =>
+  'id, order_id, product_id, name_snapshot, unit_price_sen, sst_rate_bp, takeaway_fee_sen, order_type, qty, note, modifiers_snapshot, voided_at, ' +
+  `catalog_discount_bp, catalog_discount_name, discount_kind, discount_value, discount_reason, ${reward ? 'reward_redemption_id, ' : ''}guest_id, guest_label, served_at, ` +
+  'orders!inner(order_no, source, placed_at)'
+/** Postgres' undefined_column, as PostgREST passes it on: the database has no loyalty migration yet. */
+const UNDEFINED_COLUMN = '42703'
+
+/** The bill's items. A database without the loyalty migration (no order_items.reward_redemption_id: loyalty spec §9
+ *  "Front end before SQL") is read again without that column, every line holding no reward. */
 export async function fetchBillItems(billId: string): Promise<BillItemRow[]> {
-  const { data, error } = await supabase.from('order_items')
-    .select('id, order_id, product_id, name_snapshot, unit_price_sen, sst_rate_bp, takeaway_fee_sen, order_type, qty, note, modifiers_snapshot, voided_at, ' +
-            'catalog_discount_bp, catalog_discount_name, discount_kind, discount_value, discount_reason, reward_redemption_id, guest_id, guest_label, served_at, ' +
-            'orders!inner(order_no, source, placed_at)')
-    .eq('bill_id', billId)
+  const read = async (reward: boolean) => {
+    const { data, error } = await supabase.from('order_items').select(BILL_ITEM_COLS(reward)).eq('bill_id', billId)
+    return { rows: (data ?? []) as unknown as BillItemRow[], error: error as { message: string; code?: string } | null }
+  }
+  let { rows, error } = await read(true)
+  if (error?.code === UNDEFINED_COLUMN) {
+    ({ rows, error } = await read(false))
+    rows = rows.map((r) => ({ ...r, reward_redemption_id: null }))
+  }
   if (error) fail(error)
-  return ((data ?? []) as unknown as BillItemRow[])
+  return rows
     .sort((a, b) => a.orders.placed_at.localeCompare(b.orders.placed_at) || a.name_snapshot.localeCompare(b.name_snapshot))
 }
 

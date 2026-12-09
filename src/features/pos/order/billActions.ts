@@ -27,7 +27,6 @@ export function billActions(p: {
   qrPaused: boolean; qrRequiresOpenBill: boolean; billDiscount: boolean
   unservedCount?: number   // W7: live sent lines not served yet — Mark all served right after Send
   rewardsOn?: boolean      // loyalty: the Rewards switch (pos_bill_rewards' enabled)
-  hasMember?: boolean      // ...the bill has a member (Reward is shown off without one: billActionNotes)
   hasReward?: boolean      // ...the bill holds an applied reward
   moreReward?: boolean     // ...and another one can still join it (the birthday dessert, due and not on the bill)
 }): BillAction[] {

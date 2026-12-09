@@ -119,7 +119,7 @@ describe('Mark all served (W7 spec §6)', () => {
 })
 
 describe('Reward (loyalty spec §5 "Staff (POS)")', () => {
-  const on = { ...table, rewardsOn: true, hasMember: true, hasReward: false }
+  const on = { ...table, rewardsOn: true, hasReward: false }
   it('Reward right after Member on an open bill while rewards are on; Remove reward in its place once the bill holds one', () => {
     const a = billActions(on)
     expect(a.indexOf('reward')).toBe(a.indexOf('member') + 1)

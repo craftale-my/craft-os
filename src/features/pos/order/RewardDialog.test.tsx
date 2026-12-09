@@ -127,6 +127,38 @@ describe('RewardDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it.each([
+    'That code is not right.',
+    'That code has expired. Ask the member for a new code.',
+    'Ask the member for a new code.',
+  ])('a code refusal (%s) empties the boxes and stays on the code', async (sentence) => {
+    const { load } = open({ onApply: async () => ({ ok: false, error: sentence }) })
+    fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
+    fireEvent.change(codeInput(), { target: { value: '000000' } })
+    fireEvent.click(applyBtn())
+    expect((await screen.findByRole('alert')).textContent).toBe(sentence)
+    expect(codeInput().value).toBe('')
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('any other refusal: the sentence, the rewards read again, back to the pick with the new data', async () => {
+    const fresh = data({ member: { memberId: 'm', phone: '+60123456789', points: 90 }, rewards: [{ ...rm3, slots: [{ ...rm3.slots[0], lines: [] }] }] })
+    const { load } = open({
+      load: vi.fn().mockResolvedValueOnce(data()).mockResolvedValueOnce(fresh),
+      onApply: async () => ({ ok: false, error: 'That item cannot take this reward.' }),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
+    fireEvent.change(codeInput(), { target: { value: '123456' } })
+    fireEvent.click(applyBtn())
+    await screen.findByText('Member ••6789 · 90 points')
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('alert').textContent).toBe('That item cannot take this reward.')
+    expect(screen.queryByLabelText('6-digit code')).toBeNull()
+    const b = screen.getByRole('button', { name: /^RM 3 off a drink/ }) as HTMLButtonElement
+    expect(b.disabled).toBe(true)
+    expect(within(b).getByText('No drink on this bill yet.')).toBeTruthy()
+  })
+
   it('a refusal the server raises is shown, and the dialog stays', async () => {
     const { onClose } = open({ onApply: async () => { throw new Error('This bill has a part payment. Pay the rest first.') } })
     fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
@@ -135,6 +167,7 @@ describe('RewardDialog', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('This bill has a part payment. Pay the rest first.')
     expect(onClose).not.toHaveBeenCalled()
     expect(applyBtn().disabled).toBe(false)
+    expect(codeInput().value).toBe('123456')                        // the code may still be good: kept for a retry
   })
 
   it('Send code to WhatsApp: sent to the member\'s number, then Send again after 60 s', async () => {
@@ -156,6 +189,7 @@ describe('RewardDialog', () => {
     await act(async () => { vi.advanceTimersByTime(1000) })
     expect(again().disabled).toBe(false)
     expect(again().textContent).toBe('Send again')
+    expect(vi.getTimerCount()).toBe(0)                               // the countdown stops at 0
     fireEvent.click(again())
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2))
   })

@@ -24,6 +24,15 @@ export const SEND_GONE = "Couldn't send the code. Try again."
 export const SEND_BUSY = 'Too many codes right now. Ask the member to open their points on the table QR.'
 export const SEND_FAILED = "Couldn't send the code. Ask the member to open their points on the table QR."
 
+/** pos_reward_apply's refusals about the code itself (its exact words): the code boxes start again. Any other
+ *  refusal means the bill, the member or the reward changed underneath: the dialog reads them again. */
+export const CODE_REFUSALS: readonly string[] = [
+  'That code is not right.',
+  'That code has expired. Ask the member for a new code.',
+  'Ask the member for a new code.',
+]
+export const isCodeRefusal = (error: string): boolean => CODE_REFUSALS.includes(error)
+
 const UNEXPECTED = 'Unexpected reply from the server'
 
 /** The server's words, or plain words for a request that got no reply (never the browser's "Load failed"). */

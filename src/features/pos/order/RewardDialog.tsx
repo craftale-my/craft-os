@@ -5,7 +5,7 @@ import CodeBoxes, { CODE_LENGTH } from '../../../shared/components/CodeBoxes'
 import { formatSen } from './cart'
 import { memberLine, pointsWord } from './billMember'
 import {
-  ADD_MEMBER_FIRST, NO_LINE, offerable, preselect,
+  ADD_MEMBER_FIRST, NO_LINE, isCodeRefusal, offerable, preselect,
   type AppliedReward, type BillRewardOption, type BillRewards, type RewardResult,
 } from './billReward'
 
@@ -106,13 +106,14 @@ export default function RewardDialog({ billNo, load, onSend, onApply, onClose, n
     else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus() }
   }
 
-  // the countdown for Send again
+  // the countdown for Send again; it stops at 0
+  const wait = sentAt === null ? 0 : Math.max(0, SEND_AGAIN_SECONDS - Math.floor((tick - sentAt) / 1000))
+  const counting = wait > 0
   useEffect(() => {
-    if (sentAt === null) return
+    if (sentAt === null || !counting) return
     const timer = setInterval(() => setTick(now()), 1000)
     return () => clearInterval(timer)
-  }, [sentAt, now])
-  const wait = sentAt === null ? 0 : Math.max(0, SEND_AGAIN_SECONDS - Math.floor((tick - sentAt) / 1000))
+  }, [sentAt, counting, now])
 
   const toStep = (next: Step) => {
     setS(next); setCode(''); setError(null); setSentAt(null)
@@ -148,8 +149,13 @@ export default function RewardDialog({ billNo, load, onSend, onApply, onClose, n
     }
     if (r.ok) { busyRef.current = false; onClose(); return }      // applied: nothing half-done stays on screen
     busyRef.current = false; setBusyWhat(null)
-    setError(r.error); setCode('')
-    codeRef.current?.focus()                                       // ready for the next try or a paste
+    if (isCodeRefusal(r.error)) {
+      setError(r.error); setCode('')
+      codeRef.current?.focus()                                     // ready for the next try or a paste
+      return
+    }
+    // the bill, the member or the reward changed underneath: read them again and pick again, with the sentence
+    toStep({ step: 'pick' }); setError(r.error); setTryKey((k) => k + 1)
   }
 
   const btn = 'min-h-12 rounded-xl font-medium disabled:opacity-40'
@@ -170,6 +176,7 @@ export default function RewardDialog({ billNo, load, onSend, onApply, onClose, n
           <span className="text-sm text-brown-muted">Bill {billNo}</span>
         </div>
         {member && <p className="mt-1 text-sm text-brown-muted">{memberLine(member.phone)} · {pointsWord(member.points)}</p>}
+        {error && s.step === 'pick' && <p role="alert" className="mt-3 rounded bg-red-50 p-2 text-sm text-red-700">{error}</p>}
 
         {!data ? (
           <>

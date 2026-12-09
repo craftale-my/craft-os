@@ -2,7 +2,7 @@
 // A member's reward on a bill at the counter, driven through the order screen (loyalty spec §5 "Staff (POS)"):
 // bill actions → Reward → the dialog; Remove reward asks first, and asks which one on a bill holding two.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { AppliedReward, BillRewards } from './billReward'
 import type { OpenBillRow, TableRow } from './posApi'
 
@@ -53,7 +53,6 @@ const rewards = (over: Partial<BillRewards> = {}): BillRewards => ({
     slots: [{ slotNo: 1, label: 'Drink', capSen: 300, lines: [{ itemId: 'a', name: 'Iced Latte', unitPriceSen: 1400, offSen: 300 }] }] }],
   ...over,
 })
-const flush = () => act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
 const noop = () => {}
 const onChanged = vi.fn(async () => {})
 const screenFor = (online = true) => (
@@ -63,6 +62,21 @@ const screenFor = (online = true) => (
     onSent={noop} onPay={noop} onSendAndPay={async () => {}} onChanged={onChanged} onDraftCount={noop} onSending={noop} />
 )
 const actionsMenu = () => { fireEvent.click(screen.getByRole('button', { name: 'Bill actions' })) }
+/** The screen once the bill's rewards and member are read: the bill actions show what they say. */
+async function ready(n = 1) {
+  await waitFor(() => expect(h.fetchBillRewards).toHaveBeenCalledTimes(n))
+  await waitFor(() => expect(h.fetchBillMember).toHaveBeenCalled())
+  await screen.findByRole('region', { name: 'Bill' })
+}
+/** Opens the bill actions once they show `name` (the reads behind them have landed). */
+async function menuWith(name: string) {
+  await waitFor(() => {
+    cleanupMenu()
+    actionsMenu()
+    expect(item(name)).toBeTruthy()
+  })
+}
+const cleanupMenu = () => { const close = screen.queryByRole('button', { name: 'Close bill actions' }); if (close) fireEvent.click(close) }
 const item = (name: string) => screen.queryByRole('menuitem', { name: new RegExp(`^${name}`) }) as HTMLButtonElement | null
 
 beforeEach(() => {
@@ -77,38 +91,51 @@ beforeEach(() => {
 describe('OrderScreen — Reward', () => {
   it('Reward → the dialog → Apply: the bill is read again and the dialog closes', async () => {
     render(screenFor())
-    await flush()
-    actionsMenu()
+    await menuWith('Reward')
     fireEvent.click(item('Reward') as HTMLButtonElement)
     fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
     fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '482913' } })
     const reads = h.fetchBillRewards.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
-    await flush()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Reward' })).toBeNull())
     expect(h.applyReward).toHaveBeenCalledWith('b1', 'r1', ['a'], '482913')
-    expect(screen.queryByRole('dialog', { name: 'Reward' })).toBeNull()
-    expect(h.fetchBillRewards.mock.calls.length).toBeGreaterThan(reads)
+    await waitFor(() => expect(h.fetchBillRewards.mock.calls.length).toBeGreaterThan(reads))
     expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('an Apply with no reply reads the bill again before the dialog shows the error', async () => {
+    h.applyReward.mockRejectedValue(new Error('No reply from the server. Check the internet connection and try again.'))
+    render(screenFor())
+    await menuWith('Reward')
+    fireEvent.click(item('Reward') as HTMLButtonElement)
+    fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '482913' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('No reply from the server. Check the internet connection and try again.')
+    expect(onChanged).toHaveBeenCalled()
+    await waitFor(() => expect(h.fetchBillRewards.mock.calls.length).toBeGreaterThan(1))
+    expect(screen.getByRole('dialog', { name: 'Reward' })).toBeTruthy()
   })
 
   it('no Reward while rewards are off; off with its note offline and without a member', async () => {
     h.fetchBillRewards.mockResolvedValue(rewards({ enabled: false }))
     render(screenFor())
-    await flush()
-    actionsMenu()
+    await ready()
+    await menuWith('Member')
     expect(item('Reward')).toBeNull()
     cleanup()
     h.fetchBillRewards.mockResolvedValue(rewards())
     render(screenFor(false))
-    await flush()
-    actionsMenu()
+    await menuWith('Reward')
     expect(item('Reward')?.disabled).toBe(true)
     expect(item('Reward')?.textContent).toContain('Reward needs a connection')
     cleanup()
     h.fetchBillMember.mockResolvedValue(null)
     render(screenFor())
-    await flush()
-    actionsMenu()
+    await waitFor(() => {
+      cleanupMenu(); actionsMenu()
+      expect(item('Reward')?.textContent).toContain('Add the member first.')
+    })
     expect(item('Reward')?.disabled).toBe(true)
     expect(item('Reward')?.textContent).toContain('Add the member first.')
   })
@@ -116,8 +143,7 @@ describe('OrderScreen — Reward', () => {
   it('Remove reward in place of Reward: asks first, with the points that go back', async () => {
     h.fetchBillRewards.mockResolvedValue(rewards({ applied: [drink] }))
     render(screenFor())
-    await flush()
-    actionsMenu()
+    await menuWith('Remove reward')
     expect(item('Reward$')).toBeNull()
     fireEvent.click(item('Remove reward') as HTMLButtonElement)
     expect(screen.getByRole('dialog', { name: 'Remove this reward? 150 points go back to the member.' })).toBeTruthy()
@@ -128,8 +154,7 @@ describe('OrderScreen — Reward', () => {
   it('a bill with a points reward and the birthday dessert asks which one first', async () => {
     h.fetchBillRewards.mockResolvedValue(rewards({ applied: [drink, cake] }))
     render(screenFor())
-    await flush()
-    actionsMenu()
+    await menuWith('Remove reward')
     fireEvent.click(item('Remove reward') as HTMLButtonElement)
     expect(screen.getByRole('menu', { name: 'Rewards on this bill' })).toBeTruthy()
     fireEvent.click(item('Birthday dessert') as HTMLButtonElement)
@@ -142,9 +167,7 @@ describe('OrderScreen — Reward', () => {
       { id: 'bd', name: 'Birthday dessert', kind: 'birthday', pointsCost: 0, ready: true, missing: 0, slots: [] },
     ] }))
     render(screenFor())
-    await flush()
-    actionsMenu()
-    expect(item('Remove reward')).toBeTruthy()
+    await menuWith('Remove reward')
     expect(item('Reward$')).toBeTruthy()
   })
 })

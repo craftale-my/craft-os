@@ -40,11 +40,12 @@ import PickerSheet from '../checkout/BillPickers'
 import ConfirmDialog, { type ConfirmRequest } from '../shell/ConfirmDialog'
 import PaxDialog from '../shell/PaxDialog'
 import MemberDialog from './MemberDialog'
-import { clearBillMember, memberLine, pointsWord, setBillMember } from './billMember'
+import { clearBillMember, memberLine, setBillMember } from './billMember'
 import { useBillMember } from './useBillMember'
 import RewardDialog from './RewardDialog'
 import ActionsOverlay from './ActionsOverlay'
-import { applyReward, fetchBillRewards, removeReward, sendRewardCode, type AppliedReward } from './billReward'
+import { applyReward, fetchBillRewards, isCodeRefusal, removeReward, sendRewardCode, type AppliedReward, type RewardResult } from './billReward'
+import { removeRewardConfirm, useBillReward } from './useBillReward'
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const BILL_GONE = 'This bill is no longer open.'
@@ -250,23 +251,9 @@ export default function OrderScreen({
   // once this bill's read is done (never the previous bill's member, nothing while unknown)
   const billMember = useBillMember(bill?.id ?? null, `${refreshKey}:${localKey}`)
   const member = billMember.member
-  // loyalty spec §5 "Staff (POS)": the Rewards switch and the bill's applied rewards, read on the same key; a failed
-  // read keeps an earlier good read of the same bill, else Reward is hidden (as when rewards are off)
-  const [rewards, setRewards] = useState<{ billId: string; enabled: boolean; applied: AppliedReward[]; birthdayDue: boolean } | null>(null)
-  useEffect(() => {
-    if (!bill) return
-    const billId = bill.id
-    let alive = true
-    fetchBillRewards(billId).then(
-      (r) => {
-        if (alive) setRewards({ billId, enabled: r.enabled, applied: r.applied, birthdayDue: r.rewards.some((w) => w.kind === 'birthday') })
-      },
-      () => { if (alive) setRewards((x) => (x?.billId === billId ? x : null)) },
-    )
-    return () => { alive = false }
-  }, [bill?.id, refreshKey, localKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  const billRewards = bill && rewards?.billId === bill.id ? rewards : null
-  const applied = billRewards?.applied ?? []
+  // loyalty spec §5 "Staff (POS)": the bill's rewards on the same key
+  const billReward = useBillReward(bill?.id ?? null, `${refreshKey}:${localKey}`)
+  const applied = billReward.applied
 
   const billDisc = bill ? storedDiscount(bill) : null
   const view = billView({
@@ -367,9 +354,7 @@ export default function OrderScreen({
     isTable: target.kind === 'table', hasBill: !!bill, loaded, liveSentCount: view.liveSentCount, draftCount: view.draftCount,
     qrPaused: paused, qrRequiresOpenBill: billing?.settings.qrRequiresOpenBill ?? false, billDiscount: billDisc !== null,
     unservedCount: unservedIds(view.sent).length,
-    rewardsOn: billRewards?.enabled ?? false, hasMember: member !== null, hasReward: applied.length > 0,
-    // the birthday dessert stays available next to Remove reward while it is due and not on this bill (spec §5)
-    moreReward: (billRewards?.enabled ?? false) && billRewards?.birthdayDue === true && !applied.some((a) => a.kind === 'birthday'),
+    ...billReward.actionFlags,
   })
   const partPaid = bill ? summaries.get(bill.id)?.paidSen ?? 0 : 0       // split spec §3.5
   // shown off with why: offline (split), or a part paid (split, discount, void: the server refuses them)
@@ -422,10 +407,7 @@ export default function OrderScreen({
     if (!bill) return
     const billId = bill.id
     setDialog(null)
-    setConfirm({
-      title: r.pointsCost > 0 ? `Remove this reward? ${pointsWord(r.pointsCost)} go${r.pointsCost === 1 ? 'es' : ''} back to the member.` : 'Remove this reward?',
-      confirmLabel: 'Remove reward', onConfirm: () => void run(() => removeReward(billId, r.redemptionId)),
-    })
+    setConfirm(removeRewardConfirm(r, () => void run(() => removeReward(billId, r.redemptionId))))
   }
   const pickItemAction = (row: SentRow, a: ItemAction) => {
     if (itemNotes[a]) return
@@ -606,8 +588,13 @@ export default function OrderScreen({
         <RewardDialog billNo={bill.bill_no} load={() => fetchBillRewards(bill.id)}
           onSend={(id) => sendRewardCode(bill.id, id)}
           onApply={async (id, itemIds, code) => {
-            const r = await applyReward(bill.id, id, itemIds, code)
-            if (r.ok) { setLocalKey((k) => k + 1); void onChanged() }
+            const reread = () => { setLocalKey((k) => k + 1); return onChanged() }
+            let r: RewardResult
+            try { r = await applyReward(bill.id, id, itemIds, code) } catch (e) {
+              await reread()                                    // no reply: the reward may have landed; show the bill as it is
+              throw e
+            }
+            if (r.ok || !isCodeRefusal(r.error)) void reread()   // applied, or the bill changed underneath
             return r
           }}
           onClose={() => setDialog(null)} />
