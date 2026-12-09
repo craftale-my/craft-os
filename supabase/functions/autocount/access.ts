@@ -13,6 +13,9 @@ export const ACTIONS: Record<string, Access> = {
   get_party: 'any',
   company_profile: 'any',
   tax_entities: 'any',
+  get_tax_entity: 'any',
+  statement: 'any',
+  dashboard: 'any',
   // Status marks change no ledger figure, so they need no second person (plan Global Constraints).
   set_status: 'any',
   push_queue: 'job',

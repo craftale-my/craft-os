@@ -34,10 +34,14 @@ describe('isAllowed', () => {
     expect(isAllowed('PUT', '/invoice/void')).toBe(false)
   })
 
-  it('allows PUT only on customers, suppliers and the two status updates', () => {
-    for (const p of ['/debtor', '/creditor', '/quotation/updatestatus', '/purchaseorder/updatestatus']) expect(isAllowed('PUT', p)).toBe(true)
-    expect(isAllowed('PUT', '/invoice')).toBe(false)
-    expect(isAllowed('PUT', '/journalentry')).toBe(false)
+  it('allows PUT only on customers, suppliers, tax entities, the eight changeable documents and the two status updates', () => {
+    for (const p of ['/debtor', '/creditor', '/taxentity', '/quotation/updatestatus', '/purchaseorder/updatestatus']) expect(isAllowed('PUT', p)).toBe(true)
+    for (const p of ['journalentry', 'payment', 'purchaseinvoice', 'quotation', 'invoice', 'creditnote', 'purchaseorder', 'purchasereturn']) {
+      expect(isAllowed('PUT', `/${p}`)).toBe(true)
+    }
+    expect(isAllowed('PUT', '/knockoffentry')).toBe(false)
+    expect(isAllowed('PUT', '/taxentity/listing')).toBe(false)
+    expect(isAllowed('PUT', '/invoice/listing')).toBe(false)
     expect(isAllowed('PUT', '/invoice/updatestatus')).toBe(false)
     expect(isAllowed('PUT', '/product')).toBe(false)
     expect(isAllowed('POST', '/quotation/updatestatus')).toBe(false)
@@ -49,6 +53,14 @@ describe('isAllowed', () => {
     expect(isAllowed('DELETE', '/invoice')).toBe(false)
     expect(isAllowed('DELETE', '/journalentry')).toBe(false)
     expect(isAllowed('DELETE', '/debtor')).toBe(false)
+  })
+
+  it('allows a tax entity to be created, and nothing else under it', () => {
+    expect(isAllowed('POST', '/taxentity')).toBe(true)
+    expect(isAllowed('GET', '/taxentity/listing')).toBe(true)
+    expect(isAllowed('POST', '/taxentity/listing')).toBe(false)
+    expect(isAllowed('POST', '/taxentity/void')).toBe(false)
+    expect(isAllowed('DELETE', '/taxentity')).toBe(false)
   })
 
   it('refuses every other call that changes or removes something', () => {
@@ -131,7 +143,7 @@ describe('acRequest', () => {
   it('refuses a call that is not on the allow-list without making a request', async () => {
     const f = vi.fn()
     await expect(acRequest(cfg, f, 'POST', '/knockoffentry/void', { body: {} })).rejects.toThrow('not allowed')
-    await expect(acRequest(cfg, f, 'PUT', '/journalentry', { body: {} })).rejects.toThrow('not allowed')
+    await expect(acRequest(cfg, f, 'PUT', '/knockoffentry', { body: {} })).rejects.toThrow('not allowed')
     await expect(acRequest(cfg, f, 'DELETE', '/invoice', { query: { docNo: 'I-1' } })).rejects.toThrow('not allowed')
     expect(f).not.toHaveBeenCalled()
   })

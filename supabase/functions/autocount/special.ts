@@ -1,8 +1,11 @@
-// Pushes that change something AutoCount already has: a void (or a knock-off delete) and a customer or supplier
-// record. None carries our reference, so the generic lookup cannot find them; instead each reads its target first
+// Pushes that change something AutoCount already has: a void (or a knock-off delete), a change to a posted document,
+// and a customer or supplier record (with its tax details). None carries our reference, so the generic lookup cannot find them; instead each reads its target first
 // and treats "already done" as posted. That read is what makes a resend after an unknown answer safe.
 import { field, type AcReply } from './client.ts'
-import { DOC, checkPayload, isCashDocOf, partyBody, voidTarget, type LedgerDocType } from './documents.ts'
+import {
+  DOC, TAX_FIELDS, TAX_KEYS, amendTarget, canonical, checkPayload, fingerprint, isCashDocOf, linksToTaxEntity, partyBody, taxCreateBody,
+  taxEntityLink, taxEntityMatching, voidTarget, withPushRef, type LedgerDocType,
+} from './documents.ts'
 import type { DraftRow, FinishFields, Outcome, PushPorts } from './push.ts'
 
 const LABEL: Record<LedgerDocType, string> = {
@@ -74,6 +77,57 @@ export async function pushVoid(ports: PushPorts, d: DraftRow): Promise<Outcome> 
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+const failed = (error: string): Result => ({ outcome: 'failed_validation', f: { error } })
+
+async function amendResult(ports: PushPorts, d: DraftRow): Promise<Result> {
+  const problem = checkPayload('amend', d.payload)
+  const target = amendTarget(d.payload)
+  if (problem || !target) return failed(problem ?? 'The change has no document')
+  const { docType, docNo: typed } = target
+  const spec = DOC[docType]
+  const absent = failed(`AutoCount has no ${LABEL[docType]} ${typed}`)
+
+  const live = await ports.get(spec.path, { docNo: typed })
+  if (live.kind !== 'ok') return refusal(live, absent)
+  const master = field(live.body, 'master')
+  if (!isObj(master)) return UNEXPECTED
+  if (!isCashDocOf(docType, live.body)) return failed(`${typed} is not a ${LABEL[docType]}`)
+  if (field(master, 'cancelled') === true) return failed(`${typed} is void and cannot be changed`)
+
+  // What the create path would send, on the document's own number and with the reference that links it to its draft.
+  const docNo = text(field(master, 'docNo')) || typed
+  const built = withPushRef(docType, d.payload.record as Obj, spec.refField ? text(field(master, spec.refField)) : '')
+  const body = { ...built, master: { ...(built.master as Obj), docNo } }
+  const posted: Result = { outcome: 'posted', f: { docNo, location: null } }
+  const now = canonical(docType, live.body)
+  const wanted = canonical(docType, body)
+  if (JSON.stringify(now) === JSON.stringify(wanted)) return posted
+
+  if (await fingerprint(docType, live.body) !== text(d.payload.basis)) {
+    return d.needs_lookup
+      ? { outcome: 'needs_review', f: { error: `AutoCount holds neither what this change started from nor what it asked for. Check ${typed} in AutoCount.` } }
+      : failed(`${typed} changed in AutoCount after this was entered. Open it again and enter the change again.`)
+  }
+  // The form locks the party; this is the check that counts.
+  for (const k of ['debtorCode', 'creditorCode']) {
+    if (k in now.master && now.master[k] !== wanted.master[k]) {
+      return failed(`A change cannot move ${typed} to another ${k === 'debtorCode' ? 'customer' : 'supplier'}`)
+    }
+  }
+
+  const r = await ports.put(spec.path, { docNo }, body)
+  if (r.kind === 'ok') return posted
+  // A refusal after an attempt whose answer we never got may be AutoCount saying that attempt worked.
+  if (r.kind === 'validation' && d.needs_lookup) {
+    return { outcome: 'needs_review', f: { error: `AutoCount refused the change on a second attempt: ${r.message}` } }
+  }
+  return refusal(r, absent)
+}
+
+/** Replace a posted document with an approved change. Never spawns a knock-off: a change cannot settle anything. */
+export async function pushAmend(ports: PushPorts, d: DraftRow): Promise<Outcome> {
+  return finish(ports, d, await amendResult(ports, d))
+}
 
 /** The record fields an edit compares, with the words its refusal uses. The code and the currency are never changed. */
 const EDITABLE: ReadonlyArray<[string, string]> = [
@@ -85,6 +139,85 @@ const EDITABLE: ReadonlyArray<[string, string]> = [
 const norm = (v: unknown) => (typeof v === 'string' ? v.trim() || null : v === undefined ? null : v)
 
 const UNEXPECTED: Result = { outcome: 'unknown', f: { error: 'AutoCount sent an unexpected record' } }
+
+const TAX_LISTING_MAX_PAGES = 10
+
+/** Every tax entity AutoCount lists (listing rows: id, name, TIN, …), or the outcome that ends the push. */
+export async function readTaxEntities(get: PushPorts['get']): Promise<{ rows: unknown[] } | { res: Result }> {
+  const rows: unknown[] = []
+  for (let page = 1; page <= TAX_LISTING_MAX_PAGES; page++) {
+    const r = await get('/taxentity/listing', { page: String(page) })
+    if (r.kind !== 'ok') return { res: refusal(r, failed('AutoCount has no tax entity listing')) }
+    const data = field(r.body, 'data')
+    if (!Array.isArray(data)) return { res: { outcome: 'unknown', f: { error: 'AutoCount sent an unexpected tax entity listing' } } }
+    if (data.length === 0) return { rows }
+    rows.push(...data)
+  }
+  // Not finding one among a part of them proves nothing, and creating one could make a second.
+  return { res: failed('AutoCount has more tax entities than Craft OS can search') }
+}
+
+/** Set a field of an AutoCount record whatever the letter case it came in. */
+function setField(rec: Obj, name: string, value: unknown) {
+  const key = Object.keys(rec).find(k => k.toLowerCase() === name.toLowerCase()) ?? name
+  rec[key] = value
+}
+
+/**
+ * Before a customer or supplier is written: make AutoCount's tax entity hold the draft's tax details, and answer the
+ * text the record's `taxEntity` must hold (undefined: the draft carries no tax details, leave the link alone).
+ * `liveLink` is what the live record's `taxEntity` holds ('' for none). Safe to repeat: an entity already updated
+ * is left alone, and one an earlier attempt created is found by its TIN or name.
+ */
+async function settleTax(ports: PushPorts, payload: Obj, liveLink: string, code: string): Promise<{ link?: string } | { res: Result }> {
+  if (!isObj(payload.tax)) return {}
+  const tax = payload.tax
+  const listed = await readTaxEntities(ports.get)
+  if ('res' in listed) return listed
+
+  if (!liveLink) {
+    const match = taxEntityMatching(listed.rows, tax)
+    if (match) return { link: taxEntityLink(match) }
+    const r = await ports.create('/taxentity', taxCreateBody(tax))
+    if (r.kind !== 'ok') return { res: refusal(r, failed('AutoCount has no such endpoint')) }
+    const again = await readTaxEntities(ports.get)
+    if ('res' in again) return again
+    const made = taxEntityMatching(again.rows, tax)
+    // A resend finds it by the same search, so nothing is created twice.
+    if (!made) return { res: { outcome: 'unknown', f: { error: 'AutoCount took the tax details but Craft OS could not find them again' } } }
+    return { link: taxEntityLink(made) }
+  }
+
+  const row = listed.rows.find(r => linksToTaxEntity(r, liveLink))
+  const missing = failed(`AutoCount links ${code} to tax details "${liveLink}" that Craft OS cannot find`)
+  const id = field(row, 'taxEntityId')
+  if (!row || id === undefined || id === null) return { res: missing }
+  const query = { taxEntityId: String(id) }
+  const live = await ports.get('/taxentity', query)
+  if (live.kind !== 'ok') return { res: refusal(live, missing) }
+  if (!isObj(live.body)) return { res: UNEXPECTED }
+  const current = live.body
+  const original = isObj(payload.taxOriginal) ? payload.taxOriginal : {}
+  const merged: Obj = { ...current }
+  let pending = false
+  for (const k of TAX_KEYS) {
+    const mine = norm(tax[k])
+    const was = norm(original[k])
+    if (mine === was) continue
+    const now = norm(field(current, k))
+    setField(merged, k, mine)
+    if (now === mine) continue
+    if (now !== was) {
+      return { res: failed(`AutoCount's tax ${TAX_FIELDS[k].label} changed after this was entered. Open the record again and enter the change again.`) }
+    }
+    pending = true
+  }
+  if (pending) {
+    const r = await ports.put('/taxentity', query, merged)
+    if (r.kind !== 'ok') return { res: refusal(r, missing) }
+  }
+  return { link: taxEntityLink(merged) }
+}
 
 async function partyResult(ports: PushPorts, d: DraftRow): Promise<{ res: Result; raw?: Obj }> {
   const problem = checkPayload(d.doc_type, d.payload)
@@ -111,8 +244,11 @@ async function partyResult(ports: PushPorts, d: DraftRow): Promise<{ res: Result
       return { res: { outcome: 'failed_validation', f: { error: `Code ${code} already exists in AutoCount` } } }
     }
     if (live.kind !== 'not_found') return { res: refusal(live, absent) }
-    const r = await ports.create(path, body)
-    return r.kind === 'ok' ? { res: posted, raw: body } : { res: refusal(r, noEndpoint) }
+    const tax = await settleTax(ports, d.payload, '', code)
+    if ('res' in tax) return { res: tax.res }
+    const sent = tax.link === undefined ? body : { ...body, taxEntity: tax.link }
+    const r = await ports.create(path, sent)
+    return r.kind === 'ok' ? { res: posted, raw: sent } : { res: refusal(r, noEndpoint) }
   }
 
   if (live.kind !== 'ok') return { res: refusal(live, absent) }
@@ -132,6 +268,13 @@ async function partyResult(ports: PushPorts, d: DraftRow): Promise<{ res: Result
     if (now !== was) {
       return { res: { outcome: 'failed_validation', f: { error: `AutoCount's ${label} changed after this was entered. Open the record again and enter the change again.` } } }
     }
+    pending = true
+  }
+  // The tax details are settled only once the record itself is known to be safe to change.
+  const tax = await settleTax(ports, d.payload, text(field(current, 'taxEntity')), code)
+  if ('res' in tax) return { res: tax.res }
+  if (tax.link !== undefined && norm(field(current, 'taxEntity')) !== tax.link) {
+    changes.taxEntity = tax.link
     pending = true
   }
   if (!pending) return { res: posted, raw: current }

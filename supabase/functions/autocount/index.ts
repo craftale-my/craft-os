@@ -2,18 +2,23 @@
 //
 // The only place that talks to AutoCount Cloud Accounting. The Key ID and API Key live here as function
 // secrets, never in a browser. It reads and creates; the only changes it makes are the short list client.ts
-// allows (voids, knock-off deletes, customer and supplier updates from approved drafts, and status marks).
+// allows (voids, knock-off deletes, changes to posted documents, customer, supplier and tax entity updates from
+// approved drafts, and status marks).
 //
 // Actions (POST { action, ... }) and who may call them are in access.ts:
 //   test_connection — (approve) read the company profile
 //   sync_master     — (approve) copy master data into ac_master now
 //   push            — (approve) { draftId }  send one approved draft
 //   list_documents  — (any)     { docType, from, to, page }  live documents in AutoCount, cached 60 s
-//   get_document    — (any)     { docType, docNo }  one live document and what settled it
+//   get_document    — (any)     { docType, docNo }  one live document, what settled it, and its fingerprint (basis)
 //   open_items      — (any)     { accNo, date }  a customer's or supplier's open documents on that date
 //   aging           — (any)     { side }  unpaid invoices (customer) or bills (supplier), cached 5 min per side
-//   get_party       — (any)     { side, code }  one live customer or supplier record
+//   get_party       — (any)     { side, code }  one live customer or supplier record and its tax details
 //   company_profile — (any)     the company's name and address, cached 1 hour
+//   tax_entities    — (any)     AutoCount's tax entities (first page), cached 60 s
+//   get_tax_entity  — (any)     { id }  one full tax entity
+//   statement       — (any)     { side, code, from, to }  a customer's or supplier's statement, cached 60 s
+//   dashboard       — (any)     the Overview's figures, cached 5 min
 //   set_status      — (any)     { docType, docNo, status, lostReason? }  mark a quotation or purchase order
 //   push_queue      — (job)     send every draft that is waiting, one per second, at most 20 per run
 //   sync_job        — (job)     the nightly master-data sync
@@ -30,9 +35,10 @@ import { resolveSecretKey } from '../_shared/secretKey.ts'
 import { ACTIONS, decide, secretMatches } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
 import {
-  DOC, HAS_KNOCKOFF_DETAILS, agingRows, agingUnknownParties, isCashDocOf, isLedger, readOpenItems, readPages, settledBy, statusBody,
-  statusLogLine, voidTarget, type LedgerDocType,
+  AMENDABLE, DOC, HAS_KNOCKOFF_DETAILS, agingRows, agingUnknownParties, amendTarget, fingerprint, isCashDocOf, isLedger, linksToTaxEntity,
+  readOpenItems, readPages, settledBy, statusBody, statusLogLine, voidTarget, type LedgerDocType,
 } from './documents.ts'
+import { STATEMENT_SOURCES, addDays, buildDashboard, buildStatement, statementPeriodProblem } from './ledger.ts'
 import { memo } from './memo.ts'
 import { pushOne, pushQueue, pushSettlement, type DraftRow, type PushPorts } from './push.ts'
 import { syncAll, type SyncPorts } from './sync.ts'
@@ -156,12 +162,13 @@ async function actionPush(admin: SupabaseClient, cfg: AcConfig, body: Record<str
   if (!d) throw new Refusal('This document is not waiting to be sent', 409)
   const ports = pushPorts(admin, cfg)
   const outcome = await pushOne(ports, d)
-  if (outcome === 'posted' && d.doc_type === 'void') {
-    // The voided document's list must not show it live for another minute.
-    const target = voidTarget(d.payload)
+  if (outcome === 'posted' && (d.doc_type === 'void' || d.doc_type === 'amend')) {
+    // The voided or changed document's list must not show it as it was for another minute.
+    const target = d.doc_type === 'void' ? voidTarget(d.payload) : amendTarget(d.payload)
     if (target) forget(target.docType)
-    forget('aging')
+    for (const k of ['aging', 'statement', 'dashboard']) forget(k)
   }
+  if (outcome === 'posted' && (d.doc_type === 'customer' || d.doc_type === 'supplier')) forget('tax_entities')
   if (outcome !== 'posted') return { outcome }
   // A receipt or payment that settles invoices left a knock-off draft behind (SQL ac_finish): send it now.
   // The parent is posted whatever happens here: a failure answers settlement 'unknown', never an error.
@@ -244,7 +251,9 @@ async function actionGet(cfg: AcConfig, body: Record<string, unknown>) {
     const k = await acRequest(cfg, fetch, 'GET', `${DOC[type].path}/knockoffdetails`, { query: { docNo } })
     settled = k.kind === 'ok' ? settledBy(k.body) : k.kind === 'not_found' ? [] : null
   }
-  return { document: r.body, settledBy: settled }
+  // What a change entered now starts from (special.ts pushAmend compares it before sending).
+  const basis = AMENDABLE.includes(type) ? await fingerprint(type, r.body) : ''
+  return { document: r.body, settledBy: settled, basis }
 }
 
 const side = (v: unknown): 'customer' | 'supplier' => {
@@ -287,7 +296,90 @@ async function actionGetParty(cfg: AcConfig, body: Record<string, unknown>) {
   if (!code) throw new Refusal('code is required')
   const r = await acRequest(cfg, fetch, 'GET', s === 'customer' ? '/debtor' : '/creditor', { query: { code } })
   if (r.kind === 'not_found') throw new Refusal(`AutoCount has no such ${s}`, 404)
-  return { record: mustBeOk(r).body }
+  const record = mustBeOk(r).body
+  return { record, tax: await linkedTaxEntity(cfg, str(field(record, 'taxEntity'))) }
+}
+
+async function readTaxEntity(cfg: AcConfig, id: string): Promise<unknown | null> {
+  const r = await acRequest(cfg, fetch, 'GET', '/taxentity', { query: { taxEntityId: id } })
+  return r.kind === 'not_found' ? null : mustBeOk(r).body
+}
+
+/** The full tax entity a customer's or supplier's `taxEntity` text names, or null. */
+async function linkedTaxEntity(cfg: AcConfig, link: string): Promise<unknown | null> {
+  if (!link) return null
+  const { rows } = await readPages(async (page) => {
+    const data = field(mustBeOk(await acRequest(cfg, fetch, 'GET', '/taxentity/listing', { query: { page } })).body, 'data')
+    if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
+    return data
+  }, 10)
+  const id = field(rows.find(row => linksToTaxEntity(row, link)), 'taxEntityId')
+  return id === undefined || id === null ? null : readTaxEntity(cfg, String(id))
+}
+
+async function actionGetTaxEntity(cfg: AcConfig, body: Record<string, unknown>) {
+  const id = typeof body.id === 'number' && Number.isFinite(body.id) ? String(body.id) : str(body.id)
+  if (!id) throw new Refusal('id is required')
+  const record = await readTaxEntity(cfg, id)
+  if (record === null) throw new Refusal('AutoCount has no such tax entity', 404)
+  return { record }
+}
+
+/** Every row of a document listing between two dates, at most `max` pages. */
+async function readListing(cfg: AcConfig, type: LedgerDocType, from: string, to: string, max: number) {
+  const spec = DOC[type]
+  return readPages(async (page) => {
+    const r = mustBeOk(await acRequest(cfg, fetch, 'GET', `${spec.path}/listing`, {
+      query: { page, startDate: from, endDate: to, ...(spec.cashDocType ? { docType: spec.cashDocType } : {}) },
+    }))
+    const data = field(r.body, 'data')
+    if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
+    return data
+  }, max)
+}
+
+const LEDGER_MAX_PAGES = 10
+
+async function actionStatement(cfg: AcConfig, body: Record<string, unknown>) {
+  const s = side(body.side)
+  const code = str(body.code)
+  const from = str(body.from)
+  const to = str(body.to)
+  if (!code) throw new Refusal('code is required')
+  const problem = statementPeriodProblem(from, to)
+  if (problem) throw new Refusal(problem)
+  return remember(`statement|${s}|${code.toUpperCase()}|${from}|${to}`, CACHE_MS, async () => {
+    const today = todayMy()
+    const p = await acRequest(cfg, fetch, 'GET', s === 'customer' ? '/debtor' : '/creditor', { query: { code } })
+    if (p.kind === 'not_found') throw new Refusal(`AutoCount has no such ${s}`, 404)
+    const party = { code: str(field(mustBeOk(p).body, 'accNo')) || code, name: str(field(mustBeOk(p).body, 'companyName')) }
+    const open = mustBeOk(await acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo: party.code, docDate: today } })).body
+    // Every movement from the start of the period to today: today's balance less them is the opening balance.
+    const listings: Partial<Record<LedgerDocType, unknown[]>> = {}
+    let truncated = false
+    if (from <= today) {
+      for (const type of STATEMENT_SOURCES[s]) {
+        const read = await readListing(cfg, type, from, today, LEDGER_MAX_PAGES)
+        listings[type] = read.rows
+        truncated ||= read.truncated
+      }
+    }
+    return buildStatement({ side: s, party, from, to, open: Array.isArray(open) ? open : [], listings, truncated })
+  })
+}
+
+async function actionDashboard(cfg: AcConfig) {
+  return remember('dashboard|', 5 * 60_000, async () => {
+    const today = todayMy()
+    const receivable = await actionAging(cfg, { side: 'customer' })
+    const payable = await actionAging(cfg, { side: 'supplier' })
+    const invoices = await readListing(cfg, 'invoice', addDays(today, -29), today, LEDGER_MAX_PAGES)
+    const quotations = await readListing(cfg, 'quotation', addDays(today, -364), today, LEDGER_MAX_PAGES)
+    return buildDashboard({
+      asOf: new Date().toISOString(), today, invoices: invoices.rows, quotations: quotations.rows,
+      receivable: receivable.rows, payable: payable.rows, payableTruncated: payable.truncated,
+    })
+  })
 }
 
 async function actionCompanyProfile(cfg: AcConfig) {
@@ -374,6 +466,9 @@ Deno.serve(async (req) => {
       case 'get_party': return json(await actionGetParty(cfg, body))
       case 'company_profile': return json(await actionCompanyProfile(cfg))
       case 'tax_entities': return json(await actionTaxEntities(cfg))
+      case 'get_tax_entity': return json(await actionGetTaxEntity(cfg, body))
+      case 'statement': return json(await actionStatement(cfg, body))
+      case 'dashboard': return json(await actionDashboard(cfg))
       case 'set_status': return json(await actionSetStatus(cfg, body, userId))
       default: return json({ error: 'Unknown action' }, 400)
     }

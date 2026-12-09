@@ -382,3 +382,160 @@ describe('pushOne routes the three special types', () => {
     expect(q.create).not.toHaveBeenCalled()
   })
 })
+
+describe('pushParty with tax details', () => {
+  const tax = (over: Record<string, unknown> = {}) => ({
+    name: 'Alpha Sdn Bhd', tin: 'C100', businessRegistrationNumber: '', sstRegistrationNumber: '', identityType: '', identityNo: '',
+    address: '1 Jalan Satu', postCode: '50000', city: 'KL', stateCode: '', countryCode: 'MYS', phone: '03-1', emailAddress: 'a@x.test', ...over,
+  })
+  const entity = (over: Record<string, unknown> = {}) => ({
+    taxEntityId: 7, name: 'Alpha Sdn Bhd', tin: 'C100', businessRegistrationNumber: null, sstRegistrationNumber: null, identityType: null,
+    identityNo: null, address: '1 Jalan Satu', postCode: '50000', city: 'KL', stateCode: null, countryCode: 'MYS', phone: '03-1',
+    emailAddress: 'a@x.test', classification: 'B', msicCode: '00000', ...over,
+  })
+  const row = (e: Record<string, unknown>) => ({ TaxEntityId: e.taxEntityId, Name: e.name, TIN: e.tin })
+  const liveParty = { accNo: '300-A001', companyName: 'Alpha Sdn Bhd', currencyCode: 'MYR', creditTerm: '30 Days', isActive: true, taxEntity: null as string | null }
+
+  /** A fake AutoCount: party read, tax listing (page 1 then empty), one full tax record. */
+  function world(o: { party?: AcReply; entities?: Array<Record<string, unknown>>; afterCreate?: Array<Record<string, unknown>>; full?: AcReply } = {}) {
+    let entities = o.entities ?? []
+    const create = vi.fn(async (path: string): Promise<AcReply> => {
+      if (path === '/taxentity' && o.afterCreate) entities = o.afterCreate
+      return { kind: 'ok', status: 201, body: null, location: null }
+    })
+    const get = vi.fn(async (path: string, q: Record<string, string>): Promise<AcReply> => {
+      if (path === '/debtor' || path === '/creditor') return o.party ?? { kind: 'not_found' }
+      if (path === '/taxentity/listing') return ok({ data: q.page === '1' ? entities.map(row) : [] })
+      if (path === '/taxentity') return o.full ?? ok(entities.find(e => String(e.taxEntityId) === q.taxEntityId) ?? null)
+      return { kind: 'not_found' }
+    })
+    return ports({ get, create })
+  }
+  const createDraft = (extra: Record<string, unknown>, draft: Partial<DraftRow> = {}): DraftRow =>
+    ({ ...partyDraft('create', 'customer', {}, {}, draft), payload: { ...partyDraft('create').payload, ...extra } })
+  const editDraft = (extra: Record<string, unknown>, draft: Partial<DraftRow> = {}): DraftRow => {
+    const base = partyDraft('edit', 'customer', { companyName: 'Alpha Sdn Bhd' }, { companyName: 'Alpha Sdn Bhd' }, draft)
+    return { ...base, payload: { ...base.payload, ...extra } }
+  }
+
+  it('creates a tax entity with the defaults, finds its id again, and creates the party linked to it', async () => {
+    const p = world({ afterCreate: [entity()] })
+    expect(await pushParty(p, createDraft({ tax: tax() }))).toBe('posted')
+    expect(p.create.mock.calls[0]).toEqual(['/taxentity', {
+      name: 'Alpha Sdn Bhd', tin: 'C100', businessRegistrationNumber: null, sstRegistrationNumber: null, identityType: null, identityNo: null,
+      address: '1 Jalan Satu', postCode: '50000', city: 'KL', stateCode: null, countryCode: 'MYS', phone: '03-1', emailAddress: 'a@x.test',
+      classification: 'B', msicCode: '00000', businessActivityDescription: 'NOT APPLICABLE',
+    }])
+    expect(p.create.mock.calls[1]).toEqual(['/debtor', { ...sent, taxEntity: 'C100' }])
+  })
+
+  it('uses an entity with the same TIN, or the same name when the TIN is blank, creating none', async () => {
+    const p = world({ entities: [entity({ tin: 'c100', name: 'Other name' })] })
+    expect(await pushParty(p, createDraft({ tax: tax() }))).toBe('posted')
+    expect(p.create).toHaveBeenCalledTimes(1)
+    expect(p.create).toHaveBeenCalledWith('/debtor', { ...sent, taxEntity: 'c100' })
+    const q = world({ entities: [entity({ tin: '', name: 'ALPHA SDN BHD' })] })
+    expect(await pushParty(q, createDraft({ tax: tax({ tin: '' }) }))).toBe('posted')
+    expect(q.create).toHaveBeenCalledWith('/debtor', { ...sent, taxEntity: 'ALPHA SDN BHD' })
+  })
+
+  it('a resend after an unknown answer finds the entity the first attempt created', async () => {
+    const p = world({ entities: [entity()] })
+    expect(await pushParty(p, createDraft({ tax: tax() }, { needs_lookup: true }))).toBe('posted')
+    expect(p.create.mock.calls.map(c => c[0])).toEqual(['/debtor'])
+  })
+
+  it('answers unknown when a created entity cannot be found again, leaving the party untouched', async () => {
+    const p = world({ afterCreate: [] })
+    expect(await pushParty(p, createDraft({ tax: tax() }))).toBe('unknown')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'unknown', { error: 'AutoCount took the tax details but Craft OS could not find them again' }, 2)
+    expect(p.create.mock.calls.map(c => c[0])).toEqual(['/taxentity'])
+  })
+
+  it('ends the push at a failed tax step, before the party is touched', async () => {
+    const refused = world()
+    refused.create.mockImplementation(async (): Promise<AcReply> => ({ kind: 'validation', message: 'TIN is invalid' }))
+    expect(await pushParty(refused, createDraft({ tax: tax() }))).toBe('failed_validation')
+    expect(refused.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'TIN is invalid' }, 2)
+    expect(refused.create).toHaveBeenCalledTimes(1)
+    for (const [r, outcome, f] of refusals) {
+      const p = world()
+      p.get.mockImplementation(async (path: string): Promise<AcReply> => (path === '/debtor' ? { kind: 'not_found' } : r))
+      expect(await pushParty(p, createDraft({ tax: tax() }))).toBe(outcome)
+      expect(p.finish).toHaveBeenCalledWith('p1', outcome, f, 2)
+      expect(p.create).not.toHaveBeenCalled()
+    }
+  })
+
+  it('does not read tax entities when a create is refused for its code', async () => {
+    const p = world({ party: ok({ ...liveParty, companyName: 'Other Co' }) })
+    expect(await pushParty(p, createDraft({ tax: tax() }))).toBe('failed_validation')
+    expect(p.get.mock.calls.map(c => c[0])).toEqual(['/debtor'])
+  })
+
+  it('updates the linked entity with only what this change altered, over the live record', async () => {
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity({ phone: '03-9' })] })
+    expect(await pushParty(p, editDraft({ tax: tax({ city: 'Petaling Jaya' }), taxOriginal: tax() }))).toBe('posted')
+    expect(p.get).toHaveBeenCalledWith('/taxentity', { taxEntityId: '7' })
+    expect(p.put).toHaveBeenCalledTimes(1)
+    expect(p.put).toHaveBeenCalledWith('/taxentity', { taxEntityId: '7' }, entity({ phone: '03-9', city: 'Petaling Jaya' }))
+  })
+
+  it('relinks the party when a TIN change changes the link text', async () => {
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity()] })
+    expect(await pushParty(p, editDraft({ tax: tax({ tin: 'C200' }), taxOriginal: tax() }))).toBe('posted')
+    expect(p.put.mock.calls[0][0]).toBe('/taxentity')
+    expect(p.put.mock.calls[1]).toEqual(['/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'C200' }])
+  })
+
+  it('sends nothing when the entity and the link already hold the change', async () => {
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity({ city: 'PJ' })] })
+    expect(await pushParty(p, editDraft({ tax: tax({ city: 'PJ' }), taxOriginal: tax() }))).toBe('posted')
+    expect(p.put).not.toHaveBeenCalled()
+  })
+
+  it('refuses a tax field AutoCount changed after the change was entered, touching nothing', async () => {
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }), entities: [entity({ city: 'Ipoh' })] })
+    expect(await pushParty(p, editDraft({ tax: tax({ city: 'PJ' }), taxOriginal: tax() }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation',
+      { error: 'AutoCount\'s tax city changed after this was entered. Open the record again and enter the change again.' }, 2)
+    expect(p.put).not.toHaveBeenCalled()
+  })
+
+  it('refuses a party conflict before any tax step', async () => {
+    const p = world({ party: ok({ ...liveParty, companyName: 'Moved', taxEntity: 'C100' }), entities: [entity()] })
+    const d = partyDraft('edit', 'customer', { companyName: 'Mine' }, { companyName: 'Was' })
+    expect(await pushParty(p, { ...d, payload: { ...d.payload, tax: tax({ city: 'PJ' }), taxOriginal: tax() } })).toBe('failed_validation')
+    expect(p.get.mock.calls.map(c => c[0])).toEqual(['/debtor'])
+    expect(p.put).not.toHaveBeenCalled()
+  })
+
+  it('links an existing party that had no tax details to a new entity', async () => {
+    const p = world({ party: ok(liveParty), afterCreate: [entity()] })
+    expect(await pushParty(p, editDraft({ tax: tax() }))).toBe('posted')
+    expect(p.create.mock.calls[0][0]).toBe('/taxentity')
+    expect(p.put).toHaveBeenCalledWith('/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'C100' })
+  })
+
+  it('refuses a link that names no entity Craft OS can find', async () => {
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'Z9' }), entities: [entity()] })
+    expect(await pushParty(p, editDraft({ tax: tax(), taxOriginal: tax() }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation',
+      { error: 'AutoCount links 300-A001 to tax details "Z9" that Craft OS cannot find' }, 2)
+    expect(p.put).not.toHaveBeenCalled()
+  })
+
+  it('leaves the link alone when the change carries no tax details', async () => {
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'C100' }) })
+    expect(await pushParty(p, editDraft({}))).toBe('posted')
+    expect(p.get.mock.calls.map(c => c[0])).toEqual(['/debtor'])
+    expect(p.put).not.toHaveBeenCalled()
+  })
+
+  it('refuses tax details that miss a required field, reading nothing', async () => {
+    const p = world()
+    expect(await pushParty(p, createDraft({ tax: tax({ emailAddress: '' }) }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation', { error: 'The tax details have no email' }, 2)
+    expect(p.get).not.toHaveBeenCalled()
+  })
+})

@@ -4,10 +4,10 @@ import { field, type AcReply } from './client.ts'
 
 export type DocType =
   | 'receipt' | 'payment' | 'journal' | 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'knock_off'
-  | 'purchase_order' | 'purchase_return' | 'void' | 'customer' | 'supplier'
+  | 'purchase_order' | 'purchase_return' | 'void' | 'customer' | 'supplier' | 'amend'
 
-/** Types that are a document in AutoCount. A void, customer or supplier draft changes one instead (special.ts). */
-export type LedgerDocType = Exclude<DocType, 'void' | 'customer' | 'supplier'>
+/** Types that are a document in AutoCount. A void, change, customer or supplier draft changes one instead (special.ts). */
+export type LedgerDocType = Exclude<DocType, 'void' | 'customer' | 'supplier' | 'amend'>
 
 export const DOC: Record<LedgerDocType, { path: string; refField: 'docNo2' | 'ref' | null; cashDocType?: 'OR' | 'PV' }> = {
   journal:          { path: '/journalentry',    refField: 'docNo2' },
@@ -27,7 +27,7 @@ export const isLedger = (t: DocType): t is LedgerDocType => Object.hasOwn(DOC, t
 /** Document types this build will push: all of them since Plan 4. */
 export const PUSHABLE: readonly DocType[] = [
   'journal', 'receipt', 'payment', 'knock_off', 'purchase_invoice', 'quotation', 'invoice', 'credit_note',
-  'purchase_order', 'purchase_return', 'void', 'customer', 'supplier',
+  'purchase_order', 'purchase_return', 'void', 'customer', 'supplier', 'amend',
 ]
 
 type Obj = Record<string, unknown>
@@ -335,6 +335,7 @@ export function checkPayload(docType: DocType, payload: unknown): string | null 
   if (isTrade(docType)) return checkTrade(docType, payload)
   if (docType === 'void') return checkVoid(payload)
   if (docType === 'customer' || docType === 'supplier') return checkParty(payload)
+  if (docType === 'amend') return checkAmend(payload)
   return 'This document type cannot be sent'
 }
 
@@ -384,6 +385,7 @@ function checkParty(payload: Obj): string | null {
     if (v.trim().length > max) return `The ${label} is over ${max} characters`
   }
   if (typeof r.isActive !== 'boolean') return 'The record does not say whether it is active'
+  if (payload.tax !== undefined) return checkTax(payload)
   return null
 }
 
@@ -649,4 +651,182 @@ export function findLive(
   docType: LedgerDocType, rows: unknown[], pushRef: string, payload: Obj, taken: readonly string[],
 ): string | Ambiguous | null {
   return docType === 'knock_off' ? findKnockOff(rows, payload, taken) : findByRef(docType, rows, pushRef)
+}
+
+// ── A change to a posted document ───────────────────────────────────────────
+
+/** What a change draft may change: every document with a void except a knock-off, which is only ever deleted. */
+export const AMENDABLE: readonly LedgerDocType[] = [
+  'journal', 'receipt', 'payment', 'purchase_invoice', 'quotation', 'invoice', 'credit_note', 'purchase_order', 'purchase_return',
+]
+
+/** A change draft's target, or null when it names none this build can change. */
+export function amendTarget(payload: unknown): { docType: LedgerDocType; docNo: string } | null {
+  const t = isObj(payload) && isObj(payload.target) ? payload.target : {}
+  const docType = AMENDABLE.find(v => v === t.docType)
+  const docNo = text(t.docNo)
+  return docType && docNo ? { docType, docNo } : null
+}
+
+function checkAmend(payload: Obj): string | null {
+  const target = amendTarget(payload)
+  if (!target) return 'The change has no document'
+  if (!text(payload.basis)) return 'The change does not say what it started from'
+  if (!isObj(payload.record)) return 'The change has no record'
+  const settle = payload.record.settle
+  if ((target.docType === 'receipt' || target.docType === 'payment') && settle !== undefined && !(Array.isArray(settle) && settle.length === 0)) {
+    return 'A change cannot settle documents; use Open Items'
+  }
+  return checkPayload(target.docType, payload.record)
+}
+
+type Canon = { master: Obj; details: Obj[]; paymentDetails?: Obj[] }
+type Kind = 'text' | 'code' | 'date' | 'money' | 'qty' | 'bool'
+
+const numberOf = (v: unknown): number => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v)) return Number(v)
+  return 0
+}
+
+function canonValue(kind: Kind, v: unknown): unknown {
+  switch (kind) {
+    case 'text': return typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : ''
+    case 'code': return (typeof v === 'string' ? v.trim() : '').toUpperCase()
+    case 'date': return text(v).slice(0, 10)
+    case 'money': return (Math.round(numberOf(v) * 100) / 100).toFixed(2)
+    case 'qty': return (Math.round(numberOf(v) * 10000) / 10000).toFixed(4)
+    case 'bool': return v === true
+  }
+}
+
+const canonRow = (row: unknown, spec: ReadonlyArray<[string, Kind]>): Obj =>
+  Object.fromEntries(spec.map(([k, kind]) => [k, canonValue(kind, field(row, k))]))
+const canonRows = (rows: unknown, spec: ReadonlyArray<[string, Kind]>): Obj[] =>
+  (Array.isArray(rows) ? rows : []).map(r => canonRow(r, spec))
+
+/**
+ * The fields of each document type that Craft OS's forms own, on AutoCount's names, in a fixed order. A field left
+ * out here is one a change would not see: a change that only touched it would be taken as already done.
+ */
+function canonSpec(docType: LedgerDocType): { master: Array<[string, Kind]>; details: Array<[string, Kind]>; paymentDetails?: Array<[string, Kind]> } {
+  if (docType === 'journal') {
+    return {
+      master: [['docDate', 'date'], ['journalType', 'code'], ['description', 'text'], ['note', 'text']],
+      details: [['accNo', 'code'], ['description', 'text'], ['dr', 'money'], ['cr', 'money'], ['taxCode', 'code'], ['deptNo', 'code']],
+    }
+  }
+  if (docType === 'receipt' || docType === 'payment') {
+    // The cash book's journal type follows from its payment method, which is compared.
+    return {
+      master: [['docDate', 'date'], ['dealWith', 'text'], ['description', 'text'], ['note', 'text']],
+      details: [['accNo', 'code'], ['description', 'text'], ['amount', 'money'], ['taxCode', 'code'], ['deptNo', 'code']],
+      paymentDetails: [['paymentMethod', 'code'], ['chequeNo', 'text'], ['paymentAmt', 'money'], ['bankCharge', 'money']],
+    }
+  }
+  if (!isTrade(docType)) throw new Error(`${docType} cannot be changed`)
+  const t = TRADE[docType]
+  // submitEInvoice is an instruction at creation, not part of the document, so it is not compared.
+  return {
+    master: [
+      ['docDate', 'date'], [t.code, 'code'], [t.partyName, 'text'], ['creditTerm', 'text'], [t.location, 'text'],
+      ['description', 'text'], ['note', 'text'], ['inclusiveTax', 'bool'], ...t.extra.map((k): [string, Kind] => [k, 'text']),
+    ],
+    details: [...(t.lineAccount ? [['accNo', 'code'] as [string, Kind]] : []),
+      ['description', 'text'], ['qty', 'qty'], ['unitPrice', 'qty'], ['taxCode', 'code'], ['deptNo', 'code']],
+  }
+}
+
+/**
+ * Only what our forms own of a document, the same whether it is the live document (as AutoCount's GET returns it,
+ * camelCase or PascalCase) or the body we would send for a draft of that type: compare canonical(type, live) with
+ * canonical(type, withPushRef(type, record, ref)). Text trimmed, null and missing as '', money to 2 decimals,
+ * quantity and unit price to 4, dates as YYYY-MM-DD, lines in order.
+ */
+export function canonical(docType: LedgerDocType, doc: unknown): Canon {
+  const spec = canonSpec(docType)
+  const out: Canon = { master: canonRow(field(doc, 'master'), spec.master), details: canonRows(field(doc, 'details'), spec.details) }
+  if (spec.paymentDetails) out.paymentDetails = canonRows(field(doc, 'paymentDetails'), spec.paymentDetails)
+  return out
+}
+
+/** Hex SHA-256 of a live document's canonical form: what a change started from. */
+export async function fingerprint(docType: LedgerDocType, doc: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(canonical(docType, doc)))
+  const hash = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// ── Tax details (an AutoCount tax entity) ───────────────────────────────────
+
+/** The tax details a customer or supplier form carries, on AutoCount's tax entity names. */
+export const TAX_KEYS = [
+  'name', 'tin', 'businessRegistrationNumber', 'sstRegistrationNumber', 'identityType', 'identityNo',
+  'address', 'postCode', 'city', 'stateCode', 'countryCode', 'phone', 'emailAddress',
+] as const
+
+/** Label and AutoCount's length limit of each, and the six AutoCount's own form requires. */
+export const TAX_FIELDS: Record<typeof TAX_KEYS[number], { label: string; max: number; required?: boolean }> = {
+  name: { label: 'name', max: 100, required: true },
+  tin: { label: 'TIN', max: 20 },
+  businessRegistrationNumber: { label: 'business registration number', max: 20 },
+  sstRegistrationNumber: { label: 'SST number', max: 17 },
+  identityType: { label: 'identity type', max: 8 },
+  identityNo: { label: 'identity number', max: 30 },
+  address: { label: 'address', max: 200, required: true },
+  postCode: { label: 'post code', max: 10, required: true },
+  city: { label: 'city', max: 50, required: true },
+  stateCode: { label: 'state', max: 50 },
+  countryCode: { label: 'country', max: 3 },
+  phone: { label: 'phone', max: 25, required: true },
+  emailAddress: { label: 'email', max: 255, required: true },
+}
+
+function checkTax(payload: Obj): string | null {
+  const tax = payload.tax
+  if (!isObj(tax)) return 'The tax details are not a record'
+  if (payload.taxOriginal !== undefined && !isObj(payload.taxOriginal)) return 'The tax details do not say what they started from'
+  for (const k of TAX_KEYS) {
+    const { label, max, required } = TAX_FIELDS[k]
+    const v = tax[k]
+    if (v !== undefined && v !== null && typeof v !== 'string') return `The tax ${label} is not text`
+    if (required && !text(v)) return `The tax details have no ${label}`
+    if (text(v).length > max) return `The tax ${label} is over ${max} characters`
+  }
+  return null
+}
+
+/**
+ * The text a customer or supplier record's `taxEntity` holds to link a tax entity. NOT yet confirmed on the test
+ * book: for now the entity's TIN, or its name when the TIN is blank. The one place that knows.
+ */
+export function taxEntityLink(entity: unknown): string {
+  return text(field(entity, 'tin')) || text(field(entity, 'name'))
+}
+
+/** Whether a tax entity (a listing row or a full record) is the one a party's `taxEntity` text names. */
+export function linksToTaxEntity(entity: unknown, link: string): boolean {
+  const want = link.trim().toLowerCase()
+  if (!want) return false
+  const id = field(entity, 'taxEntityId')
+  return taxEntityLink(entity).toLowerCase() === want || (id !== undefined && id !== null && String(id).trim().toLowerCase() === want)
+}
+
+/** An entity with the same TIN as these details, or the same name when their TIN is blank. */
+export function taxEntityMatching(rows: readonly unknown[], tax: unknown): unknown {
+  const tin = text(field(tax, 'tin')).toLowerCase()
+  const name = text(field(tax, 'name')).toLowerCase()
+  if (tin) return rows.find(r => text(field(r, 'tin')).toLowerCase() === tin)
+  if (name) return rows.find(r => text(field(r, 'name')).toLowerCase() === name)
+  return undefined
+}
+
+/** A tax entity as created: our details, blanks as null, and the defaults AutoCount's own form uses. */
+export function taxCreateBody(tax: unknown): Obj {
+  const t = isObj(tax) ? tax : {}
+  return {
+    ...Object.fromEntries(TAX_KEYS.map(k => [k, text(t[k]) || null])),
+    countryCode: text(t.countryCode).toUpperCase() || 'MYS',
+    classification: 'B', msicCode: '00000', businessActivityDescription: 'NOT APPLICABLE',
+  }
 }

@@ -15,11 +15,11 @@ describe('DOC', () => {
     expect(DOC.payment).toEqual({ path: '/payment', refField: 'docNo2', cashDocType: 'PV' })
     expect(DOC.invoice.refField).toBe('ref')
     expect(DOC.knock_off.refField).toBeNull()
-    expect([...PUSHABLE].sort()).toEqual([...Object.keys(DOC), 'void', 'customer', 'supplier'].sort())
-    expect(PUSHABLE).toHaveLength(13)
+    expect([...PUSHABLE].sort()).toEqual([...Object.keys(DOC), 'void', 'customer', 'supplier', 'amend'].sort())
+    expect(PUSHABLE).toHaveLength(14)
     expect(DOC.purchase_order).toEqual({ path: '/purchaseorder', refField: 'ref' })
     expect(DOC.purchase_return).toEqual({ path: '/purchasereturn', refField: 'ref' })
-    for (const t of ['void', 'customer', 'supplier']) expect(Object.hasOwn(DOC, t)).toBe(false)
+    for (const t of ['void', 'customer', 'supplier', 'amend']) expect(Object.hasOwn(DOC, t)).toBe(false)
   })
 })
 
@@ -803,5 +803,252 @@ describe('readOpenItems', () => {
       expect(got.truncated).toBe(true)
       expect([...got.open]).toEqual([['PI-1', 9]])
     }
+  })
+})
+
+// ── Plan 5: change a posted document, tax details ───────────────────────────
+import {
+  AMENDABLE, TAX_KEYS, amendTarget, canonical, fingerprint, linksToTaxEntity, taxCreateBody, taxEntityLink, taxEntityMatching,
+} from './documents.ts'
+
+const tradeRecord = (over: Record<string, unknown> = {}, lines?: unknown[]) => ({
+  master: {
+    docDate: '2026-12-09', debtorCode: '300-T001', debtorName: 'Test Customer', creditTerm: '30 Days', currencyRate: 1,
+    description: 'Coffee beans', note: '', inclusiveTax: false, salesLocation: 'HQ', submitEInvoice: false, ...over,
+  },
+  details: lines ?? [{ accNo: '500-0000', description: 'Beans 1kg', qty: 2, unitPrice: 45.5, taxCode: '', deptNo: '' }],
+})
+/** The same invoice as AutoCount's GET returns it: more fields, dates with a time, nulls for blanks. */
+const liveInvoice = (over: Record<string, unknown> = {}, lines?: unknown[]) => ({
+  master: {
+    docNo: 'I-000004', docDate: '2026-12-09T00:00:00', debtorCode: '300-T001', debtorName: 'Test Customer ', creditTerm: '30 Days',
+    description: 'Coffee beans', note: null, ref: 'CO-abc', salesLocation: 'HQ', inclusiveTax: false, cancelled: false, netTotal: 91,
+    currencyCode: 'MYR', ...over,
+  },
+  details: lines ?? [{ accNo: '500-0000', description: 'Beans 1kg', qty: 2.0, unitPrice: '45.50', taxCode: null, deptNo: null, discount: '', subTotal: 91 }],
+})
+
+describe('canonical', () => {
+  it('maps an invoice to the fields our form owns, on AutoCount names, the same for the live document and our body', () => {
+    const live = canonical('invoice', liveInvoice())
+    expect(live).toEqual({
+      master: {
+        docDate: '2026-12-09', debtorCode: '300-T001', debtorName: 'Test Customer', creditTerm: '30 Days', salesLocation: 'HQ',
+        description: 'Coffee beans', note: '', inclusiveTax: false,
+      },
+      details: [{ accNo: '500-0000', description: 'Beans 1kg', qty: '2.0000', unitPrice: '45.5000', taxCode: '', deptNo: '' }],
+    })
+    expect(canonical('invoice', withPushRef('invoice', tradeRecord(), 'CO-x'))).toEqual(live)
+  })
+
+  it('reads PascalCase too, and treats null, missing and blank alike', () => {
+    const m = liveInvoice().master
+    const pascal = { Master: Object.fromEntries(Object.entries(m).map(([k, v]) => [k[0].toUpperCase() + k.slice(1), v])), Details: liveInvoice().details }
+    expect(canonical('invoice', pascal)).toEqual(canonical('invoice', liveInvoice()))
+    expect(canonical('invoice', liveInvoice({ note: '  ' }))).toEqual(canonical('invoice', liveInvoice({ note: undefined })))
+  })
+
+  it('sees a change to any owned field, line order, and an extra line', () => {
+    const base = JSON.stringify(canonical('invoice', liveInvoice()))
+    for (const over of [{ docDate: '2026-12-10' }, { description: 'Other' }, { note: 'n' }, { creditTerm: 'C.O.D.' }, { salesLocation: 'KL' }, { inclusiveTax: true }]) {
+      expect(JSON.stringify(canonical('invoice', liveInvoice(over)))).not.toBe(base)
+    }
+    const l = liveInvoice().details[0]
+    for (const line of [{ qty: 3 }, { unitPrice: 45.51 }, { description: 'x' }, { accNo: '500-0001' }, { taxCode: 'SV-8' }, { deptNo: 'D1' }]) {
+      expect(JSON.stringify(canonical('invoice', liveInvoice({}, [{ ...l, ...line }])))).not.toBe(base)
+    }
+    const two = [l, { ...l, description: 'Cups' }]
+    expect(canonical('invoice', liveInvoice({}, two))).not.toEqual(canonical('invoice', liveInvoice({}, [two[1], two[0]])))
+  })
+
+  it('ignores what our forms do not own: numbers, totals, our reference, line sub-totals', () => {
+    expect(canonical('invoice', liveInvoice({ docNo: 'I-9', ref: 'other', netTotal: 1, cancelled: true })))
+      .toEqual(canonical('invoice', liveInvoice()))
+  })
+
+  it('keeps each trade type\'s own fields: party, location, extras, and no line account where the form has none', () => {
+    const pi = canonical('purchase_invoice', { master: { creditorCode: '400-t001', creditorName: 'S', purchaseLocation: 'HQ', supplierInvoiceNo: ' B-1 ' }, details: [{ accNo: '610', qty: 1, unitPrice: 1 }] })
+    expect(Object.keys((pi as { master: object }).master)).toEqual([
+      'docDate', 'creditorCode', 'creditorName', 'creditTerm', 'purchaseLocation', 'description', 'note', 'inclusiveTax', 'supplierInvoiceNo',
+    ])
+    expect((pi as { master: Record<string, unknown> }).master.creditorCode).toBe('400-T001')
+    expect((pi as { master: Record<string, unknown> }).master.supplierInvoiceNo).toBe('B-1')
+    expect(Object.keys(canonical('credit_note', {}).master)).toContain('ourInvoiceNo')
+    expect(Object.keys(canonical('purchase_return', {}).master)).toEqual(expect.arrayContaining(['reason', 'supplierInvoiceNo', 'supplierCNNo']))
+    const q = canonical('quotation', { master: {}, details: [{ accNo: '500', description: 'a', qty: 1, unitPrice: 1 }] })
+    expect(Object.keys(q.details[0])).toEqual(['description', 'qty', 'unitPrice', 'taxCode', 'deptNo'])
+    expect(Object.keys(canonical('purchase_order', { details: [{}] }).details[0])).not.toContain('accNo')
+  })
+
+  it('maps a journal: type, text, lines with debit and credit to the cent', () => {
+    const record = journal([{ accNo: '100-0000', dr: 10.1 }, { accNo: '200-0000', cr: 10.1, description: ' x ' }], { note: 'n' })
+    const mine = canonical('journal', withPushRef('journal', record, 'CO-j'))
+    expect(mine).toEqual({
+      master: { docDate: '2026-12-09', journalType: 'GENERAL', description: 'Accrual', note: 'n' },
+      details: [
+        { accNo: '100-0000', description: '', dr: '10.10', cr: '0.00', taxCode: '', deptNo: '' },
+        { accNo: '200-0000', description: 'x', dr: '0.00', cr: '10.10', taxCode: '', deptNo: '' },
+      ],
+    })
+    const live = {
+      master: { docNo: 'JV-1', docDate: '2026-12-09T00:00:00', journalType: 'GENERAL', description: 'Accrual', note: 'n', docNo2: 'CO-j' },
+      details: [{ accNo: '100-0000', description: null, dr: 10.1, cr: 0, ref: 'r' }, { accNo: '200-0000', description: 'x', dr: null, cr: '10.10' }],
+    }
+    expect(canonical('journal', live)).toEqual(mine)
+  })
+
+  it('maps a receipt and a payment: master, lines and payment methods', () => {
+    const record = {
+      partyCode: '300-T001',
+      master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'BANK', dealWith: 'Test Customer', description: 'Paid', note: '' },
+      details: [{ accNo: '300-T001', toAccountRate: 1, description: 'I-1', amount: 50, taxCode: '', deptNo: '', inclusiveTax: false }],
+      paymentDetails: [{ paymentMethod: 'MAYBANK', chequeNo: '', paymentAmt: 50, toBankRate: 1, bankCharge: 0 }],
+    }
+    const mine = canonical('receipt', withPushRef('receipt', record, 'CO-r'))
+    expect(mine).toEqual({
+      master: { docDate: '2026-12-09', dealWith: 'Test Customer', description: 'Paid', note: '' },
+      details: [{ accNo: '300-T001', description: 'I-1', amount: '50.00', taxCode: '', deptNo: '' }],
+      paymentDetails: [{ paymentMethod: 'MAYBANK', chequeNo: '', paymentAmt: '50.00', bankCharge: '0.00' }],
+    })
+    const live = {
+      master: { docType: 'OR', docNo: 'OR-1', docDate: '2026-12-09T00:00:00', dealWith: 'Test Customer', description: 'Paid', note: null, docNo2: 'CO-r' },
+      details: [{ accNo: '300-T001', description: 'I-1', amount: 50, taxCode: null, deptNo: null }],
+      paymentDetails: [{ paymentMethod: 'MAYBANK', paymentAmt: 50, chequeNo: null, bankCharge: 0, paymentBy: 'x' }],
+    }
+    expect(canonical('receipt', live)).toEqual(mine)
+    expect(canonical('payment', live)).toEqual(mine)
+    expect(canonical('receipt', { ...live, paymentDetails: [{ ...live.paymentDetails[0], bankCharge: 1 }] })).not.toEqual(mine)
+  })
+})
+
+describe('fingerprint', () => {
+  it('is the hex SHA-256 of the canonical JSON: equal for equal documents, different otherwise', async () => {
+    const a = await fingerprint('invoice', liveInvoice())
+    expect(a).toMatch(/^[0-9a-f]{64}$/)
+    expect(await fingerprint('invoice', liveInvoice({ docNo: 'other', netTotal: 5 }))).toBe(a)
+    expect(await fingerprint('invoice', liveInvoice({ description: 'Changed' }))).not.toBe(a)
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(canonical('invoice', liveInvoice()))))
+    expect(a).toBe([...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''))
+  })
+})
+
+const amend = (over: Record<string, unknown> = {}, record: unknown = tradeRecord()) => ({
+  target: { docType: 'invoice', docNo: ' I-000004 ' }, basis: 'abc', docDate: '2026-12-09', record, before: tradeRecord({ description: 'Old' }), ...over,
+})
+
+describe('checkPayload (amend)', () => {
+  it('accepts a change of each of the nine types', () => {
+    expect(AMENDABLE).toEqual(['journal', 'receipt', 'payment', 'purchase_invoice', 'quotation', 'invoice', 'credit_note', 'purchase_order', 'purchase_return'])
+    expect(checkPayload('amend', amend())).toBeNull()
+    expect(amendTarget(amend())).toEqual({ docType: 'invoice', docNo: 'I-000004' })
+  })
+
+  it('refuses a change with no target, a knock-off target, no basis or no record', () => {
+    expect(checkPayload('amend', amend({ target: { docType: 'knock_off', docNo: 'KO-1' } }))).toBe('The change has no document')
+    expect(checkPayload('amend', amend({ target: { docType: 'invoice', docNo: ' ' } }))).toBe('The change has no document')
+    expect(checkPayload('amend', amend({ target: undefined }))).toBe('The change has no document')
+    expect(checkPayload('amend', amend({ basis: ' ' }))).toBe('The change does not say what it started from')
+    expect(checkPayload('amend', amend({ basis: 5 }))).toBe('The change does not say what it started from')
+    expect(checkPayload('amend', amend({ record: [] }))).toBe('The change has no record')
+    expect(amendTarget(amend({ target: { docType: 'void', docNo: 'X' } }))).toBeNull()
+  })
+
+  it('checks the record with its own type\'s checks', () => {
+    expect(checkPayload('amend', amend({}, tradeRecord({ debtorName: '' })))).toBe('The invoice has no customer name')
+    const j = amend({ target: { docType: 'journal', docNo: 'JV-1' } }, journal([{ accNo: 'a', dr: 1 }]))
+    expect(checkPayload('amend', j)).toBe('A journal needs at least two lines')
+  })
+
+  it('refuses a receipt or payment change that settles documents', () => {
+    const record = {
+      partyCode: '300-T001',
+      master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'BANK', dealWith: 'A' },
+      details: [{ accNo: '300-T001', amount: 5 }], paymentDetails: [{ paymentMethod: 'CASH', paymentAmt: 5 }],
+    }
+    const target = { docType: 'receipt', docNo: 'OR-1' }
+    expect(checkPayload('amend', amend({ target }, record))).toBeNull()
+    expect(checkPayload('amend', amend({ target }, { ...record, settle: [] }))).toBeNull()
+    expect(checkPayload('amend', amend({ target }, { ...record, settle: [{ docNo: 'I-1', docType: 'IV', amount: 5 }] })))
+      .toBe('A change cannot settle documents; use Open Items')
+  })
+})
+
+const tax = (over: Record<string, unknown> = {}) => ({
+  name: 'Alpha Sdn Bhd', tin: 'C1234567890', businessRegistrationNumber: '201901000001', sstRegistrationNumber: '', identityType: 'BRN',
+  identityNo: '201901000001', address: '1 Jalan Satu', postCode: '50000', city: 'Kuala Lumpur', stateCode: '14', countryCode: 'MYS',
+  phone: '03-1234', emailAddress: 'a@alpha.test', ...over,
+})
+const partyPayload = (extra: Record<string, unknown> = {}) => ({
+  mode: 'create', record: { accNo: '300-A001', companyName: 'Alpha', currencyCode: 'MYR', creditTerm: '30 Days', isActive: true }, ...extra,
+})
+
+describe('checkPayload (party tax details)', () => {
+  it('accepts a party with or without tax details', () => {
+    expect(TAX_KEYS).toEqual(['name', 'tin', 'businessRegistrationNumber', 'sstRegistrationNumber', 'identityType', 'identityNo',
+      'address', 'postCode', 'city', 'stateCode', 'countryCode', 'phone', 'emailAddress'])
+    expect(checkPayload('customer', partyPayload())).toBeNull()
+    expect(checkPayload('customer', partyPayload({ tax: tax() }))).toBeNull()
+  })
+
+  it('needs the six fields AutoCount\'s own form needs', () => {
+    const need: Array<[string, string]> = [['name', 'name'], ['address', 'address'], ['postCode', 'post code'], ['city', 'city'], ['phone', 'phone'], ['emailAddress', 'email']]
+    for (const [k, label] of need) {
+      expect(checkPayload('supplier', partyPayload({ tax: tax({ [k]: ' ' }) }))).toBe(`The tax details have no ${label}`)
+    }
+    expect(checkPayload('customer', partyPayload({ tax: 'x' }))).toBe('The tax details are not a record')
+    expect(checkPayload('customer', partyPayload({ tax: tax(), taxOriginal: 'x' }))).toBe('The tax details do not say what they started from')
+  })
+
+  it('keeps every field within AutoCount\'s length', () => {
+    const max: Array<[string, number, string]> = [
+      ['name', 100, 'name'], ['tin', 20, 'TIN'], ['businessRegistrationNumber', 20, 'business registration number'],
+      ['sstRegistrationNumber', 17, 'SST number'], ['identityType', 8, 'identity type'], ['identityNo', 30, 'identity number'],
+      ['address', 200, 'address'], ['postCode', 10, 'post code'], ['city', 50, 'city'], ['stateCode', 50, 'state'],
+      ['countryCode', 3, 'country'], ['phone', 25, 'phone'], ['emailAddress', 255, 'email'],
+    ]
+    for (const [k, n, label] of max) {
+      expect(checkPayload('customer', partyPayload({ tax: tax({ [k]: 'x'.repeat(n) }) }))).toBeNull()
+      expect(checkPayload('customer', partyPayload({ tax: tax({ [k]: 'x'.repeat(n + 1) }) }))).toBe(`The tax ${label} is over ${n} characters`)
+    }
+    expect(checkPayload('customer', partyPayload({ tax: tax({ tin: 5 }) }))).toBe('The tax TIN is not text')
+  })
+})
+
+describe('tax entity helpers', () => {
+  const rows = [
+    { TaxEntityId: 7, Name: 'Alpha Sdn Bhd', TIN: 'C1234567890' },
+    { TaxEntityId: 8, Name: 'Beta Trading', TIN: '' },
+    { TaxEntityId: 9, Name: 'Gamma', TIN: null },
+  ]
+
+  it('links a party by TIN, or by name when the TIN is blank', () => {
+    expect(taxEntityLink(rows[0])).toBe('C1234567890')
+    expect(taxEntityLink(rows[1])).toBe('Beta Trading')
+    expect(taxEntityLink({ tin: ' T-1 ', name: 'x' })).toBe('T-1')
+  })
+
+  it('finds the entity a link names, whatever the case, or by its id', () => {
+    expect(rows.find(r => linksToTaxEntity(r, 'c1234567890'))).toBe(rows[0])
+    expect(rows.find(r => linksToTaxEntity(r, ' beta trading '))).toBe(rows[1])
+    expect(rows.find(r => linksToTaxEntity(r, '9'))).toBe(rows[2])
+    expect(rows.find(r => linksToTaxEntity(r, 'nobody'))).toBeUndefined()
+    expect(rows.find(r => linksToTaxEntity(r, ''))).toBeUndefined()
+  })
+
+  it('matches new tax details to an entity by TIN, or by name when our TIN is blank', () => {
+    expect(taxEntityMatching(rows, { tin: ' c1234567890 ', name: 'Other' })).toBe(rows[0])
+    expect(taxEntityMatching(rows, { tin: 'C999', name: 'Alpha Sdn Bhd' })).toBeUndefined()
+    expect(taxEntityMatching(rows, { tin: '', name: 'GAMMA ' })).toBe(rows[2])
+    expect(taxEntityMatching(rows, { tin: '', name: '' })).toBeUndefined()
+  })
+
+  it('builds a new entity with AutoCount\'s defaults', () => {
+    expect(taxCreateBody(tax({ sstRegistrationNumber: ' ', countryCode: '' }))).toEqual({
+      name: 'Alpha Sdn Bhd', tin: 'C1234567890', businessRegistrationNumber: '201901000001', sstRegistrationNumber: null, identityType: 'BRN',
+      identityNo: '201901000001', address: '1 Jalan Satu', postCode: '50000', city: 'Kuala Lumpur', stateCode: '14', countryCode: 'MYS',
+      phone: '03-1234', emailAddress: 'a@alpha.test',
+      classification: 'B', msicCode: '00000', businessActivityDescription: 'NOT APPLICABLE',
+    })
+    expect(taxCreateBody(tax({ countryCode: 'sgp' })).countryCode).toBe('SGP')
   })
 })

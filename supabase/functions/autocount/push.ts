@@ -7,7 +7,7 @@ import {
   DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findLive, listingBody, rowsCarryRef, withPushRef,
   type DocType, type LedgerDocType,
 } from './documents.ts'
-import { pushParty, pushVoid } from './special.ts'
+import { pushAmend, pushParty, pushVoid } from './special.ts'
 
 export interface DraftRow {
   id: string
@@ -57,6 +57,7 @@ const LABEL: Record<DocType, string> = {
   journal: 'Journals', receipt: 'Receipts', payment: 'Payments', purchase_invoice: 'Purchase invoices',
   quotation: 'Quotations', invoice: 'Invoices', credit_note: 'Credit notes', knock_off: 'Knock-offs',
   purchase_order: 'Purchase orders', purchase_return: 'Purchase returns', void: 'Voids', customer: 'Customers', supplier: 'Suppliers',
+  amend: 'Changes',
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -107,6 +108,7 @@ async function lookup(ports: PushPorts, d: DraftRow & { doc_type: LedgerDocType 
 export async function pushOne(ports: PushPorts, d: DraftRow): Promise<Outcome> {
   // These carry no reference to look up: each reads its target first instead (special.ts).
   if (d.doc_type === 'void') return pushVoid(ports, d)
+  if (d.doc_type === 'amend') return pushAmend(ports, d)
   if (d.doc_type === 'customer' || d.doc_type === 'supplier') return pushParty(ports, d)
   return pushDocument(ports, { ...d, doc_type: d.doc_type })
 }

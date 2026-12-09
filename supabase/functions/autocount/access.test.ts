@@ -6,7 +6,8 @@ describe('ACTIONS', () => {
     expect(ACTIONS).toEqual({
       test_connection: 'approve', sync_master: 'approve', push: 'approve',
       list_documents: 'any', get_document: 'any', open_items: 'any',
-      aging: 'any', get_party: 'any', company_profile: 'any', tax_entities: 'any', set_status: 'any',
+      aging: 'any', get_party: 'any', company_profile: 'any', tax_entities: 'any', get_tax_entity: 'any', set_status: 'any',
+      statement: 'any', dashboard: 'any',
       push_queue: 'job', sync_job: 'job',
     })
   })

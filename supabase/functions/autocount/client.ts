@@ -1,7 +1,7 @@
 // HTTP to AutoCount Cloud Accounting's Integration API. The only file that builds a request.
-// Reads and creates, plus a short list of changes (void, knock-off delete, customer and supplier update, quotation
-// and purchase order status): every other change is refused here, before a request is made, whatever permissions
-// the API key has.
+// Reads and creates, plus a short list of changes (void, knock-off delete, an approved change to a posted document,
+// customer, supplier and tax entity update, quotation and purchase order status): every other change is refused here,
+// before a request is made, whatever permissions the API key has.
 
 export interface AcConfig {
   baseUrl: string
@@ -30,7 +30,7 @@ const DOCUMENT_PATHS: readonly string[] = [
 ]
 
 /** POST to one of these creates a record. Nothing else is ever created. */
-export const CREATE_PATHS: readonly string[] = [...DOCUMENT_PATHS, '/debtor', '/creditor']
+export const CREATE_PATHS: readonly string[] = [...DOCUMENT_PATHS, '/debtor', '/creditor', '/taxentity']
 
 /** POST searches that take filters in the body and change nothing. */
 const SEARCH_PATHS: readonly string[] = ['/account/listing', '/product/listing', '/product/balancequantity']
@@ -39,7 +39,10 @@ const SEARCH_PATHS: readonly string[] = ['/account/listing', '/product/listing',
 const VOID_PATHS: readonly string[] = [
   '/journalentry', '/payment', '/purchaseinvoice', '/quotation', '/invoice', '/creditnote', '/purchaseorder', '/purchasereturn',
 ]
-const PUT_PATHS: readonly string[] = ['/debtor', '/creditor', '/quotation/updatestatus', '/purchaseorder/updatestatus']
+/** PUT <path>?docNo= replaces a posted document (an approved change). A knock-off is never changed, only deleted. */
+const PUT_PATHS: readonly string[] = [
+  ...VOID_PATHS, '/debtor', '/creditor', '/taxentity', '/quotation/updatestatus', '/purchaseorder/updatestatus',
+]
 const DELETE_PATHS: readonly string[] = ['/knockoffentry']
 
 export function isAllowed(method: string, path: string): boolean {
