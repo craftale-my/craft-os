@@ -105,6 +105,29 @@ describe('redeem_send', () => {
     expect(calls[0].args).toEqual({ p_redemption_id: UUID, p_code: '482913', p_keep_dev: true })
   })
 
+  it('the logs never hold the code, the full number or a raw provider message', async () => {
+    const lines: unknown[][] = []
+    const RAW = 'Recipient +60123456789 rejected: template body 482913 invalid'
+    const cases: Parameters<typeof makeDeps>[0][] = [
+      {},                                                                          // sent
+      { sendCode: async () => { throw new Error(RAW) } },                         // a provider's own words
+      { sendCode: async () => { throw new SendFailure('busy', 'whatsapp 429') } },
+      { answers: { member_redeem_code_set: { data: null, error: { message: 'boom' } } } },
+      { env: { SMS_PROVIDER: 'log', MEMBER_AUTH_ALLOW_LOG: '1' } },
+    ]
+    for (const c of cases) {
+      const { deps } = makeDeps(c)
+      deps.log = { info: (...a: unknown[]) => { lines.push(a) }, error: (...a: unknown[]) => { lines.push(a) } }
+      await handle(post(POS, SEND), deps)
+    }
+    expect(lines.length).toBeGreaterThan(0)                                       // the failures were logged
+    const text = lines.map((l) => l.map((x) => (x instanceof Error ? x.message : String(x))).join(' ')).join('\n')
+    expect(text).not.toContain('482913')
+    expect(text).not.toContain('60123456789')
+    expect(text).not.toContain('Recipient')
+    expect(text).not.toContain('template body')
+  })
+
   it('the QR origin may not call it → 403, no rpc', async () => {
     const { deps, calls } = makeDeps()
     const res = await handle(post(QR, SEND), deps)
