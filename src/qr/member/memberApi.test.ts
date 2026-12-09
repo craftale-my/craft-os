@@ -51,7 +51,7 @@ describe('member RPCs', () => {
     const me = await makeMemberApi(client, URL, 'a').memberMe('tok')
     expect(rpc).toHaveBeenCalledWith('member_me', { p_token: 'tok' })
     // a server before the rewards SQL: no rewardsEnabled, no reason
-    expect(me).toEqual({ phoneMasked: '+60 ••• ••6789', points: 120, rate: 1, rewardsEnabled: false, entries: [{ at: '2026-11-22T10:00:00Z', branchName: 'Craft Cafe Cheras', points: 42, kind: 'earn', reason: null }] })
+    expect(me).toEqual({ phoneMasked: '+60 ••• ••6789', points: 120, rate: 1, rewardsEnabled: false, expiryMonths: 0, entries: [{ at: '2026-11-22T10:00:00Z', branchName: 'Craft Cafe Cheras', points: 42, kind: 'earn', reason: null }] })
     expect(await makeMemberApi(rpcClient({ data: null }).client, URL, 'a').memberMe('tok')).toBeNull()
   })
   it('settings pass welcomePoints and rewardsEnabled', async () => {
@@ -84,10 +84,10 @@ const rewardsReply = {
 }
 
 describe('reward RPCs', () => {
-  it('member_me passes rewardsEnabled and each entry\'s reason', async () => {
-    const { client } = rpcClient({ data: { phoneMasked: 'm', points: 30, rate: 1, rewardsEnabled: true,
+  it('member_me passes rewardsEnabled, expiryMonths and each entry\'s reason', async () => {
+    const { client } = rpcClient({ data: { phoneMasked: 'm', points: 30, rate: 1, rewardsEnabled: true, expiryMonths: 12,
       entries: [{ at: '2026-12-06T04:00:00Z', branchName: null, points: 30, kind: 'bonus', reason: 'welcome' }] } })
-    expect(await makeMemberApi(client, URL, 'a').memberMe('tok')).toEqual({ phoneMasked: 'm', points: 30, rate: 1, rewardsEnabled: true,
+    expect(await makeMemberApi(client, URL, 'a').memberMe('tok')).toEqual({ phoneMasked: 'm', points: 30, rate: 1, rewardsEnabled: true, expiryMonths: 12,
       entries: [{ at: '2026-12-06T04:00:00Z', branchName: null, points: 30, kind: 'bonus', reason: 'welcome' }] })
   })
   it('member_rewards_list parses; null stays null; a malformed reply throws', async () => {

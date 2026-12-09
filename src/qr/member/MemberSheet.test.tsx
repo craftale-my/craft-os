@@ -13,7 +13,7 @@ const outMember = (over: Partial<Member> = {}): Member => ({
 })
 const inMember = (over: Partial<Member> = {}): Member => outMember({
   status: 'in', token: 'tok',
-  me: { phoneMasked: '+60 ••• ••6789', points: 120, rate: 1, rewardsEnabled: false, entries: [
+  me: { phoneMasked: '+60 ••• ••6789', points: 120, rate: 1, rewardsEnabled: false, expiryMonths: 12, entries: [
     { at: '2026-11-22T06:00:00Z', branchName: 'Craft Cafe Cheras', points: 42, kind: 'earn', reason: null },
     { at: '2026-11-21T06:00:00Z', branchName: null, points: -5, kind: 'refund', reason: null },
   ] }, ...over,
@@ -188,7 +188,7 @@ describe('MemberSheet — signed in', () => {
   })
   it('shows at most five entries', () => {
     const e = { at: '2026-11-22T06:00:00Z', branchName: 'X', points: 1, kind: 'earn', reason: null }
-    render(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 7, rate: 1, rewardsEnabled: false, entries: Array(7).fill(e) } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
+    render(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 7, rate: 1, rewardsEnabled: false, expiryMonths: 12, entries: Array(7).fill(e) } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
     expect(screen.getByRole('list', { name: 'Last entries' }).children.length).toBe(5)
   })
   it('entry dates are Malaysia days', () => {
@@ -208,7 +208,7 @@ describe('MemberSheet — success copy', () => {
     expect(dialog.textContent).toContain('Loading your points…')
     expect(dialog.textContent).toContain('Order from this table and your points are added when the bill is paid.')
     expect(dialog.textContent).not.toMatch(/go to|••/)
-    rerender(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 0, rate: 1, rewardsEnabled: false, entries: [] } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
+    rerender(<MemberSheet member={inMember({ me: { phoneMasked: 'm', points: 0, rate: 1, rewardsEnabled: false, expiryMonths: 12, entries: [] } })} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
     expect(screen.getByText('0 points')).toBeTruthy()
     rerender(<MemberSheet member={inMember()} api={api()} tableToken="TABLETOK" onClose={() => {}} />)
     expect(screen.getByText('120 points')).toBeTruthy()
@@ -298,7 +298,7 @@ const rewardsList = (over: Partial<MemberRewards> = {}): MemberRewards => ({
   next: { name: 'Any drink', missing: 22 }, ...over,
 })
 const rewardsMe = (over: Partial<MemberMe> = {}): MemberMe => ({
-  phoneMasked: '+60 ••• ••6789', points: 128, rate: 1, rewardsEnabled: true, entries: [
+  phoneMasked: '+60 ••• ••6789', points: 128, rate: 1, rewardsEnabled: true, expiryMonths: 12, entries: [
     { at: '2026-12-07T06:00:00Z', branchName: 'Craft Cafe Cheras', points: -150, kind: 'redeem', reason: 'Any drink' },
     { at: '2026-12-06T06:00:00Z', branchName: null, points: 30, kind: 'bonus', reason: 'welcome' },
     { at: '2026-12-05T06:00:00Z', branchName: 'Craft Cafe Cheras', points: 150, kind: 'redeem_return', reason: 'Any drink' },
@@ -370,6 +370,15 @@ describe('MemberSheet — rewards on', () => {
     expect(screen.getByText('Points stay as long as you earn once every 12 months.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+  })
+  it('the footer takes its months from member_me; never (0) or missing hides it', async () => {
+    const r = render(<MemberSheet member={rewardsMember({ me: rewardsMe({ expiryMonths: 6 }) })} api={rewardsApi()} tableToken="TABLETOK" onClose={() => {}} />)
+    await screen.findByRole('progressbar')
+    expect(screen.getByText('Points stay as long as you earn once every 6 months.')).toBeTruthy()
+    r.unmount()
+    render(<MemberSheet member={rewardsMember({ me: rewardsMe({ expiryMonths: 0 }) })} api={rewardsApi()} tableToken="TABLETOK" onClose={() => {}} />)
+    await screen.findByRole('progressbar')
+    expect(screen.queryByText(/Points stay/)).toBeNull()
   })
   it('with every reward affordable: You can use any reward. and a full bar', async () => {
     render(<MemberSheet member={rewardsMember()} api={rewardsApi({ memberRewards: vi.fn(async () => rewardsList({ next: null })) })} tableToken="TABLETOK" onClose={() => {}} />)

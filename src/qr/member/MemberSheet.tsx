@@ -200,7 +200,9 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
               </ul>
             )}
             <p className="mt-3 text-sm text-brown-muted">How points work: {rateText(member.rate)} for every RM 1 you pay.</p>
-            <p className="mt-1 text-sm text-brown-muted">Points stay as long as you earn once every 12 months.</p>
+            {member.me.expiryMonths > 0 && (
+              <p className="mt-1 text-sm text-brown-muted">Points stay as long as you earn once every {member.me.expiryMonths} months.</p>
+            )}
             <div className="mt-4 flex gap-2">
               <button type="button" onClick={() => { void member.signOut(); onClose() }} className="flex-1 rounded-xl border border-border py-3">Sign out</button>
               <button type="button" onClick={onClose} className="flex-[2] rounded-xl bg-brown-btn py-3 text-white hover:bg-brown-btn-hover">Done</button>

@@ -15,8 +15,9 @@ export type VerifyReply = { ok: true; token: string } | { ok: false; reason: Ver
 
 /** `reason`: the server sends it only for `bonus` (welcome / returning) and `redeem` / `redeem_return` (the reward's name) */
 export interface MemberEntry { at: string; branchName: string | null; points: number; kind: string; reason: string | null }
-/** `rewardsEnabled`: false from a server before the rewards SQL */
-export interface MemberMe { phoneMasked: string; points: number; rate: number; rewardsEnabled: boolean; entries: MemberEntry[] }
+/** `rewardsEnabled`: false from a server before the rewards SQL; `expiryMonths`: the owner's points expiry, 0 = never
+ *  (also 0 from a server before the final rewards fixes) */
+export interface MemberMe { phoneMasked: string; points: number; rate: number; rewardsEnabled: boolean; expiryMonths: number; entries: MemberEntry[] }
 export interface MemberReward {
   id: string; name: string; kind: 'points' | 'birthday'; pointsCost: number; ready: boolean; missing: number
   slots: { slotNo: number; label: string; capSen: number }[]
@@ -105,7 +106,8 @@ export function makeMemberApi(client: SupabaseClient, url: string, anonKey: stri
         at: String(e.at), branchName: typeof e.branchName === 'string' ? e.branchName : null,
         points: Number(e.points) || 0, kind: String(e.kind), reason: typeof e.reason === 'string' ? e.reason : null,
       })) : []
-      return { phoneMasked: d.phoneMasked, points: d.points, rate: Number(d.rate) || 0, rewardsEnabled: d.rewardsEnabled === true, entries }
+      return { phoneMasked: d.phoneMasked, points: d.points, rate: Number(d.rate) || 0, rewardsEnabled: d.rewardsEnabled === true,
+        expiryMonths: Math.max(0, Math.floor(Number(d.expiryMonths) || 0)), entries }
     },
     async memberSignOut(token) { await rpc('member_sign_out', { p_token: token }) },
     async memberLinkTable(tableToken, memberToken, guestId) {
