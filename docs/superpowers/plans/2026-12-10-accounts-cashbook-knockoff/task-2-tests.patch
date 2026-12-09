@@ -1,0 +1,170 @@
+diff --git a/supabase/functions/autocount/documents.test.ts b/supabase/functions/autocount/documents.test.ts
+index 0573112..c91b79a 100644
+--- a/supabase/functions/autocount/documents.test.ts
++++ b/supabase/functions/autocount/documents.test.ts
+@@ -1,5 +1,7 @@
+ import { describe, expect, it } from 'vitest'
+-import { DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findByRef, listingBody, withPushRef } from './documents.ts'
++import {
++  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, withPushRef,
++} from './documents.ts'
+ 
+ const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number; description?: unknown }>, master: Record<string, unknown> = {}) => ({
+   master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL', description: 'Accrual', ...master },
+@@ -13,7 +15,7 @@ describe('DOC', () => {
+     expect(DOC.payment).toEqual({ path: '/payment', refField: 'docNo2', cashDocType: 'PV' })
+     expect(DOC.invoice.refField).toBe('ref')
+     expect(DOC.knock_off.refField).toBeNull()
+-    expect(PUSHABLE).toEqual(['journal'])
++    expect(PUSHABLE).toEqual(['journal', 'receipt', 'payment', 'knock_off'])
+   })
+ })
+ 
+@@ -165,3 +167,147 @@ describe('findByRef', () => {
+     expect(findByRef('knock_off', [{ master: { docNo: 'KO-1' } }], 'CO-a')).toBeNull()
+   })
+ })
++
++// ── Plan 2: cash book (receipt OR, payment PV) and knock-off ─────────────────
++const receipt = (over: Record<string, unknown> = {}, master: Record<string, unknown> = {}) => ({
++  master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'BANK', dealWith: 'Customer One', description: 'Payment received', note: '', ...master },
++  details: [{ accNo: '300-T001', toAccountRate: 1, description: 'Payment received', amount: 130, taxCode: '', deptNo: '', inclusiveTax: false }],
++  paymentDetails: [{ paymentMethod: 'BANK', chequeNo: 'CHQ001', paymentAmt: 130, toBankRate: 1, bankCharge: 0 }],
++  ...over,
++})
++
++describe('withPushRef (cash book)', () => {
++  it('sends a receipt as OR and a payment as PV, with our reference and only the fields we set', () => {
++    const out = withPushRef('receipt', { ...receipt(), partyCode: '300-T001', settle: [{ docNo: 'I-000001', docType: 'IV', amount: 100 }], extra: 1 }, 'CO-r')
++    expect(out).toEqual({
++      master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'BANK', dealWith: 'Customer One', description: 'Payment received', note: '', docType: 'OR', docNo: null, docNo2: 'CO-r' },
++      details: [{ accNo: '300-T001', toAccountRate: 1, description: 'Payment received', amount: 130, taxCode: '', deptNo: '', inclusiveTax: false }],
++      paymentDetails: [{ paymentMethod: 'BANK', chequeNo: 'CHQ001', paymentAmt: 130, toBankRate: 1, bankCharge: 0 }],
++      autoFillOption: { taxCode: false, tariffCode: false },
++      saveApprove: null,
++    })
++    expect((withPushRef('payment', receipt({}, { docType: 'OR' }), 'CO-p').master as Record<string, unknown>).docType).toBe('PV')
++  })
++
++  it('sends a knock-off with no reference and only document, type and amount per line', () => {
++    const out = withPushRef('knock_off', {
++      master: { accNo: '300-T001', docDate: '2026-12-09', docNo: 'KO-9', deptNo: 'X' },
++      details: [{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 100, outstanding: 100 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -100 }],
++    }, 'CO-k')
++    expect(out).toEqual({
++      master: { accNo: '300-T001', docDate: '2026-12-09', docNo: null },
++      details: [{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 100 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -100 }],
++    })
++  })
++})
++
++describe('checkPayload (receipt and payment)', () => {
++  it('accepts a receipt whose lines equal its payment methods', () => {
++    expect(checkPayload('receipt', receipt())).toBeNull()
++    expect(checkPayload('payment', receipt())).toBeNull()
++  })
++
++  it('refuses a missing date, journal type, payer, line, method or a foreign currency', () => {
++    expect(checkPayload('receipt', receipt({}, { docDate: '' }))).toBe('The receipt has no date')
++    expect(checkPayload('payment', receipt({}, { journalType: '' }))).toBe('The payment has no journal type')
++    expect(checkPayload('receipt', receipt({}, { currencyCode: 'USD' }))).toBe('The receipt must be in MYR at rate 1')
++    expect(checkPayload('receipt', receipt({}, { dealWith: ' ' }))).toBe('The receipt does not say who it is from')
++    expect(checkPayload('payment', receipt({}, { dealWith: '' }))).toBe('The payment does not say who it is to')
++    expect(checkPayload('receipt', receipt({ details: [] }))).toBe('The receipt has no lines')
++    expect(checkPayload('receipt', receipt({ paymentDetails: [] }))).toBe('The receipt has no payment method')
++    expect(checkPayload('receipt', receipt({ details: [{ accNo: '', amount: 1 }] }))).toBe('Line 1 has no account')
++    expect(checkPayload('receipt', receipt({ details: [{ accNo: 'a', amount: 0 }] }))).toBe('Line 1 has no amount')
++    expect(checkPayload('receipt', receipt({ details: [{ accNo: 'a', amount: -5 }] }))).toBe('Line 1 has no amount')
++    expect(checkPayload('receipt', receipt({ paymentDetails: [{ paymentMethod: '', paymentAmt: 130 }] }))).toBe('Payment method 1 is not chosen')
++    expect(checkPayload('receipt', receipt({ paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 130, chequeNo: 'x'.repeat(21) }] })))
++      .toBe('Payment method 1: the cheque number is over 20 characters')
++  })
++
++  it('refuses lines and payment methods that differ, to the cent', () => {
++    expect(checkPayload('receipt', receipt({ paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 100 }, { paymentMethod: 'CASH', paymentAmt: 29.99 }] })))
++      .toBe('The lines (130.00) and the payment methods (129.99) differ')
++    expect(checkPayload('receipt', receipt({ paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 100 }, { paymentMethod: 'CASH', paymentAmt: 30 }] }))).toBeNull()
++  })
++
++  it('checks what a receipt or payment settles', () => {
++    const settle = (s: unknown[], over: Record<string, unknown> = {}) => receipt({ partyCode: '300-T001', settle: s, ...over })
++    expect(checkPayload('receipt', settle([{ docNo: 'I-000001', docType: 'IV', amount: 100 }, { docNo: 'I-000002', docType: 'IV', amount: 30 }]))).toBeNull()
++    expect(checkPayload('receipt', settle([{ docNo: 'I-000001', docType: 'IV', amount: 100 }], { partyCode: '' }))).toBe('Settling invoices needs a customer or supplier')
++    expect(checkPayload('receipt', settle([{ docNo: 'PI-000001', docType: 'PI', amount: 10 }]))).toBe('Settlement 1 is not a customer invoice')
++    expect(checkPayload('payment', settle([{ docNo: 'I-000001', docType: 'IV', amount: 10 }]))).toBe('Settlement 1 is not a supplier bill')
++    expect(checkPayload('receipt', settle([{ docNo: 'I-000001', docType: 'IV', amount: 0 }]))).toBe('Settlement 1 has no amount')
++    expect(checkPayload('receipt', settle([{ docNo: 'I-000001', docType: 'IV', amount: 10 }, { docNo: 'I-000001', docType: 'IV', amount: 10 }]))).toBe('Settlement 2 repeats I-000001')
++    expect(checkPayload('receipt', settle([{ docNo: 'I-000001', docType: 'IV', amount: 130.01 }])))
++      .toBe('The settlements (130.01) are more than the amount on 300-T001 (130.00)')
++    expect(checkPayload('receipt', settle([{ docNo: 'I-000001', docType: 'IV', amount: 10 }], { partyCode: '300-OTHER' })))
++      .toBe('The settlements (10.00) are more than the amount on 300-OTHER (0.00)')
++  })
++})
++
++describe('checkPayload (knock-off)', () => {
++  const ko = (details: unknown[], master: Record<string, unknown> = {}) => ({ master: { accNo: '300-T001', docDate: '2026-12-09', ...master }, details })
++  const good = [{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 100 }, { docNo: 'I-000002', docType: 'IV', knockOffAmount: 30 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -130 }]
++
++  it('accepts debits that equal credits, each document on the side AutoCount allows', () => {
++    expect(checkPayload('knock_off', ko(good))).toBeNull()
++    expect(checkPayload('knock_off', ko([{ docNo: 'PI-000001', docType: 'PI', knockOffAmount: -80 }, { docNo: 'PV-000001', docType: 'PV', knockOffAmount: 80 }]))).toBeNull()
++  })
++
++  it('refuses what AutoCount would refuse, before sending', () => {
++    expect(checkPayload('knock_off', ko(good, { accNo: '' }))).toBe('The knock-off has no account')
++    expect(checkPayload('knock_off', ko(good, { docDate: '' }))).toBe('The knock-off has no date')
++    expect(checkPayload('knock_off', ko([good[0]]))).toBe('A knock-off needs at least two documents')
++    expect(checkPayload('knock_off', ko([{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 100 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -99.99 }])))
++      .toBe('Debits (100.00) and credits (99.99) differ')
++    expect(checkPayload('knock_off', ko([{ docNo: 'PI-000001', docType: 'PI', knockOffAmount: 80 }, { docNo: 'PV-000001', docType: 'PV', knockOffAmount: -80 }])))
++      .toBe('Line 1: PI-000001 is on the wrong side')
++    expect(checkPayload('knock_off', ko([{ docNo: 'I-000001', docType: 'XX', knockOffAmount: 1 }, good[2]]))).toBe('Line 1 has an unknown document type')
++    expect(checkPayload('knock_off', ko([{ docNo: '', docType: 'IV', knockOffAmount: 1 }, good[2]]))).toBe('Line 1 has no document number')
++    expect(checkPayload('knock_off', ko([{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 0 }, good[2]]))).toBe('Line 1 has no amount')
++    expect(checkPayload('knock_off', ko([good[0], good[0], good[2]]))).toBe('Line 2 repeats I-000001')
++  })
++})
++
++describe('listingBody (knock-off)', () => {
++  it('searches knock-offs within the draft\'s own account', () => {
++    expect(listingBody('knock_off', 1, '2026-12-08T00:00:00.000Z', { master: { accNo: '300-T001' }, details: [] }))
++      .toEqual({ page: 1, filter: { createdDate: { from: '2026-12-08T00:00:00.000Z' }, accNo: { multiSelect: ['300-T001'] } } })
++    expect(listingBody('payment', 1, '2026-12-08T00:00:00.000Z', { master: {} }))
++      .toEqual({ page: 1, docType: 'PV', filter: { createdDate: { from: '2026-12-08T00:00:00.000Z' } } })
++  })
++})
++
++describe('findKnockOff / findLive', () => {
++  const payload = { master: { accNo: '300-T001', docDate: '2026-12-09' }, details: [
++    { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -130 }, { docNo: 'I-000001', docType: 'IV', knockOffAmount: 100 }, { docNo: 'I-000002', docType: 'IV', knockOffAmount: 30 },
++  ] }
++  // The shape AutoCount's knock-off listing returned on the test book (2026-12-09).
++  const live = (docNo: string, lines: Array<[string, string, number]>, accNo = '300-T001') => ({
++    master: { knockOffKey: 1, accNo, docNo, totalDR: 130, totalCR: 130 },
++    details: lines.map(([n, t, a]) => ({ docNo: n, sourceType: t, knockOffAmount: a, amount: 999 })),
++  })
++  const same: Array<[string, string, number]> = [['I-000001', 'IV', 100], ['I-000002', 'IV', 30], ['OR-000001', 'OR', -130]]
++
++  it('matches a knock-off by account and exact lines, in any order', () => {
++    expect(findKnockOff([live('KO-000007', same)], payload, [])).toBe('KO-000007')
++    expect(findLive('knock_off', [live('KO-000007', same)], 'CO-ignored', payload, [])).toBe('KO-000007')
++  })
++
++  it('does not match another account, a different amount, or fewer or more lines', () => {
++    expect(findKnockOff([live('KO-1', same, '300-OTHER')], payload, [])).toBeNull()
++    expect(findKnockOff([live('KO-1', [['I-000001', 'IV', 100], ['I-000002', 'IV', 29.99], ['OR-000001', 'OR', -130]])], payload, [])).toBeNull()
++    expect(findKnockOff([live('KO-1', same.slice(0, 2))], payload, [])).toBeNull()
++    expect(findKnockOff([live('KO-1', [...same, ['I-000003', 'IV', 1]])], payload, [])).toBeNull()
++    expect(findKnockOff([live('KO-1', same)], { master: { accNo: '300-T001' }, details: [] }, [])).toBeNull()
++  })
++
++  it('skips a knock-off another draft already owns', () => {
++    expect(findKnockOff([live('KO-1', same), live('KO-2', same)], payload, ['KO-1'])).toBe('KO-2')
++    expect(findKnockOff([live('KO-1', same)], payload, ['KO-1'])).toBeNull()
++  })
++
++  it('still finds every other document type by its reference', () => {
++    expect(findLive('receipt', [{ master: { docNo: 'OR-000001', docNo2: 'CO-r' } }], 'CO-r', {}, [])).toBe('OR-000001')
++    expect(findByRef('receipt', [{ master: { docNo: 'OR-000001', docNo2: 'CO-r' } }], 'CO-r')).toBe('OR-000001')
++  })
++})

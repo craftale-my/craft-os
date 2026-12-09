@@ -1,0 +1,640 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index c089c92..0280f09 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -62,6 +62,9 @@ import AccountsOverviewPage from './features/accounts/AccountsOverview'
+ import JournalListPage from './features/accounts/JournalList'
+ import JournalFormPage from './features/accounts/JournalForm'
+ import ApprovalsPage from './features/accounts/Approvals'
++import CashFormPage from './features/accounts/CashForm'
++import KnockOffFormPage from './features/accounts/KnockOffForm'
++import { AllDocumentsPage, KnockOffListPage, PaymentListPage, ReceiptListPage } from './features/accounts/CashList'
+ import AccountsSettingsPage from './features/accounts/AccountsSettings'
+ 
+ function AppLayout({ children }: { children: ReactNode }) {
+@@ -359,6 +362,16 @@ function AppRoutes() {
+       <Route path="/accounts/journal" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalListPage /></AppLayout></ProtectedRoute>} />
+       <Route path="/accounts/journal/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalFormPage /></AppLayout></ProtectedRoute>} />
+       <Route path="/accounts/journal/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalFormPage /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/documents" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><AllDocumentsPage /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/receipts" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><ReceiptListPage /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/receipts/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="receipt" /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/receipts/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="receipt" /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/payments" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PaymentListPage /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/payments/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="payment" /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/payments/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="payment" /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/knockoffs" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffListPage /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/knockoffs/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
++      <Route path="/accounts/knockoffs/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
+       <Route path="/accounts/approvals" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><ApprovalsPage /></AppLayout></ProtectedRoute>} />
+       <Route path="/accounts/settings" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><AccountsSettingsPage /></AppLayout></ProtectedRoute>} />
+ 
+diff --git a/src/features/accounts/AccountsOverview.tsx b/src/features/accounts/AccountsOverview.tsx
+index c2a2852..b1cd48d 100644
+--- a/src/features/accounts/AccountsOverview.tsx
++++ b/src/features/accounts/AccountsOverview.tsx
+@@ -14,21 +14,25 @@ export default function AccountsOverviewPage() {
+   const [error, setError] = useState<string | null>(null)
+ 
+   useEffect(() => {
+-    fetchDrafts({ docType: 'journal', limit: 1000 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
++    fetchDrafts({ limit: 1000 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
+   }, [])
+ 
+   const c = overviewCounts(drafts ?? [], staff?.id, today)
+   const tiles = [
+-    { label: 'My drafts', value: c.mine, to: '/accounts/journal?show=mine' },
+-    { label: 'Awaiting approval', value: c.awaiting, to: '/accounts/journal?show=awaiting' },
+-    { label: 'Push failed', value: c.failed, to: '/accounts/journal?show=failed' },
+-    { label: 'Posted today', value: c.postedToday, to: '/accounts/journal?show=posted' },
++    { label: 'My drafts', value: c.mine, to: '/accounts/documents?show=mine' },
++    { label: 'Awaiting approval', value: c.awaiting, to: '/accounts/documents?show=awaiting' },
++    { label: 'Push failed', value: c.failed, to: '/accounts/documents?show=failed' },
++    { label: 'Posted today', value: c.postedToday, to: '/accounts/documents?show=posted' },
+   ]
+ 
+   return (
+     <div className="mx-auto max-w-5xl p-4 sm:p-6">
+       <PageHeader eyebrow="Accounts" title="Overview" subtitle="Documents entered here are approved, then posted to AutoCount"
+-        actions={<ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>} />
++        actions={<>
++          <ButtonLink to="/accounts/receipts/new" variant="secondary">New receipt</ButtonLink>
++          <ButtonLink to="/accounts/payments/new" variant="secondary">New payment</ButtonLink>
++          <ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>
++        </>} />
+       {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
+       {hasKeyProblem(drafts ?? []) && (
+         <Card className="mb-4 border border-bad/25">
+diff --git a/src/features/accounts/Approvals.tsx b/src/features/accounts/Approvals.tsx
+index 81a5b4d..f5868cc 100644
+--- a/src/features/accounts/Approvals.tsx
++++ b/src/features/accounts/Approvals.tsx
+@@ -3,15 +3,12 @@ import { useAuth } from '../auth/AuthContext'
+ import { Button, Card, PageHeader } from '../../shared/components/ui'
+ import { approveDraft, callAutocount, fetchDrafts, fetchStaffNames, rejectDraft, resolveDraft, retryDraft } from './accountsApi'
+ import { DraftStatusBadge } from './DraftStatusBadge'
++import { DraftSummary } from './DraftSummary'
++import { TYPE_LABEL } from './docs'
+ import { canApprove, canResolve, canRetry } from './draftStatus'
+ import { formatCents } from './journal'
+ import type { AcDraft } from './types'
+ 
+-const TYPE_LABEL: Record<AcDraft['doc_type'], string> = {
+-  journal: 'Journal entry', receipt: 'Receipt', payment: 'Payment', purchase_invoice: 'Purchase invoice',
+-  quotation: 'Quotation', invoice: 'Invoice', credit_note: 'Credit note', knock_off: 'Knock-off',
+-}
+-
+ const PUSH_NOTE: Record<string, string> = {
+   failed_validation: 'Approved, but AutoCount refused it. It went back to the person who entered it.',
+   failed_auth: 'Approved, but AutoCount refused the API key. Check Accounts Settings, then press Retry.',
+@@ -24,10 +21,6 @@ const PUSH_NOTE_OTHER = 'Approved, but AutoCount did not confirm it yet. Craft O
+ /** The push call's answer when another push (the queue, or a second click) already holds the document. */
+ const BEING_SENT = /not waiting to be sent/i
+ 
+-type Line = { accNo?: string; description?: string; dr?: number; cr?: number; deptNo?: string; taxCode?: string }
+-
+-const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+-
+ export default function ApprovalsPage() {
+   const { staff } = useAuth()
+   const [rows, setRows] = useState<AcDraft[]>([])
+@@ -59,12 +52,14 @@ export default function ApprovalsPage() {
+     try {
+       await step()
+       if (push) {
+-        const r = await callAutocount<{ outcome: string }>({ action: 'push', draftId: id })
++        const r = await callAutocount<{ outcome: string; settlement?: string | null }>({ action: 'push', draftId: id })
+         if (!r.ok) {
+           setNote(BEING_SENT.test(r.error) ? 'Approved. It is being sent.'
+             : `Approved. Sending failed for now (${r.error}); it will be retried within 5 minutes.`)
+         } else if (r.data.outcome !== 'posted') {
+           setNote(PUSH_NOTE[r.data.outcome] ?? PUSH_NOTE_OTHER)
++        } else if (r.data.settlement && r.data.settlement !== 'posted') {
++          setNote('Posted. Its knock-off against the invoices it settles is not through yet; look for it under Open Items.')
+         }
+       }
+       setRejecting(null); setReason('')
+@@ -86,10 +81,6 @@ export default function ApprovalsPage() {
+ 
+       <div className="space-y-4">
+         {rows.map(d => {
+-          const lines = (Array.isArray(d.payload.details) ? d.payload.details : []) as Line[]
+-          const master = (d.payload.master ?? {}) as Record<string, unknown>
+-          const journalType = d.doc_type === 'journal' ? text(master.journalType) : ''
+-          const memo = text(master.note)
+           const docNo = docNos[d.id] ?? ''
+           const mine = d.created_by === staff?.id
+           return (
+@@ -106,35 +97,7 @@ export default function ApprovalsPage() {
+                 </div>
+               </div>
+ 
+-              {(journalType || memo) && (
+-                <div className="mt-3 text-sm">
+-                  {journalType && <p className="text-xs text-brown-muted">{`Journal type ${journalType}`}</p>}
+-                  {memo && <p className="text-brown-dark whitespace-pre-line">{memo}</p>}
+-                </div>
+-              )}
+-
+-              {lines.length > 0 && (
+-                <table className="w-full text-sm mt-3">
+-                  <tbody>
+-                    {lines.map((l, i) => (
+-                      <tr key={i} className="border-t border-border-mid/60">
+-                        <td className="py-1.5 pr-3 w-32 font-mono text-xs">{l.accNo}</td>
+-                        <td className="py-1.5 pr-3 text-brown-muted">
+-                          {l.description}
+-                          {(text(l.deptNo) || text(l.taxCode)) && (
+-                            <span className="block text-xs">
+-                              {text(l.deptNo) && <span className="mr-3">{`Dept ${text(l.deptNo)}`}</span>}
+-                              {text(l.taxCode) && <span>{`Tax ${text(l.taxCode)}`}</span>}
+-                            </span>
+-                          )}
+-                        </td>
+-                        <td className="py-1.5 pr-3 w-28 text-right">{l.dr ? formatCents(Math.round(l.dr * 100)) : ''}</td>
+-                        <td className="py-1.5 w-28 text-right">{l.cr ? formatCents(Math.round(l.cr * 100)) : ''}</td>
+-                      </tr>
+-                    ))}
+-                  </tbody>
+-                </table>
+-              )}
++              <DraftSummary d={d} />
+ 
+               {d.last_error && <p className="text-sm text-bad mt-3">{d.last_error}</p>}
+ 
+diff --git a/src/features/accounts/CashList.tsx b/src/features/accounts/CashList.tsx
+new file mode 100644
+index 0000000..659d2cd
+--- /dev/null
++++ b/src/features/accounts/CashList.tsx
+@@ -0,0 +1,28 @@
++import { DocumentList } from './DocumentList'
++
++const VOID_NOTE = 'Shows up to 100 entries per month. To change or void a posted document, use AutoCount.'
++
++export function ReceiptListPage() {
++  return (
++    <DocumentList docType="receipt" title="Receipts" subtitle="Money received, in Craft OS and in AutoCount"
++      newPath="/accounts/receipts/new" newLabel="New receipt" noun="receipts" footnote={VOID_NOTE} />
++  )
++}
++
++export function PaymentListPage() {
++  return (
++    <DocumentList docType="payment" title="Payments" subtitle="Money paid out, in Craft OS and in AutoCount"
++      newPath="/accounts/payments/new" newLabel="New payment" noun="payments" footnote={VOID_NOTE} />
++  )
++}
++
++export function KnockOffListPage() {
++  return (
++    <DocumentList docType="knock_off" title="Open Items" subtitle="Knock-offs between a customer's or supplier's open documents"
++      newPath="/accounts/knockoffs/new" newLabel="Match open items" noun="knock-offs" footnote={VOID_NOTE} />
++  )
++}
++
++export function AllDocumentsPage() {
++  return <DocumentList title="All documents" subtitle="Every document entered in Craft OS, whatever its type" />
++}
+diff --git a/src/features/accounts/DocumentList.tsx b/src/features/accounts/DocumentList.tsx
+new file mode 100644
+index 0000000..71d0ecd
+--- /dev/null
++++ b/src/features/accounts/DocumentList.tsx
+@@ -0,0 +1,158 @@
++import { useEffect, useMemo, useState } from 'react'
++import { Link, useSearchParams } from 'react-router-dom'
++import { useAuth } from '../auth/AuthContext'
++import { businessDateMYT } from '../../shared/lib/procurement'
++import { Badge, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
++import { callAutocount, fetchDrafts } from './accountsApi'
++import { DraftStatusBadge } from './DraftStatusBadge'
++import { formatCents } from './journal'
++import { TYPE_LABEL, draftPath } from './docs'
++import { filterDrafts, type ListFilter } from './overview'
++import type { AcDraft, DocType, LiveRow } from './types'
++
++const FILTERS: { id: ListFilter; label: string }[] = [
++  { id: 'all', label: 'All' }, { id: 'mine', label: 'My drafts' }, { id: 'awaiting', label: 'Awaiting approval' },
++  { id: 'failed', label: 'Push failed' }, { id: 'posted', label: 'Posted today' },
++]
++
++const monthEnd = (month: string) => {
++  const [y, m] = month.split('-').map(Number)
++  return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`
++}
++
++export interface DocumentListProps {
++  /** One document type with its live AutoCount list, or every type (drafts only) when left out. */
++  docType?: DocType
++  title: string
++  subtitle: string
++  /** Where "new" goes and what the button says; no button when left out. */
++  newPath?: string
++  newLabel?: string
++  /** Plural noun for the live list's empty line, e.g. 'journal entries'. */
++  noun?: string
++  /** What to tell the user about changing a posted document of this type. */
++  footnote?: string
++}
++
++export function DocumentList({ docType, title, subtitle, newPath, newLabel, noun = 'documents', footnote }: DocumentListProps) {
++  const { staff } = useAuth()
++  const [params, setParams] = useSearchParams()
++  const today = useMemo(() => businessDateMYT(new Date()), [])
++  const show = (FILTERS.find(f => f.id === params.get('show'))?.id ?? 'all') as ListFilter
++  const [drafts, setDrafts] = useState<AcDraft[]>([])
++  const [month, setMonth] = useState(today.slice(0, 7))
++  const [live, setLive] = useState<LiveRow[] | null>(null)
++  const [liveMore, setLiveMore] = useState(false)
++  const [liveError, setLiveError] = useState<string | null>(null)
++  const [error, setError] = useState<string | null>(null)
++
++  useEffect(() => {
++    fetchDrafts({ ...(docType ? { docType } : {}), limit: 500 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
++  }, [docType])
++
++  useEffect(() => {
++    if (!docType) return
++    let alive = true
++    setLive(null); setLiveError(null); setLiveMore(false)
++    callAutocount<{ rows: LiveRow[]; more?: boolean }>({ action: 'list_documents', docType, from: `${month}-01`, to: monthEnd(month), page: 1 })
++      .then(r => {
++        if (!alive) return
++        if (r.ok) { setLive(r.data.rows); setLiveMore(r.data.more === true) } else setLiveError(r.error)
++      })
++      .catch(e => { if (alive) setLiveError(e instanceof Error ? e.message : String(e)) })
++    return () => { alive = false }
++  }, [month, docType])
++
++  const rows = filterDrafts(drafts, show, staff?.id, today)
++
++  return (
++    <div className="mx-auto max-w-5xl p-4 sm:p-6">
++      <PageHeader eyebrow="Accounts" title={title} subtitle={subtitle}
++        actions={newPath ? <ButtonLink to={newPath}>{newLabel ?? 'New'}</ButtonLink> : undefined} />
++      {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
++
++      <div className="flex gap-2 flex-wrap mb-3">
++        {FILTERS.map(f => (
++          <button key={f.id} type="button" onClick={() => setParams(f.id === 'all' ? {} : { show: f.id })}
++            className={`h-8 px-3 rounded-lg text-xs border ${show === f.id ? 'bg-brown-btn text-white border-brown-btn' : 'bg-white text-brown-muted border-border-mid'}`}>
++            {f.label}
++          </button>
++        ))}
++      </div>
++
++      <Card padded={false} className="mb-8 overflow-x-auto">
++        <table className="w-full text-sm min-w-[640px]">
++          <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
++            <th className="p-3 w-28">Date</th>{!docType && <th className="p-3 w-32">Type</th>}<th className="p-3">Description</th><th className="p-3 w-32 text-right">Amount</th>
++            <th className="p-3 w-40">Status</th><th className="p-3 w-32">AutoCount no.</th>
++          </tr></thead>
++          <tbody>
++            {rows.map(d => (
++              <tr key={d.id} className="border-b border-border-mid/60 hover:bg-cream">
++                <td className="p-3">{d.doc_date}</td>
++                {!docType && <td className="p-3 text-xs text-brown-muted">{TYPE_LABEL[d.doc_type]}</td>}
++                <td className="p-3">
++                  {draftPath(d)
++                    ? <Link className="text-brown-dark underline-offset-2 hover:underline" to={draftPath(d)!}>{d.description || '(no description)'}</Link>
++                    : (d.description || '(no description)')}
++                </td>
++                <td className="p-3 text-right">{formatCents(Math.round(d.total * 100))}</td>
++                <td className="p-3"><DraftStatusBadge status={d.status} /></td>
++                <td className="p-3 font-mono text-xs">{d.autocount_doc_no ?? ''}</td>
++              </tr>
++            ))}
++            {rows.length === 0 && <tr><td className="p-4 text-brown-muted" colSpan={docType ? 5 : 6}>No documents here.</td></tr>}
++          </tbody>
++        </table>
++      </Card>
++
++      {docType && (
++        <>
++        <div className="flex items-end justify-between gap-3 mb-3 flex-wrap">
++          <h2 className="text-base font-medium text-brown-dark">In AutoCount</h2>
++          <label className="text-xs text-brown-muted">Month{' '}
++            <input type="month" className="ml-1 rounded-lg border border-border-mid h-8 px-2 text-sm" value={month} onChange={e => e.target.value && setMonth(e.target.value)} />
++          </label>
++        </div>
++        <Card padded={false} className="overflow-x-auto">
++          {liveError && <p className="p-4 text-sm text-bad">{liveError}</p>}
++          {!liveError && live === null && <p className="p-4 text-sm text-brown-muted">Loading from AutoCount…</p>}
++          {live && (
++            <table className="w-full text-sm min-w-[640px]">
++              <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
++                <th className="p-3 w-28">Date</th><th className="p-3 w-32">No.</th><th className="p-3">Description</th>
++                <th className="p-3 w-32 text-right">Amount</th><th className="p-3 w-36" />
++              </tr></thead>
++              <tbody>
++                {live.map(r => (
++                  <tr key={r.docNo} className="border-b border-border-mid/60">
++                    <td className="p-3">{r.docDate}</td>
++                    <td className="p-3 font-mono text-xs">{r.docNo}</td>
++                    <td className="p-3">{[r.party, r.description].filter(Boolean).join(' · ')}</td>
++                    <td className="p-3 text-right">{formatCents(Math.round(r.total * 100))}</td>
++                    <td className="p-3 space-x-1">
++                      {r.cancelled && <Badge tone="danger">Void</Badge>}
++                      {r.ref.startsWith('CO-') && <Badge tone="brand">From Craft OS</Badge>}
++                    </td>
++                  </tr>
++                ))}
++                {live.length === 0 && <tr><td className="p-4 text-brown-muted" colSpan={5}>{`No ${noun} in this month.`}</td></tr>}
++              </tbody>
++            </table>
++          )}
++        </Card>
++        {live && liveMore && <p className="text-xs text-brown-dark mt-2">Showing the first 100 entries.</p>}
++        {footnote && <p className="text-xs text-brown-muted mt-2">{footnote}</p>}
++        </>
++      )}
++    </div>
++  )
++}
++
++export default function JournalListPage() {
++  return (
++    <DocumentList docType="journal" title="Journal" subtitle="Journal entries in Craft OS and in AutoCount"
++      newPath="/accounts/journal/new" newLabel="New journal entry" noun="journal entries"
++      footnote="Shows up to 100 entries per month. To change or void a posted entry, use AutoCount or enter a reversing journal." />
++  )
++}
+diff --git a/src/features/accounts/DraftSummary.tsx b/src/features/accounts/DraftSummary.tsx
+new file mode 100644
+index 0000000..799d359
+--- /dev/null
++++ b/src/features/accounts/DraftSummary.tsx
+@@ -0,0 +1,102 @@
++import { formatCents } from './journal'
++import type { AcDraft } from './types'
++
++type Row = Record<string, unknown>
++const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
++const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
++const rows = (v: unknown) => (Array.isArray(v) ? v as Row[] : [])
++const money = (v: unknown) => formatCents(Math.round(num(v) * 100))
++
++const TD = 'py-1.5 pr-3'
++
++/** Everything in a draft that will be posted, for the person approving it. */
++export function DraftSummary({ d }: { d: AcDraft }) {
++  const master = (d.payload.master ?? {}) as Row
++  const lines = rows(d.payload.details)
++  const memo = text(master.note)
++
++  if (d.doc_type === 'knock_off') {
++    return (
++      <div className="mt-3">
++        <p className="text-xs text-brown-muted">{`Account ${text(master.accNo)}`}{d.parent_id ? ' · settles a receipt or payment entered in Craft OS' : ''}</p>
++        <table className="w-full text-sm mt-2"><tbody>
++          {lines.map((l, i) => (
++            <tr key={i} className="border-t border-border-mid/60">
++              <td className={`${TD} w-40 font-mono text-xs`}>{text(l.docNo)}</td>
++              <td className={`${TD} text-brown-muted`}>{num(l.knockOffAmount) >= 0 ? 'Debit' : 'Credit'}</td>
++              <td className="py-1.5 w-28 text-right">{money(Math.abs(num(l.knockOffAmount)))}</td>
++            </tr>
++          ))}
++        </tbody></table>
++      </div>
++    )
++  }
++
++  if (d.doc_type === 'receipt' || d.doc_type === 'payment') {
++    const methods = rows(d.payload.paymentDetails)
++    const settle = rows(d.payload.settle)
++    return (
++      <div className="mt-3">
++        <p className="text-xs text-brown-muted">
++          {`${d.doc_type === 'receipt' ? 'From' : 'To'} ${text(master.dealWith)}`}{d.party_code ? ` · ${d.party_code}` : ''}{` · journal type ${text(master.journalType)}`}
++        </p>
++        {memo && <p className="text-sm text-brown-dark whitespace-pre-line mt-1">{memo}</p>}
++        <table className="w-full text-sm mt-2"><tbody>
++          {lines.map((l, i) => (
++            <tr key={i} className="border-t border-border-mid/60">
++              <td className={`${TD} w-32 font-mono text-xs`}>{text(l.accNo)}</td>
++              <td className={`${TD} text-brown-muted`}>{text(l.description)}</td>
++              <td className="py-1.5 w-28 text-right">{money(l.amount)}</td>
++            </tr>
++          ))}
++          {methods.map((m, i) => (
++            <tr key={`m${i}`} className="border-t border-border-mid/60">
++              <td className={`${TD} w-32 text-xs`}>{`Paid by ${text(m.paymentMethod)}`}</td>
++              <td className={`${TD} text-brown-muted`}>{text(m.chequeNo) ? `No. ${text(m.chequeNo)}` : ''}</td>
++              <td className="py-1.5 w-28 text-right">{money(m.paymentAmt)}</td>
++            </tr>
++          ))}
++          {settle.map((s, i) => (
++            <tr key={`s${i}`} className="border-t border-border-mid/60">
++              <td className={`${TD} w-32 font-mono text-xs`}>{text(s.docNo)}</td>
++              <td className={`${TD} text-brown-muted`}>Settled by this document once it is posted</td>
++              <td className="py-1.5 w-28 text-right">{money(s.amount)}</td>
++            </tr>
++          ))}
++        </tbody></table>
++      </div>
++    )
++  }
++
++  const journalType = d.doc_type === 'journal' ? text(master.journalType) : ''
++  return (
++    <>
++      {(journalType || memo) && (
++        <div className="mt-3 text-sm">
++          {journalType && <p className="text-xs text-brown-muted">{`Journal type ${journalType}`}</p>}
++          {memo && <p className="text-brown-dark whitespace-pre-line">{memo}</p>}
++        </div>
++      )}
++      {lines.length > 0 && (
++        <table className="w-full text-sm mt-3"><tbody>
++          {lines.map((l, i) => (
++            <tr key={i} className="border-t border-border-mid/60">
++              <td className={`${TD} w-32 font-mono text-xs`}>{text(l.accNo)}</td>
++              <td className={`${TD} text-brown-muted`}>
++                {text(l.description)}
++                {(text(l.deptNo) || text(l.taxCode)) && (
++                  <span className="block text-xs">
++                    {text(l.deptNo) && <span className="mr-3">{`Dept ${text(l.deptNo)}`}</span>}
++                    {text(l.taxCode) && <span>{`Tax ${text(l.taxCode)}`}</span>}
++                  </span>
++                )}
++              </td>
++              <td className={`${TD} w-28 text-right`}>{num(l.dr) ? money(l.dr) : ''}</td>
++              <td className="py-1.5 w-28 text-right">{num(l.cr) ? money(l.cr) : ''}</td>
++            </tr>
++          ))}
++        </tbody></table>
++      )}
++    </>
++  )
++}
+diff --git a/src/features/accounts/JournalList.tsx b/src/features/accounts/JournalList.tsx
+index 80b3162..8320722 100644
+--- a/src/features/accounts/JournalList.tsx
++++ b/src/features/accounts/JournalList.tsx
+@@ -1,125 +1,2 @@
+-import { useEffect, useMemo, useState } from 'react'
+-import { Link, useSearchParams } from 'react-router-dom'
+-import { useAuth } from '../auth/AuthContext'
+-import { businessDateMYT } from '../../shared/lib/procurement'
+-import { Badge, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
+-import { callAutocount, fetchDrafts } from './accountsApi'
+-import { DraftStatusBadge } from './DraftStatusBadge'
+-import { formatCents } from './journal'
+-import { filterDrafts, type ListFilter } from './overview'
+-import type { AcDraft, LiveRow } from './types'
+-
+-const FILTERS: { id: ListFilter; label: string }[] = [
+-  { id: 'all', label: 'All' }, { id: 'mine', label: 'My drafts' }, { id: 'awaiting', label: 'Awaiting approval' },
+-  { id: 'failed', label: 'Push failed' }, { id: 'posted', label: 'Posted today' },
+-]
+-
+-const monthEnd = (month: string) => {
+-  const [y, m] = month.split('-').map(Number)
+-  return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`
+-}
+-
+-export default function JournalListPage() {
+-  const { staff } = useAuth()
+-  const [params, setParams] = useSearchParams()
+-  const today = useMemo(() => businessDateMYT(new Date()), [])
+-  const show = (FILTERS.find(f => f.id === params.get('show'))?.id ?? 'all') as ListFilter
+-  const [drafts, setDrafts] = useState<AcDraft[]>([])
+-  const [month, setMonth] = useState(today.slice(0, 7))
+-  const [live, setLive] = useState<LiveRow[] | null>(null)
+-  const [liveMore, setLiveMore] = useState(false)
+-  const [liveError, setLiveError] = useState<string | null>(null)
+-  const [error, setError] = useState<string | null>(null)
+-
+-  useEffect(() => {
+-    fetchDrafts({ docType: 'journal', limit: 500 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
+-  }, [])
+-
+-  useEffect(() => {
+-    let alive = true
+-    setLive(null); setLiveError(null); setLiveMore(false)
+-    callAutocount<{ rows: LiveRow[]; more?: boolean }>({ action: 'list_documents', docType: 'journal', from: `${month}-01`, to: monthEnd(month), page: 1 })
+-      .then(r => {
+-        if (!alive) return
+-        if (r.ok) { setLive(r.data.rows); setLiveMore(r.data.more === true) } else setLiveError(r.error)
+-      })
+-      .catch(e => { if (alive) setLiveError(e instanceof Error ? e.message : String(e)) })
+-    return () => { alive = false }
+-  }, [month])
+-
+-  const rows = filterDrafts(drafts, show, staff?.id, today)
+-
+-  return (
+-    <div className="mx-auto max-w-5xl p-4 sm:p-6">
+-      <PageHeader eyebrow="Accounts" title="Journal" subtitle="Journal entries in Craft OS and in AutoCount"
+-        actions={<ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>} />
+-      {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
+-
+-      <div className="flex gap-2 flex-wrap mb-3">
+-        {FILTERS.map(f => (
+-          <button key={f.id} type="button" onClick={() => setParams(f.id === 'all' ? {} : { show: f.id })}
+-            className={`h-8 px-3 rounded-lg text-xs border ${show === f.id ? 'bg-brown-btn text-white border-brown-btn' : 'bg-white text-brown-muted border-border-mid'}`}>
+-            {f.label}
+-          </button>
+-        ))}
+-      </div>
+-
+-      <Card padded={false} className="mb-8 overflow-x-auto">
+-        <table className="w-full text-sm min-w-[640px]">
+-          <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
+-            <th className="p-3 w-28">Date</th><th className="p-3">Description</th><th className="p-3 w-32 text-right">Amount</th>
+-            <th className="p-3 w-40">Status</th><th className="p-3 w-32">AutoCount no.</th>
+-          </tr></thead>
+-          <tbody>
+-            {rows.map(d => (
+-              <tr key={d.id} className="border-b border-border-mid/60 hover:bg-cream">
+-                <td className="p-3">{d.doc_date}</td>
+-                <td className="p-3"><Link className="text-brown-dark underline-offset-2 hover:underline" to={`/accounts/journal/${d.id}`}>{d.description || '(no description)'}</Link></td>
+-                <td className="p-3 text-right">{formatCents(Math.round(d.total * 100))}</td>
+-                <td className="p-3"><DraftStatusBadge status={d.status} /></td>
+-                <td className="p-3 font-mono text-xs">{d.autocount_doc_no ?? ''}</td>
+-              </tr>
+-            ))}
+-            {rows.length === 0 && <tr><td className="p-4 text-brown-muted" colSpan={5}>No documents here.</td></tr>}
+-          </tbody>
+-        </table>
+-      </Card>
+-
+-      <div className="flex items-end justify-between gap-3 mb-3 flex-wrap">
+-        <h2 className="text-base font-medium text-brown-dark">In AutoCount</h2>
+-        <label className="text-xs text-brown-muted">Month{' '}
+-          <input type="month" className="ml-1 rounded-lg border border-border-mid h-8 px-2 text-sm" value={month} onChange={e => e.target.value && setMonth(e.target.value)} />
+-        </label>
+-      </div>
+-      <Card padded={false} className="overflow-x-auto">
+-        {liveError && <p className="p-4 text-sm text-bad">{liveError}</p>}
+-        {!liveError && live === null && <p className="p-4 text-sm text-brown-muted">Loading from AutoCount…</p>}
+-        {live && (
+-          <table className="w-full text-sm min-w-[640px]">
+-            <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
+-              <th className="p-3 w-28">Date</th><th className="p-3 w-32">No.</th><th className="p-3">Description</th>
+-              <th className="p-3 w-32 text-right">Amount</th><th className="p-3 w-36" />
+-            </tr></thead>
+-            <tbody>
+-              {live.map(r => (
+-                <tr key={r.docNo} className="border-b border-border-mid/60">
+-                  <td className="p-3">{r.docDate}</td>
+-                  <td className="p-3 font-mono text-xs">{r.docNo}</td>
+-                  <td className="p-3">{r.description}</td>
+-                  <td className="p-3 text-right">{formatCents(Math.round(r.total * 100))}</td>
+-                  <td className="p-3 space-x-1">
+-                    {r.cancelled && <Badge tone="danger">Void</Badge>}
+-                    {r.ref.startsWith('CO-') && <Badge tone="brand">From Craft OS</Badge>}
+-                  </td>
+-                </tr>
+-              ))}
+-              {live.length === 0 && <tr><td className="p-4 text-brown-muted" colSpan={5}>No journal entries in this month.</td></tr>}
+-            </tbody>
+-          </table>
+-        )}
+-      </Card>
+-      {live && liveMore && <p className="text-xs text-brown-dark mt-2">Showing the first 100 entries.</p>}
+-      <p className="text-xs text-brown-muted mt-2">Shows up to 100 entries per month. To change or void a posted entry, use AutoCount or enter a reversing journal.</p>
+-    </div>
+-  )
+-}
++// The journal's list is the shared document list. Kept as its own module so routes and tests keep their import.
++export { default } from './DocumentList'
+diff --git a/src/shared/components/Sidebar.tsx b/src/shared/components/Sidebar.tsx
+index d2f2e66..55520f1 100644
+--- a/src/shared/components/Sidebar.tsx
++++ b/src/shared/components/Sidebar.tsx
+@@ -7,7 +7,7 @@ import {
+   ShoppingBasket, Truck, Package, ShoppingCart, PackageCheck, Boxes, Trash2, ArrowLeftRight,
+   ChefHat, Headset, ExternalLink, MessageSquare,
+   UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck,
+-  Landmark, LayoutDashboard, BookOpen, Stamp, Plug,
++  Landmark, LayoutDashboard, BookOpen, Stamp, Plug, ArrowDownToLine, ArrowUpFromLine, Link2,
+ } from 'lucide-react'
+ import type { LucideIcon } from 'lucide-react'
+ import { useAuth } from '../../features/auth/AuthContext'
+@@ -48,6 +48,9 @@ const ICONS: Record<string, LucideIcon> = {
+   'acc-journal': BookOpen,
+   'acc-approvals': Stamp,
+   'acc-settings': Plug,
++  'acc-receipts': ArrowDownToLine,
++  'acc-payments': ArrowUpFromLine,
++  'acc-knockoffs': Link2,
+   'proc-items': Package,
+   'proc-orders': ShoppingCart,
+   'proc-receiving': PackageCheck,
+diff --git a/src/shared/lib/nav.ts b/src/shared/lib/nav.ts
+index a3ac3e8..8cd6807 100644
+--- a/src/shared/lib/nav.ts
++++ b/src/shared/lib/nav.ts
+@@ -114,7 +114,10 @@ export const NAV: NavEntry[] = [
+     desc: 'Accounting documents on AutoCount',
+     children: [
+       { id: 'acc-overview',  label: 'Overview',  to: '/accounts',           cap: 'accounts_entry' },
++      { id: 'acc-receipts',  label: 'Receipts',  to: '/accounts/receipts',  cap: 'accounts_entry' },
++      { id: 'acc-payments',  label: 'Payments',  to: '/accounts/payments',  cap: 'accounts_entry' },
+       { id: 'acc-journal',   label: 'Journal',   to: '/accounts/journal',   cap: 'accounts_entry' },
++      { id: 'acc-knockoffs', label: 'Open Items', to: '/accounts/knockoffs', cap: 'accounts_entry' },
+       { id: 'acc-approvals', label: 'Approvals', to: '/accounts/approvals', cap: 'accounts_approve' },
+       { id: 'acc-settings',  label: 'Accounts Settings', to: '/accounts/settings', cap: 'accounts_approve' },
+     ],

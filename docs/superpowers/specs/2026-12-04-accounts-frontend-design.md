@@ -151,3 +151,12 @@ Checked against AutoCount's Swagger file and documentation while writing the imp
 - **Statuses.** `failed` carries `fail_kind` (`validation` or `auth`). Only `auth` failures can be retried by an approver; `validation` failures are edited and resubmitted.
 - **Deferred.** The in-app notification to approvers on an API key failure moves to Plan 2 (Plan 1 shows a banner on Overview). `ac_attachments` moves to Plan 3.
 - **To confirm on the test book (Plan 1, Task 12).** Whether a pushed document is posted or held when AutoCount's own Approval Workflow is on (`saveApprove` is sent as `null`), and whether the account listing includes customer and supplier accounts.
+
+## Amendments from the Plan 2 probe (2026-12-09)
+
+Observed on the AutoCount test book (76412) while writing Plan 2 (`docs/superpowers/plans/2026-12-10-accounts-cashbook-knockoff.md`).
+
+- A receipt or payment that settles invoices or bills is two AutoCount documents: the Cash Book entry, then a Knock Off Entry. Craft OS creates the second by itself, already approved, when the first is posted (`ac_drafts.parent_id`).
+- A knock-off is found again by its account and exact lines, never by a reference; the lookup ignores knock-offs other drafts already own.
+- The account listing does include customer and supplier accounts.
+- Receipts settle invoices only and payments settle bills only; everything else is matched on Open Items.
