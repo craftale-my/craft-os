@@ -1,0 +1,90 @@
+// HTTP to AutoCount Cloud Accounting's Integration API. The only file that builds a request.
+// Reads and creates only: anything that changes or removes a posted document is refused here,
+// before a request is made, whatever permissions the API key has.
+
+export interface AcConfig {
+  baseUrl: string
+  accountBookId: string
+  keyId: string
+  apiKey: string
+  timeoutMs?: number
+}
+
+export type AcReply =
+  | { kind: 'ok'; status: number; body: unknown; location: string | null }
+  | { kind: 'not_found' }
+  | { kind: 'validation'; message: string }
+  | { kind: 'auth'; message: string }
+  | { kind: 'rate_limited'; retryAt: string | null }
+  | { kind: 'unknown'; message: string }
+
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>
+
+/** POST to one of these creates a document. Nothing else is ever created. */
+export const CREATE_PATHS: readonly string[] = [
+  '/journalentry', '/payment', '/knockoffentry', '/purchaseinvoice', '/quotation', '/invoice', '/creditnote',
+]
+
+/** POST searches that take filters in the body and change nothing. */
+const SEARCH_PATHS: readonly string[] = ['/account/listing', '/product/listing', '/product/balancequantity']
+
+export function isAllowed(method: string, path: string): boolean {
+  const p = path.toLowerCase()
+  if (p.endsWith('/void') || p.endsWith('/updatestatus')) return false
+  if (method === 'GET') return true
+  if (method !== 'POST') return false
+  if (SEARCH_PATHS.includes(p)) return true
+  if (p.endsWith('/listing')) return CREATE_PATHS.includes(p.slice(0, -'/listing'.length))
+  return CREATE_PATHS.includes(p)
+}
+
+/** AutoCount's listings answer in PascalCase, its single reads in camelCase. */
+export function field(row: unknown, name: string): unknown {
+  if (row === null || typeof row !== 'object') return undefined
+  const rec = row as Record<string, unknown>
+  if (name in rec) return rec[name]
+  const want = name.toLowerCase()
+  for (const k of Object.keys(rec)) if (k.toLowerCase() === want) return rec[k]
+  return undefined
+}
+
+async function readBody(res: Response): Promise<unknown> {
+  const text = await res.text()
+  if (!text) return null
+  try { return JSON.parse(text) } catch { return text }
+}
+
+const messageOf = (body: unknown, status: number): string => {
+  const m = field(body, 'message')
+  return typeof m === 'string' && m.trim() ? m : `HTTP ${status}`
+}
+
+export async function acRequest(
+  cfg: AcConfig, fetchImpl: FetchLike, method: 'GET' | 'POST', path: string,
+  opts: { query?: Record<string, string | number | boolean>; body?: unknown } = {},
+): Promise<AcReply> {
+  if (!isAllowed(method, path)) throw new Error(`${method} ${path} is not allowed`)
+  const qs = new URLSearchParams()
+  for (const [k, v] of Object.entries(opts.query ?? {})) qs.set(k, String(v))
+  const url = `${cfg.baseUrl}/${cfg.accountBookId}${path}${qs.size ? `?${qs}` : ''}`
+  const headers: Record<string, string> = { 'Key-ID': cfg.keyId, 'API-Key': cfg.apiKey, Accept: 'application/json' }
+  const init: RequestInit = { method, headers, signal: AbortSignal.timeout(cfg.timeoutMs ?? 20000) }
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(opts.body ?? {})
+  }
+
+  let res: Response
+  try {
+    res = await fetchImpl(url, init)
+  } catch (e) {
+    return { kind: 'unknown', message: e instanceof Error ? e.message : String(e) }
+  }
+  if (res.status === 429) return { kind: 'rate_limited', retryAt: res.headers.get('x-rate-limit-reset') }
+  if (res.status === 404) return { kind: 'not_found' }
+  if (res.status >= 500) return { kind: 'unknown', message: `HTTP ${res.status}` }
+  const body = await readBody(res)
+  if (res.status === 401 || res.status === 403) return { kind: 'auth', message: messageOf(body, res.status) }
+  if (res.status >= 400) return { kind: 'validation', message: messageOf(body, res.status) }
+  return { kind: 'ok', status: res.status, body, location: res.headers.get('location') }
+}
