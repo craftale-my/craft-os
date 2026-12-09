@@ -1732,7 +1732,8 @@ declare
   v_defaults          jsonb  := jsonb_build_object(
                                  'break_late', false,
                                  'break_overrun_minutes', 0,
-                                 'late_excused', false
+                                 'late_excused', false,
+                                 'missed_clock_out', false  -- added 2026-12-10, see migration-2026-12-10-clock-in-guard-missed-clock-out.sql
                                );
   v_residue           jsonb;
 begin
