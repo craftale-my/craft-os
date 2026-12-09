@@ -1,6 +1,6 @@
 // src/features/pos/members/membersView.ts
 /** Pure helpers of the Members page: dates, ledger words, and the checks run before the server is asked. */
-import type { AdminReward, LedgerEntry, LedgerKind, ReturningImport, ReturningStats } from './membersApi'
+import type { AdminReward, LedgerEntry, LedgerKind, MemberSettings, ReturningImport, ReturningStats } from './membersApi'
 
 const TZ = 'Asia/Kuala_Lumpur'
 
@@ -66,6 +66,10 @@ export function checkSettings(rate: string, cap: string): { error: string } | { 
 }
 
 // ── Craft Rewards ────────────────────────────────────────────────────────────────────────────────
+
+/** Craft Rewards is installed when the settings carry its switch (loyalty spec §9 "Front end before SQL"); false while
+ *  the settings are not known yet. */
+export const rewardsInstalled = (s: MemberSettings | null): boolean => s !== null && typeof s.rewardsEnabled === 'boolean'
 
 /** member_rewards_save's limits */
 export const REWARD_NAME_MAX = 40
@@ -143,18 +147,18 @@ export function newRewardDraft(existing: { sortOrder: number }[]): RewardDraft {
 /** member_legacy_import's limit */
 export const IMPORT_MAX = 5000
 
-/** A pasted or uploaded list → one entry per line (or comma, semicolon, tab), trimmed, blanks dropped. Duplicates and
- *  numbers the phone rule refuses are left for the server, which counts them. */
 /** An uploaded file: a row with several columns (comma, semicolon or tab) keeps its first, without quotes. */
 export const firstColumn = (text: string): string =>
   text.split(/(\r?\n)/).map((row) => (/[,;\t]/.test(row) ? row.split(/[,;\t]/)[0].trim().replace(/^"(.*)"$/, '$1') : row)).join('')
 
+/** A pasted or uploaded list → one entry per line (or comma, semicolon, tab), trimmed, blanks dropped. Duplicates and
+ *  numbers the phone rule refuses are left for the server, which counts them. */
 export const splitPhones = (text: string): string[] => text.split(/[\r\n,;\t]+/).map((x) => x.trim()).filter((x) => x !== '')
 
 const joinedWords = (n: number) => `${n} ${n === 1 ? 'has' : 'have'} joined`
 /** "40 on the list, 1 has joined." */
 export const listSummary = (s: ReturningStats): string => `${s.total} on the list, ${joinedWords(s.joined)}.`
-/** "1 added, 1 not a valid number. 1 on the list, 0 have joined." */
+/** "1 accepted, 1 not a valid number. 1 on the list, 0 have joined." */
 export const importSummary = (r: ReturningImport): string =>
   `${r.accepted} accepted, ${r.refused} ${r.refused === 1 ? 'not a valid number' : 'not valid numbers'}. ${listSummary(r)}`
 

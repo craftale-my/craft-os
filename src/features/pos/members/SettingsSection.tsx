@@ -2,21 +2,25 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { readableError } from '../checkout/rpcResult'
 import ConfirmDialog, { type ConfirmRequest } from '../shell/ConfirmDialog'
-import { fetchMemberSettings, saveMemberSettings, saveRewardSettings, type MemberSettings } from './membersApi'
+import { saveMemberSettings, saveRewardSettings, type MemberSettings } from './membersApi'
 import { checkRewardSettings, checkSettings, settingsConfirm } from './membersView'
 
 export const REWARDS_ON_CONFIRM = 'Members will see rewards on the QR page, and members already signed in get their welcome points the next time '
   + 'they open their points. Points given cannot be taken back in bulk.'
 export const expiryConfirm = (months: number) =>
-  `Members whose last points were earned more than ${months} months ago lose their points at 4:00 am.`
+  `Members who have not received points for more than ${months} months lose their points at 4:00 am.`
+/** Switching Rewards on: with expiry set, the dialog also says when points expire. */
+export const rewardsOnConfirm = (months: number) =>
+  months > 0 ? `${REWARDS_ON_CONFIRM} Points expire after ${months} months without new points.` : REWARDS_ON_CONFIRM
 
 const input = 'h-10 rounded-lg border border-border-mid bg-card px-3 text-sm'
 const btn = 'min-h-10 rounded-lg px-4 text-sm font-medium disabled:opacity-40'
 
 /** The owner's settings: earning and sign-in (member_settings_set) and Craft Rewards (member_reward_settings_set). One
  *  Save sends only the group that changed; the reward fields stay hidden on a server without them. Switching Rewards on,
- *  or starting expiry while Rewards is on, asks first; Cancel saves nothing and keeps the form as edited. */
-export default function SettingsSection() {
+ *  or starting expiry while Rewards is on, asks first; Cancel saves nothing and keeps the form as edited. The page
+ *  reads the settings (member_settings_get) and passes them in: `initial` once loaded, or `loadError`. */
+export default function SettingsSection({ initial, loadError }: { initial: MemberSettings | null; loadError: string | null }) {
   const [rate, setRate] = useState('')
   const [qrEnabled, setQrEnabled] = useState(true)
   const [cap, setCap] = useState('')
@@ -37,11 +41,8 @@ export default function SettingsSection() {
     setMonths(String(s.expiryMonths ?? ''))
     setSaved(s)
   }
-  useEffect(() => {
-    let live = true
-    fetchMemberSettings().then((s) => { if (live) apply(s) }, (e: unknown) => { if (live) setStatus({ ok: false, text: `Could not load the settings: ${readableError(e)}` }) })
-    return () => { live = false }
-  }, [])
+  useEffect(() => { if (initial) apply(initial) }, [initial])
+  useEffect(() => { if (loadError) setStatus({ ok: false, text: `Could not load the settings: ${loadError}` }) }, [loadError])
   const edit = <T,>(set: (v: T) => void) => (v: T) => { set(v); setStatus(null) }
   const save = async (e: FormEvent) => {
     e.preventDefault()
@@ -70,7 +71,7 @@ export default function SettingsSection() {
     const ask = rewards && rewardsChanged ? settingsConfirm(saved, rewards) : null
     if (!ask) { await write(); return }
     setConfirm(ask.kind === 'rewards_on'
-      ? { title: 'Switch Rewards on?', message: REWARDS_ON_CONFIRM, confirmLabel: 'Switch on', onConfirm: () => void write() }
+      ? { title: 'Switch Rewards on?', message: rewardsOnConfirm(rewards?.expiryMonths ?? 0), confirmLabel: 'Switch on', onConfirm: () => void write() }
       : { title: 'Start points expiry?', message: expiryConfirm(ask.months), confirmLabel: 'Start expiry', onConfirm: () => void write() })
   }
   return (
@@ -121,7 +122,7 @@ export default function SettingsSection() {
         )}
         <button type="submit" disabled={!loaded || busy} className={`${btn} bg-brown-btn text-white hover:bg-brown-btn-hover`}>{busy ? 'Saving…' : 'Save'}</button>
       </form>
-      {sentToday !== null && <p className="mt-2 text-xs text-brown-muted">Sign-in codes sent today: {sentToday}</p>}
+      {sentToday !== null && <p className="mt-2 text-xs text-brown-muted">Codes sent today: {sentToday}</p>}
       {status && <p role={status.ok ? 'status' : 'alert'} className={`mt-2 text-sm ${status.ok ? 'text-green-800' : 'text-red-700'}`}>{status.text}</p>}
       {confirm && (
         <ConfirmDialog {...confirm} busy={busy} onCancel={() => setConfirm(null)}

@@ -82,6 +82,8 @@ describe('MembersPage', () => {
     h.search.mockReturnValue(new Promise<MemberPage>((r) => { resolve = r }))
     h.rewards.mockReturnValue(new Promise(() => {}))        // the rewards list below loads too
     render(<MembersPage />)
+    expect(screen.getAllByText('Loading…')).toHaveLength(1)     // the rewards list waits for the settings
+    await settle()
     expect(screen.getAllByText('Loading…')).toHaveLength(2)
     await act(async () => { resolve(PAGE) })
     await settle()
@@ -162,7 +164,7 @@ describe('MembersPage', () => {
     expect(screen.queryByText('Earn problems')).toBeNull()
     expect(screen.queryByText('Points per RM 1')).toBeNull()
     expect(h.failures).not.toHaveBeenCalled()
-    expect(h.settings).not.toHaveBeenCalled()
+    expect(h.settings).toHaveBeenCalledTimes(1)     // read (back office may) only to know whether Craft Rewards is installed
   })
 
   it('the owner: adjust is checked first, then confirmed, then sent', async () => {
@@ -372,6 +374,7 @@ describe('MembersPage', () => {
     fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
     let dialog = screen.getByRole('dialog', { name: 'Switch Rewards on?' })
     expect(dialog.textContent).toContain('Members will see rewards on the QR page, and members already signed in get their welcome points the next time they open their points. Points given cannot be taken back in bulk.')
+    expect(dialog.textContent).not.toContain('Points expire')      // expiry 0 = never
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await settle()
     expect(h.saveRewardSettings).not.toHaveBeenCalled()
@@ -396,7 +399,7 @@ describe('MembersPage', () => {
     fireEvent.change(within(section).getByLabelText('Points expire after (months)'), { target: { value: '6' } })
     fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
     let dialog = screen.getByRole('dialog', { name: 'Start points expiry?' })
-    expect(dialog.textContent).toContain('Members whose last points were earned more than 6 months ago lose their points at 4:00 am.')
+    expect(dialog.textContent).toBe('Start points expiry?Members who have not received points for more than 6 months lose their points at 4:00 am.CancelStart expiry')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(h.saveRewardSettings).not.toHaveBeenCalled()
     expect((within(section).getByLabelText('Points expire after (months)') as HTMLInputElement).value).toBe('6')
@@ -406,6 +409,23 @@ describe('MembersPage', () => {
     await settle()
     expect(h.saveRewardSettings).toHaveBeenCalledWith({ rewardsEnabled: true, welcomePoints: 30, returningPoints: 50, expiryMonths: 6 })
     expect(within(section).getByRole('status').textContent).toBe('Saved')
+  })
+
+  it('the owner: switching Rewards on with expiry set says when points expire', async () => {
+    h.owner = true
+    await openPage()
+    const section = screen.getByRole('region', { name: 'Member settings' })
+    fireEvent.click(within(section).getByRole('switch', { name: 'Rewards' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    const dialog = screen.getByRole('dialog', { name: 'Switch Rewards on?' })
+    expect(dialog.textContent).toContain('Points given cannot be taken back in bulk. Points expire after 12 months without new points.')
+  })
+
+  it('the owner: the figure under the settings counts every code sent today', async () => {
+    h.owner = true
+    await openPage()
+    expect(screen.getByRole('region', { name: 'Member settings' }).textContent).toContain('Codes sent today: 4')
+    expect(screen.queryByText(/Sign-in codes sent today/)).toBeNull()
   })
 
   it('the owner: other reward setting changes save without a dialog', async () => {
@@ -489,6 +509,51 @@ describe('MembersPage', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Save birthday' }))
     await settle()
     expect(within(within(panel).getByRole('group', { name: 'Birthday' })).getByRole('alert').textContent).toBe('Only the owner can do this.')
+  })
+
+  it('Craft Rewards installed: the rewards list, returning members and the birthday show', async () => {
+    h.owner = true
+    await openPage()
+    expect(h.settings).toHaveBeenCalledTimes(1)                    // read once, by the page
+    expect(screen.getByRole('region', { name: 'Rewards' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Returning members' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: 'Member settings' })).getByRole('switch', { name: 'Rewards' })).toBeTruthy()
+    const panel = await openMember()
+    expect(panel.textContent).toContain('Birthday 14 March')
+  })
+
+  it('Craft Rewards not installed: the page looks as before (no rewards, returning members, reward settings or birthday)', async () => {
+    const { rewardsEnabled: _r, welcomePoints: _w, returningPoints: _p, expiryMonths: _e, ...before } = SETTINGS
+    h.settings.mockResolvedValue(before)
+    const { birthdayDay: _d, birthdayMonth: _m, ...member } = LEDGER.member
+    h.ledger.mockResolvedValue({ ...LEDGER, member })
+    for (const owner of [false, true]) {
+      h.owner = owner
+      await openPage()
+      expect(screen.queryByRole('region', { name: 'Rewards' })).toBeNull()
+      expect(screen.queryByRole('region', { name: 'Returning members' })).toBeNull()
+      expect(screen.queryByRole('switch', { name: 'Rewards' })).toBeNull()
+      expect(h.rewards).not.toHaveBeenCalled()
+      expect(h.stats).not.toHaveBeenCalled()
+      const panel = await openMember()
+      expect(panel.textContent).not.toContain('Birthday')
+      expect(within(panel).queryByRole('button', { name: 'Change' })).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('while the settings are not known, or could not be read, the rewards parts stay hidden', async () => {
+    h.settings.mockReturnValue(new Promise(() => {}))
+    await openPage()
+    expect(screen.queryByRole('region', { name: 'Rewards' })).toBeNull()
+    expect((await openMember()).textContent).not.toContain('Birthday')
+    cleanup()
+    h.owner = true
+    h.settings.mockRejectedValue(new Error('boom'))
+    await openPage()
+    expect(screen.queryByRole('region', { name: 'Rewards' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Returning members' })).toBeNull()
+    expect(within(screen.getByRole('region', { name: 'Member settings' })).getByRole('alert').textContent).toBe('Could not load the settings: boom')
   })
 
   it('a member without a birthday says so', async () => {

@@ -6,11 +6,12 @@ import { formatPhone } from '../../../shared/lib/memberPhone'
 import { readableError } from '../checkout/rpcResult'
 import ConfirmDialog, { type ConfirmRequest } from '../shell/ConfirmDialog'
 import {
-  PAGE_SIZE, adjustPoints, deleteMember, fetchEarnFailures, fetchLedger, resolveEarnFailure, searchMembers, setMemberBirthday,
-  type EarnFailure, type MemberLedger, type MemberPage, type MemberRow,
+  PAGE_SIZE, adjustPoints, deleteMember, fetchEarnFailures, fetchLedger, fetchMemberSettings, resolveEarnFailure, searchMembers,
+  setMemberBirthday, type EarnFailure, type MemberLedger, type MemberPage, type MemberRow, type MemberSettings,
 } from './membersApi'
 import {
-  MONTHS, REASON_MAX, billOrReason, birthdayProblem, birthdayText, checkAdjust, dateMy, dateTimeMy, kindLabel, searchDigits, signedPoints,
+  MONTHS, REASON_MAX, billOrReason, birthdayProblem, birthdayText, checkAdjust, dateMy, dateTimeMy, kindLabel, rewardsInstalled, searchDigits,
+  signedPoints,
 } from './membersView'
 import RewardsSection from './RewardsSection'
 import SettingsSection from './SettingsSection'
@@ -26,9 +27,13 @@ const btn = 'min-h-10 rounded-lg px-4 text-sm font-medium disabled:opacity-40'
 
 /** POS → Members (members spec §3 "Owner (back office)"): search by number, the list 50 at a time, a member's
  *  ledger in a side panel. The owner also adjusts points, deletes a member, sees earn problems and the settings;
- *  a manager sees none of those controls (the server refuses them too). */
+ *  a manager sees none of those controls (the server refuses them too). The page reads the settings once: on a
+ *  database without the Craft Rewards SQL (or until the settings are known) the rewards list, the returning
+ *  members and the member's birthday stay hidden, so the page looks as it did before Craft Rewards. */
 export default function MembersPage() {
   const { isOwner } = useCan()
+  const [settings, setSettings] = useState<MemberSettings | null>(null)
+  const [settingsError, setSettingsError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [page, setPage] = useState(0)
@@ -48,6 +53,12 @@ export default function MembersPage() {
     return () => { live = false }
   }, [debounced, page, reloadKey])
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  useEffect(() => {
+    let live = true
+    fetchMemberSettings().then((s) => { if (live) setSettings(s) }, (e: unknown) => { if (live) setSettingsError(readableError(e)) })
+    return () => { live = false }
+  }, [])
+  const hasRewards = rewardsInstalled(settings)
   // a page that came back empty (the last members on it were deleted): one page back
   useEffect(() => {
     if (result && result.rows.length === 0 && page > 0) setPage((p) => Math.max(0, p - 1))
@@ -109,23 +120,24 @@ export default function MembersPage() {
         )}
       </section>
 
-      {isOwner && <SettingsSection />}
-      <RewardsSection isOwner={isOwner} />
-      {isOwner && <ReturningMembers />}
+      {isOwner && <SettingsSection initial={settings} loadError={settingsError} />}
+      {hasRewards && <RewardsSection isOwner={isOwner} />}
+      {isOwner && hasRewards && <ReturningMembers />}
       {isOwner && <EarnProblems />}
     </div>
     {/* outside the space-y list: its margin-top would push the fixed panel 16 px down (seen in the browser) */}
     {selected && (
-      <MemberPanel member={selected} isOwner={isOwner} onClose={() => setSelected(null)}
+      <MemberPanel member={selected} isOwner={isOwner} hasRewards={hasRewards} onClose={() => setSelected(null)}
         onChanged={reload} onDeleted={() => { setSelected(null); reload() }} />
     )}
     </>
   )
 }
 
-function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
+function MemberPanel({ member, isOwner, hasRewards, onClose, onChanged, onDeleted }: {
   member: MemberRow
   isOwner: boolean
+  hasRewards: boolean   // the birthday row only with Craft Rewards installed
   onClose: () => void
   onChanged: () => void
   onDeleted: () => void
@@ -191,7 +203,7 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
           <div>
             <h2 className="text-lg font-semibold text-brown-dark">{phone}</h2>
             <p className="text-sm text-brown-muted">{points} {points === 1 ? 'point' : 'points'} · joined {dateMy(member.joinedAt)}</p>
-            {ledger && !bday && (
+            {hasRewards && ledger && !bday && (
               <p className="mt-1 flex items-center gap-2 text-sm text-brown-muted">
                 {birthdayText(ledger.member.birthdayDay, ledger.member.birthdayMonth)
                   ? `Birthday ${birthdayText(ledger.member.birthdayDay, ledger.member.birthdayMonth)}` : 'Birthday not set'}
@@ -203,7 +215,7 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
                 )}
               </p>
             )}
-            {isOwner && bday && (
+            {hasRewards && isOwner && bday && (
               <div role="group" aria-label="Birthday" className="mt-2 flex flex-wrap items-center gap-2">
                 <select aria-label="Day" value={bday.day} disabled={busy} className={input}
                   onChange={(e) => { setBday({ ...bday, day: e.target.value }); setBdayError(null) }}>
