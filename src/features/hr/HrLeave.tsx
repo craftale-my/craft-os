@@ -116,7 +116,7 @@ function ApplyLeaveModal({ staffId, availableAnnualDays, phAvailable, phEarliest
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Apply Leave</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
@@ -196,7 +196,7 @@ function RejectLeaveModal({ request, reviewerId, onClose, onDone }: {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Reject Leave Request</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
@@ -262,7 +262,7 @@ function GrantPhModal({ allStaff, granterId, onClose, onDone }: {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Grant PH Replacement</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
