@@ -58,6 +58,11 @@ import MenuCostingPage from './features/procurement/MenuCosting'
 import MenuRecipeEditorPage from './features/procurement/MenuRecipeEditor'
 import InventoryPage from './features/procurement/Inventory'
 import InventoryDetailPage from './features/procurement/InventoryDetail'
+import AccountsOverviewPage from './features/accounts/AccountsOverview'
+import JournalListPage from './features/accounts/JournalList'
+import JournalFormPage from './features/accounts/JournalForm'
+import ApprovalsPage from './features/accounts/Approvals'
+import AccountsSettingsPage from './features/accounts/AccountsSettings'
 
 function AppLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
@@ -350,6 +355,12 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      <Route path="/accounts" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><AccountsOverviewPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/journal" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/journal/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalFormPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/journal/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalFormPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/approvals" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><ApprovalsPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/settings" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><AccountsSettingsPage /></AppLayout></ProtectedRoute>} />
 
       <Route
         path="/menu/*"
