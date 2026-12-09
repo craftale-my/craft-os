@@ -14,6 +14,7 @@ import { parseBranchGeofence } from '../../shared/lib/geofence'
 import { useCan } from '../../shared/lib/permissions'
 import { writeOutcome } from '../../shared/lib/db-write'
 import { CustomerServiceAccessTab } from './CustomerServiceAccessTab'
+import { PublicHolidaysTab } from './PublicHolidaysTab'
 
 const TABS = [
   { id: 'company',        label: 'Company Info',        icon: '🏢' },
@@ -24,6 +25,7 @@ const TABS = [
   { id: 'career',         label: 'Career Paths',        icon: '🎯' },
   { id: 'rules',          label: 'XP & Scoring Rules',  icon: '⚡' },
   { id: 'leave',          label: 'Leave Settings',      icon: '🌴' },
+  { id: 'holidays',       label: 'Public Holidays',     icon: '🎌' },
   { id: 'shifts',         label: 'Shift Types',         icon: '🕐' },
   { id: 'notifications',  label: 'Notifications',       icon: '🔔' },
   { id: 'data',           label: 'Data & Export',       icon: '📊' },
@@ -2014,6 +2016,8 @@ function ShiftTypesTab() {
 // ─── Settings page ──────────────────────────────────────────────────────────────
 
 export default function SettingsPage() {
+  const { role: myRole } = useCan()
+  const canEditHolidays = myRole === 'admin' || myRole === 'owner'
   const [tab, setTab] = useState<TabId>('company')
   const [loading, setLoading] = useState(true)
   const [companySettings, setCompanySettings] = useState<CompanySettings | null>(null)
@@ -2102,6 +2106,9 @@ export default function SettingsPage() {
             )}
             {tab === 'leave' && (
               <LeaveSettingsTab rules={rules} onRefresh={loadAll} />
+            )}
+            {tab === 'holidays' && (
+              <PublicHolidaysTab branches={branches} canEdit={canEditHolidays} />
             )}
             {tab === 'shifts' && (
               <ShiftTypesTab />

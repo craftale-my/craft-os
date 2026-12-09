@@ -761,6 +761,11 @@ export interface PhReplacement {
   /** Schedule day that used this credit (Public Holiday Replacement). */
   used_in_scheduled_shift_id?: string | null
   used_on?: string | null
+  /** Holiday this credit was granted for; null on manual grants. */
+  public_holiday_id?: string | null
+  /** Who granted it: a manager by hand, or the daily job (worked the holiday,
+   *  or the holiday fell on the Rest Day). Optional for older fixtures. */
+  grant_source?: 'manual' | 'worked' | 'rest_day'
   created_at: string
 }
 
@@ -772,6 +777,34 @@ export function phDayLabel(credit: Pick<PhReplacement, 'reason' | 'granted_at'> 
   if (reason) return `PH · ${reason}`
   const granted = new Date(credit.granted_at).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })
   return `PH · credit granted ${granted}`
+}
+
+/** True when the daily job granted this credit, not a manager. */
+export function isAutoPhCredit(c: Pick<PhReplacement, 'grant_source'>): boolean {
+  return c.grant_source === 'worked' || c.grant_source === 'rest_day'
+}
+
+/** A public holiday and the outlets it applies to. */
+export interface PublicHoliday {
+  id: string
+  date: string            // YYYY-MM-DD
+  name: string
+  branch_ids: string[]
+}
+
+/** The holiday on `date`, whatever outlets it applies to. */
+export function holidayOn(holidays: PublicHoliday[], date: string): PublicHoliday | null {
+  return holidays.find(h => h.date === date) ?? null
+}
+
+/** The holiday on `date` for a staff member of outlet `branchId`. */
+export function holidayFor(
+  holidays: PublicHoliday[],
+  date: string,
+  branchId: string | null | undefined,
+): PublicHoliday | null {
+  if (!branchId) return null
+  return holidays.find(h => h.date === date && h.branch_ids.includes(branchId)) ?? null
 }
 
 export type ClaimType = 'transport' | 'parking' | 'meal' | 'medical' | 'phone' | 'uniform' | 'other'
@@ -862,16 +895,25 @@ export const SCHEDULE_LEAVE_OPTIONS: { type: LeaveType; label: string }[] = [
   { type: 'public_holiday', label: 'Public Holiday Replacement' },
 ]
 
-/** What a non-shift schedule row can hold: a manager-assigned leave, or the
- *  staff member's weekly rest day. A rest day is not leave — it writes no
- *  attendance row and touches no leave balance. */
-export type ScheduleLeaveType = LeaveType | 'rest_day'
+/** What a non-shift schedule row can hold: a manager-assigned leave, the
+ *  staff member's weekly rest day, or the public holiday itself as a day off
+ *  ('ph_off'). A rest day is not leave — it writes no attendance row and
+ *  touches no leave balance. 'ph_off' uses no PH credit; 'public_holiday' is
+ *  the replacement day and does. */
+export type ScheduleLeaveType = LeaveType | 'rest_day' | 'ph_off'
 
 export const REST_DAY_LABEL = 'Rest Day'
+export const PH_OFF_LABEL = 'Public Holiday'
 
 export const SCHEDULE_LEAVE_LABELS: Partial<Record<ScheduleLeaveType, string>> = {
   ...Object.fromEntries(SCHEDULE_LEAVE_OPTIONS.map(o => [o.type, o.label])),
   rest_day: REST_DAY_LABEL,
+  ph_off: PH_OFF_LABEL,
+}
+
+/** Attendance status the schedule writes for a leave day. */
+export function leaveAttendanceStatus(leaveType: ScheduleLeaveType): 'public_holiday' | 'on_leave' {
+  return leaveType === 'ph_off' ? 'public_holiday' : 'on_leave'
 }
 
 /** Monday of the Mon–Sun week containing `date` (YYYY-MM-DD), as YYYY-MM-DD.
@@ -983,13 +1025,14 @@ export function scheduleGaps(
   return gaps
 }
 
-/** A schedule-assigned leave writes an attendance row (status on_leave).
- *  When the leave marker is replaced, that row may be deleted — but only
- *  while it is still pristine (no clock data). */
+/** A schedule-assigned leave writes an attendance row (status on_leave, or
+ *  public_holiday for a holiday day off). When the leave marker is replaced,
+ *  that row may be deleted — but only while it is still pristine (no clock
+ *  data). */
 export function shouldClearLeaveAttendance(
   att: Pick<Attendance, 'status' | 'clock_in'> | null | undefined,
 ): boolean {
-  return !!att && att.status === 'on_leave' && att.clock_in == null
+  return !!att && (att.status === 'on_leave' || att.status === 'public_holiday') && att.clock_in == null
 }
 
 export const DEPT_SHIFT_COLORS: Record<string, string> = {

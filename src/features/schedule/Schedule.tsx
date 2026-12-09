@@ -2,11 +2,12 @@ import { useState, useEffect } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
 import { useCan } from '../../shared/lib/permissions'
-import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus, PhReplacement } from '../../shared/types'
-import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, phDayLabel, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance } from '../../shared/types'
+import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus, PhReplacement, PublicHoliday } from '../../shared/types'
+import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, phDayLabel, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance, PH_OFF_LABEL, holidayFor, leaveAttendanceStatus } from '../../shared/types'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
+import { loadPublicHolidays, headerHoliday } from '../../shared/lib/public-holidays'
 
 const REST_DAY_COLOR = '#3D7A50'
 const GAP_COLOR = '#B4442C'
@@ -112,6 +113,7 @@ function AssignModal({
   current,
   restDaysTaken,
   restDaysAllowed,
+  holiday,
   onAssign,
   onClose,
 }: {
@@ -123,6 +125,8 @@ function AssignModal({
   restDaysTaken: string[]
   /** 1, or 2 when last week's Rest Day was moved to this week. */
   restDaysAllowed: number
+  /** The public holiday on this date for this staff member's outlet, if any. */
+  holiday: PublicHoliday | null
   onAssign: (a: AssignChoice) => void
   onClose: () => void
 }) {
@@ -232,6 +236,24 @@ function AssignModal({
               Leave
             </p>
             <div className="space-y-1">
+              {holiday && (
+                <button
+                  onClick={() => onAssign({ shiftTypeId: null, leaveType: 'ph_off' })}
+                  className="w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between"
+                  style={current?.leave_type === 'ph_off'
+                    ? { background: '#7B5EA818', border: '1px solid #7B5EA860' }
+                    : { background: '#F9F4EE', border: '1px dashed #D4C5B0' }
+                  }
+                >
+                  <div>
+                    <p className="text-sm font-semibold" style={{ color: current?.leave_type === 'ph_off' ? '#7B5EA8' : '#3D2410' }}>
+                      {PH_OFF_LABEL}
+                    </p>
+                    <p className="text-xs text-brown-faint">{holiday.name} · day off, no PH credit used</p>
+                  </div>
+                  {current?.leave_type === 'ph_off' && <span className="text-xs font-bold" style={{ color: '#7B5EA8' }}>✓</span>}
+                </button>
+              )}
               {SCHEDULE_LEAVE_OPTIONS.map(opt => {
                 const isSelected = current?.leave_type === opt.type
                 if (opt.type === 'public_holiday') {
@@ -548,6 +570,7 @@ function WeekView({
   onOpenPending,
   phCredits,
   saving,
+  holidays,
 }: {
   allStaff: Staff[]
   shiftTypes: ShiftType[]
@@ -565,6 +588,7 @@ function WeekView({
   onOpenPending: () => void
   phCredits: Record<string, PhReplacement>
   saving: boolean
+  holidays: PublicHoliday[]
 }) {
   const [gapsOnly, setGapsOnly] = useState(false)
   const [showOffRoster, setShowOffRoster] = useState(false)
@@ -662,20 +686,28 @@ function WeekView({
               <th className="text-left px-3 py-2.5 font-semibold text-brown-faint sticky left-0 bg-white min-w-[140px]">
                 Staff
               </th>
-              {weekDays.map((d, i) => (
-                <th
-                  key={i}
-                  className={`px-2 py-2.5 text-center font-semibold min-w-[110px] ${
-                    isToday(d) ? 'text-[#C4813A]' : 'text-brown-faint'
-                  }`}
-                >
-                  <div>{DAY_LABELS[i]}</div>
-                  <div className={`text-[11px] font-normal ${isToday(d) ? 'text-[#C4813A]' : 'text-brown-faint'}`}>
-                    {d.toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })}
-                    {isToday(d) && ' •'}
-                  </div>
-                </th>
-              ))}
+              {weekDays.map((d, i) => {
+                const hol = headerHoliday(holidays, toDateStr(d), filterBranch, allStaff)
+                return (
+                  <th
+                    key={i}
+                    className={`px-2 py-2.5 text-center font-semibold min-w-[110px] ${
+                      isToday(d) ? 'text-[#C4813A]' : 'text-brown-faint'
+                    }`}
+                  >
+                    <div>{DAY_LABELS[i]}</div>
+                    <div className={`text-[11px] font-normal ${isToday(d) ? 'text-[#C4813A]' : 'text-brown-faint'}`}>
+                      {d.toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })}
+                      {isToday(d) && ' •'}
+                    </div>
+                    {hol && (
+                      <div className="text-[10px] font-semibold text-[#7B5EA8] max-w-[110px] truncate mx-auto" title={hol.name}>
+                        {hol.name}
+                      </div>
+                    )}
+                  </th>
+                )
+              })}
             </tr>
           </thead>
           <tbody>
@@ -1128,6 +1160,7 @@ export default function SchedulePage() {
   const [showPending, setShowPending] = useState(false)
   const [saving, setSaving] = useState(false)
   const [scheduleError, setScheduleError] = useState('')
+  const [holidays, setHolidays] = useState<PublicHoliday[]>([])
 
   const weekDays = getWeekDays(weekStart)
   const weekEnd = new Date(weekStart)
@@ -1155,6 +1188,14 @@ export default function SchedulePage() {
   useEffect(() => {
     loadShifts()
     loadMoves()
+  }, [weekStart])
+
+  useEffect(() => {
+    let live = true
+    loadPublicHolidays(toDateStr(weekStart), toDateStr(weekEnd)).then(list => {
+      if (live) setHolidays(list ?? [])
+    })
+    return () => { live = false }
   }, [weekStart])
 
   useEffect(() => {
@@ -1284,7 +1325,7 @@ export default function SchedulePage() {
     }
 
     if (error) {
-      setScheduleError(leaveType === 'rest_day' && (error as { code?: string }).code === '23514'
+      setScheduleError((leaveType === 'rest_day' || leaveType === 'ph_off') && (error as { code?: string }).code === '23514'
         ? error.message
         : `Couldn't update the schedule: ${error.message}`)
       setSaving(false)
@@ -1294,7 +1335,7 @@ export default function SchedulePage() {
     if (isLeave) {
       // Mirror HrLeave approve(): the day's attendance becomes on_leave.
       const { error: attErr } = await supabase.from('attendance').upsert(
-        { staff_id: staffId, date: ds, status: 'on_leave' as const, recorded_by: staff.id },
+        { staff_id: staffId, date: ds, status: leaveAttendanceStatus(leaveType), recorded_by: staff.id },
         { onConflict: 'staff_id,date' },
       )
       if (attErr) setScheduleError(`Schedule saved, but attendance sync failed: ${attErr.message}`)
@@ -1430,6 +1471,7 @@ export default function SchedulePage() {
                 onOpenPending={() => setShowPending(true)}
                 phCredits={phCredits}
                 saving={saving}
+                holidays={holidays}
               />
             ) : (
               <DayView
@@ -1456,6 +1498,7 @@ export default function SchedulePage() {
           current={shiftMap[assignTarget.staff.id]?.[toDateStr(assignTarget.date)] ?? null}
           restDaysTaken={restDaysTakenFor(assignTarget.staff.id, toDateStr(assignTarget.date))}
           restDaysAllowed={restStatusOn(assignTarget.staff.id, toDateStr(assignTarget.date)).allowed}
+          holiday={holidayFor(holidays, toDateStr(assignTarget.date), assignTarget.staff.branch_id)}
           onAssign={assignShift}
           onClose={() => setAssignTarget(null)}
         />
