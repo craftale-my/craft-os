@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  emptyParty, fromPartyPayload, openSummary, ownedSide, partyFromRecord, partyProblems, toPartyPayload, type PartyFormState,
+  emptyParty, emptyTax, fromPartyPayload, openSummary, ownedSide, partyFromRecord, partyProblems, taxFromRecord, taxProblems, toPartyPayload, type PartyFormState, type TaxFormState,
 } from './party'
 import type { OpenItem } from './knockoff'
 
@@ -48,10 +48,10 @@ describe('toPartyPayload', () => {
 describe('fromPartyPayload / partyFromRecord', () => {
   it('round-trips a stored payload', () => {
     const f = ok({ address: 'Lot 1', isActive: false })
-    expect(fromPartyPayload(toPartyPayload('edit', f))).toEqual({ mode: 'edit', form: { ...f, accNo: '300-T9' }, original: null })
+    expect(fromPartyPayload(toPartyPayload('edit', f))).toEqual({ mode: 'edit', form: { ...f, accNo: '300-T9' }, original: null, tax: null, taxOriginal: null })
   })
   it('falls back to an empty create form for a payload it cannot read', () => {
-    expect(fromPartyPayload(null)).toEqual({ mode: 'create', form: emptyParty(), original: null })
+    expect(fromPartyPayload(null)).toEqual({ mode: 'create', form: emptyParty(), original: null, tax: null, taxOriginal: null })
   })
   it('reads the live record, tolerating nulls and missing fields', () => {
     const f = partyFromRecord({ accNo: '300-T1', companyName: 'One', address: null, creditTerm: 'C.O.D.', isActive: false, phone1: '03' })
@@ -100,5 +100,75 @@ describe('a change carries what it started from', () => {
     expect((p.record as Record<string, unknown>).companyName).toBe('New')
     expect(fromPartyPayload(p).original?.companyName).toBe('Old')
     expect('original' in toPartyPayload('create', now, start)).toBe(false)
+  })
+})
+
+const tax = (over: Partial<TaxFormState> = {}): TaxFormState => ({
+  ...emptyTax('Nine Sdn Bhd'), address: 'Lot 9', postCode: '50000', city: 'KL', phone: '03-9', emailAddress: 'a@b.my', ...over,
+})
+
+describe('tax details', () => {
+  it('starts from the party name and Malaysia', () => {
+    expect(emptyTax('Nine')).toEqual({
+      name: 'Nine', tin: '', businessRegistrationNumber: '', sstRegistrationNumber: '', identityType: '', identityNo: '', address: '', postCode: '', city: '',
+      stateCode: '', countryCode: 'MYS', phone: '', emailAddress: '',
+    })
+  })
+
+  it('reads a live tax entity, tolerating nulls and numbers', () => {
+    const t = taxFromRecord({ name: 'Nine', tin: 'C123', businessRegistrationNumber: null, postCode: 50000, countryCode: 'MYS', extra: 1 })
+    expect(t).toMatchObject({ name: 'Nine', tin: 'C123', businessRegistrationNumber: '', postCode: '50000', countryCode: 'MYS' })
+    expect(Object.keys(taxFromRecord({}))).toEqual(Object.keys(emptyTax('')))
+  })
+
+  it('requires what AutoCount requires, only when there are tax details', () => {
+    expect(partyProblems(ok())).toEqual([])
+    expect(partyProblems(ok(), null)).toEqual([])
+    expect(partyProblems(ok(), tax())).toEqual([])
+    expect(partyProblems(ok(), emptyTax(''))).toEqual([
+      'Tax details: the name is missing', 'Tax details: the address is missing', 'Tax details: the post code is missing',
+      'Tax details: the city is missing', 'Tax details: the phone is missing', 'Tax details: the email is missing',
+    ])
+    expect(taxProblems(tax({ address: '   ' }))).toEqual(['Tax details: the address is missing'])
+  })
+
+  it('names each tax field that is too long', () => {
+    const t = tax({
+      name: 'x'.repeat(101), tin: 'x'.repeat(21), businessRegistrationNumber: 'x'.repeat(21), sstRegistrationNumber: 'x'.repeat(18), identityNo: 'x'.repeat(31),
+      address: 'x'.repeat(201), postCode: 'x'.repeat(11), city: 'x'.repeat(51), stateCode: 'x'.repeat(51), countryCode: 'MYSX', phone: 'x'.repeat(26), emailAddress: 'x'.repeat(256),
+    })
+    expect(taxProblems(t)).toEqual([
+      'Tax details: the name is over 100 characters', 'Tax details: the TIN is over 20 characters',
+      'Tax details: the business registration no. is over 20 characters', 'Tax details: the SST no. is over 17 characters',
+      'Tax details: the identity no. is over 30 characters', 'Tax details: the address is over 200 characters',
+      'Tax details: the post code is over 10 characters', 'Tax details: the city is over 50 characters',
+      'Tax details: the state is over 50 characters', 'Tax details: the country is over 3 characters',
+      'Tax details: the phone is over 25 characters', 'Tax details: the email is over 255 characters',
+    ])
+  })
+
+  it('adds tax to the payload only when there are tax details, and taxOriginal whenever some were loaded', () => {
+    const f = ok()
+    expect(toPartyPayload('create', f)).not.toHaveProperty('tax')
+    const t = tax({ tin: ' C1 ' })
+    const created = toPartyPayload('create', f, null, { tax: t, taxOriginal: null })
+    expect(created.tax).toMatchObject({ name: 'Nine Sdn Bhd', tin: 'C1', countryCode: 'MYS', address: 'Lot 9' })
+    expect(Object.keys(created.tax as object).sort()).toEqual(Object.keys(emptyTax('')).sort())
+    expect(created).not.toHaveProperty('taxOriginal')
+    const orig = tax()
+    const edited = toPartyPayload('edit', f, f, { tax: t, taxOriginal: orig })
+    expect(edited.taxOriginal).toEqual({ ...orig })
+    const off = toPartyPayload('edit', f, f, { tax: null, taxOriginal: orig })
+    expect(off).not.toHaveProperty('tax')
+    expect(off.taxOriginal).toEqual({ ...orig })
+  })
+
+  it('round-trips tax through a stored payload', () => {
+    const t = tax({ tin: 'C1' })
+    const payload = toPartyPayload('edit', ok(), ok(), { tax: t, taxOriginal: tax() })
+    const back = fromPartyPayload(payload)
+    expect(back.tax).toEqual(t)
+    expect(back.taxOriginal).toEqual(tax())
+    expect(fromPartyPayload(toPartyPayload('create', ok())).tax).toBeNull()
   })
 })

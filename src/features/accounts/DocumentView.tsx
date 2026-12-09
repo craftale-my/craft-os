@@ -144,6 +144,7 @@ function DocumentView({ docType, docNo }: { docType: LedgerDocType; docNo: strin
     <PageHeader eyebrow="Accounts" title={`${TYPE_LABEL[docType]} ${docNo}`} subtitle="As AutoCount holds it"
       actions={<>
         {vm && isPrintable(docType) && <a href={printPath(docType, docNo)} target="_blank" rel="noopener noreferrer" className={buttonClasses('secondary')}>Print</a>}
+        {act?.pay && <ButtonLink to={act.pay.to} variant="secondary">{act.pay.label}</ButtonLink>}
         {act?.canChange && <ButtonLink to={changePath(docType, docNo)} variant="secondary">Edit</ButtonLink>}
         {act?.canVoid && <ButtonLink to={`/accounts/voids/new?type=${docType}&no=${encodeURIComponent(docNo)}`} variant="secondary">{voidWord}</ButtonLink>}
         {act?.copy && <ButtonLink to={act.copy.to} variant="secondary">{act.copy.label}</ButtonLink>}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
@@ -7,7 +7,7 @@ import { fetchDraft, fetchMaster, fetchOpenItems, fetchPaymentMethods, saveDraft
 import { asRecord, changeProblems, changeSaveInput, withoutSettle, type ChangeMode } from './change'
 import { TYPE_LABEL, viewPath } from './docs'
 import {
-  CASH_WORDS, cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, liveToCash, mergeSettle, toCashPayload,
+  CASH_WORDS, cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, liveToCash, mergeSettle, prefillSettle, toCashPayload,
   type CashFormState, type CashKind, type CashLine, type CashMethod, type MethodInfo,
 } from './cashbook'
 import { DraftStatusBadge } from './DraftStatusBadge'
@@ -31,6 +31,9 @@ export default function CashFormPage({ kind, change }: { kind: CashKind; change?
   const w = CASH_WORDS[kind]
   const today = useMemo(() => businessDateMYT(new Date()), [])
   const partyParam = change ? '' : params.get('party')?.trim() ?? ''
+  // From a document's page: settle that document. Only a new draft takes it, never a saved draft or a change.
+  const settleParam = change || id ? '' : params.get('settle')?.trim() ?? ''
+  const settleDone = useRef(false)
   const [draftId] = useState(() => change?.draft?.id ?? id ?? crypto.randomUUID())
   const [loaded, setLoaded] = useState<Record<string, unknown> | null>(null)
   const [draft, setDraft] = useState<AcDraft | null>(null)
@@ -93,11 +96,19 @@ export default function CashFormPage({ kind, change }: { kind: CashKind; change?
     let alive = true
     setOpenError(null); setOpening(true)
     fetchOpenItems(party, form.docDate)
-      .then(rows => { if (alive) setForm(f => ({ ...f, settle: mergeSettle(kind, f.settle, rows) })) })
+      .then(rows => {
+        if (!alive) return
+        const once = !!settleParam && !settleDone.current
+        if (once) settleDone.current = true
+        setForm(f => {
+          const merged = { ...f, settle: mergeSettle(kind, f.settle, rows) }
+          return once ? prefillSettle(merged, settleParam) : merged
+        })
+      })
       .catch(e => { if (alive) setOpenError(e instanceof Error ? e.message : String(e)) })
       .finally(() => { if (alive) setOpening(false) })
     return () => { alive = false }
-  }, [change, editable, loading, knownParty, party, form.docDate, kind])
+  }, [change, editable, loading, knownParty, party, form.docDate, kind, settleParam])
 
   const totals = cashTotals(form)
   const setLine = (i: number, patch: Partial<CashLine>) => setForm(f => ({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, ...patch } : l)) }))

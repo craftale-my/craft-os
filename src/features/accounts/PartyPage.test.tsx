@@ -22,7 +22,7 @@ const RECORD = {
 const item = (over: Record<string, unknown>) => ({ docNo: 'I-1', docType: 'IV', docDate: '2026-12-05', amount: 100, outstanding: 100, side: 'debit', ...over })
 
 beforeEach(() => {
-  api.fetchParty.mockResolvedValue(RECORD)
+  api.fetchParty.mockResolvedValue({ record: RECORD, tax: null })
   api.fetchOpenItems.mockResolvedValue([
     item({ docNo: 'I-1', outstanding: 100 }),
     item({ docNo: 'I-2', docDate: '2026-10-01', outstanding: 50.5 }),
@@ -30,6 +30,24 @@ beforeEach(() => {
   ])
 })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
+
+describe('PartyPage extras', () => {
+  it('links to the statement and shows the TIN and registration number when the party has tax details', async () => {
+    api.fetchParty.mockResolvedValue({ record: RECORD, tax: { tin: 'C2584563020', businessRegistrationNumber: '202001012345' } })
+    show('customer', '/accounts/customers/300-T001')
+    await screen.findByText('Customer One')
+    expect(screen.getByRole('link', { name: 'Statement' }).getAttribute('href')).toBe('/accounts/customers/300-T001/statement')
+    expect(screen.getByText('C2584563020')).toBeTruthy()
+    expect(screen.getByText('202001012345')).toBeTruthy()
+  })
+
+  it('shows no TIN row without tax details, and links a supplier to its own statement', async () => {
+    show('supplier', '/accounts/suppliers/400-T001')
+    await screen.findByText('Customer One')
+    expect(screen.queryByText('TIN')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Statement' }).getAttribute('href')).toBe('/accounts/suppliers/400-T001/statement')
+  })
+})
 
 describe('PartyPage (customer)', () => {
   it('shows the live record, the total owed net of credits, buckets and the unapplied credit', async () => {

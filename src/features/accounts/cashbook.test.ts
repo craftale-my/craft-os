@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, liveToCash, mergeSettle, toCashPayload,
+  cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, liveToCash, mergeSettle, prefillSettle, toCashPayload,
   type CashFormState, type MethodInfo,
 } from './cashbook'
 
@@ -189,5 +189,37 @@ describe('liveToCash', () => {
       details: [{ accNo: '300-T001', amount: 130 }], paymentDetails: [{ paymentMethod: 'BANK', chequeNo: 'CHQ1', paymentAmt: 130 }],
     })
     expect('settle' in p).toBe(false)
+  })
+})
+
+describe('prefillSettle', () => {
+  const settled = (over: Partial<CashFormState> = {}) => form({
+    lines: [emptyCashLine()], methods: [emptyCashMethod()],
+    settle: [
+      { docNo: 'I-000001', docType: 'IV', docDate: '2026-12-01', outstanding: 100.5, amount: '' },
+      { docNo: 'I-000002', docType: 'IV', docDate: '2026-12-02', outstanding: 60, amount: '' },
+    ], ...over,
+  })
+
+  it('fills that row with its full outstanding amount and the empty first line with the same', () => {
+    const f = prefillSettle(settled(), 'I-000001')
+    expect(f.settle.map(s => s.amount)).toEqual(['100.50', ''])
+    expect(f.lines[0].amount).toBe('100.50')
+  })
+
+  it('leaves a first line that already has an amount alone', () => {
+    const f = prefillSettle(settled({ lines: [{ ...emptyCashLine(), amount: '5' }] }), 'I-000002')
+    expect(f.settle[1].amount).toBe('60.00')
+    expect(f.lines[0].amount).toBe('5')
+  })
+
+  it('does nothing for an unknown number, a row with nothing open, or an already filled row', () => {
+    const base = settled()
+    expect(prefillSettle(base, 'NOPE')).toBe(base)
+    expect(prefillSettle(base, '')).toBe(base)
+    const gone = settled({ settle: [{ docNo: 'I-1', docType: 'IV', docDate: '2026-12-01', outstanding: 0, amount: '' }] })
+    expect(prefillSettle(gone, 'I-1')).toBe(gone)
+    const typed = settled({ settle: [{ docNo: 'I-1', docType: 'IV', docDate: '2026-12-01', outstanding: 9, amount: '3' }] })
+    expect(prefillSettle(typed, 'I-1')).toBe(typed)
   })
 })

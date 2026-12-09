@@ -41,7 +41,49 @@ export const PARTY_LIMITS: [keyof PartyFormState, string, number][] = [
   ['phone1', 'phone', 25], ['emailAddress', 'email', 255], ['attention', 'attention', 40],
 ]
 
-export function partyProblems(f: PartyFormState): string[] {
+/** The tax details an e-Invoice needs; they live on AutoCount's tax entity the customer or supplier links to. */
+export interface TaxFormState {
+  name: string
+  tin: string
+  businessRegistrationNumber: string
+  sstRegistrationNumber: string
+  identityType: string
+  identityNo: string
+  address: string
+  postCode: string
+  city: string
+  stateCode: string
+  countryCode: string
+  phone: string
+  emailAddress: string
+}
+
+export const emptyTax = (partyName: string): TaxFormState => ({
+  name: partyName, tin: '', businessRegistrationNumber: '', sstRegistrationNumber: '', identityType: '', identityNo: '', address: '', postCode: '',
+  city: '', stateCode: '', countryCode: 'MYS', phone: '', emailAddress: '',
+})
+
+export const IDENTITY_TYPES = ['NRIC', 'BRN', 'PASSPORT', 'ARMY'] as const
+
+/** Each tax field with its server limit and the words a problem uses; `required` mirrors AutoCount's own form. */
+export const TAX_LIMITS: [keyof TaxFormState, string, number, boolean][] = [
+  ['name', 'name', 100, true], ['tin', 'TIN', 20, false], ['businessRegistrationNumber', 'business registration no.', 20, false],
+  ['sstRegistrationNumber', 'SST no.', 17, false], ['identityType', 'identity type', 8, false], ['identityNo', 'identity no.', 30, false],
+  ['address', 'address', 200, true], ['postCode', 'post code', 10, true], ['city', 'city', 50, true], ['stateCode', 'state', 50, false],
+  ['countryCode', 'country', 3, false], ['phone', 'phone', 25, true], ['emailAddress', 'email', 255, true],
+]
+
+export function taxProblems(t: TaxFormState): string[] {
+  const out: string[] = []
+  for (const [key, label, max, required] of TAX_LIMITS) {
+    const v = t[key].trim()
+    if (required && !v) out.push(`Tax details: the ${label} is missing`)
+    else if (v.length > max) out.push(`Tax details: the ${label} is over ${max} characters`)
+  }
+  return out
+}
+
+export function partyProblems(f: PartyFormState, tax?: TaxFormState | null): string[] {
   const out: string[] = []
   const code = f.accNo.trim()
   if (!code) out.push('The record has no code')
@@ -53,6 +95,7 @@ export function partyProblems(f: PartyFormState): string[] {
   for (const [key, label, max] of PARTY_LIMITS) {
     if (String(f[key]).trim().length > max) out.push(`The ${label} is over ${max} characters`)
   }
+  if (tax) out.push(...taxProblems(tax))
   return out
 }
 
@@ -67,11 +110,31 @@ const recordOf = (f: PartyFormState) => ({
  * A change also carries what the form started from: the server sends only what differs, and refuses when
  * AutoCount's value moved in the meantime.
  */
-export function toPartyPayload(mode: 'create' | 'edit', f: PartyFormState, original?: PartyFormState | null): Record<string, unknown> {
-  return { mode, record: recordOf(f), ...(mode === 'edit' && original ? { original: recordOf(original) } : {}) }
+export function toPartyPayload(
+  mode: 'create' | 'edit', f: PartyFormState, original?: PartyFormState | null, extra?: { tax: TaxFormState | null; taxOriginal: TaxFormState | null },
+): Record<string, unknown> {
+  return {
+    mode, record: recordOf(f), ...(mode === 'edit' && original ? { original: recordOf(original) } : {}),
+    ...(extra?.tax ? { tax: taxOf(extra.tax) } : {}), ...(extra?.taxOriginal ? { taxOriginal: taxOf(extra.taxOriginal) } : {}),
+  }
 }
 
+const taxOf = (t: TaxFormState): TaxFormState => ({
+  name: t.name.trim(), tin: t.tin.trim(), businessRegistrationNumber: t.businessRegistrationNumber.trim(), sstRegistrationNumber: t.sstRegistrationNumber.trim(),
+  identityType: t.identityType.trim(), identityNo: t.identityNo.trim(), address: t.address.trim(), postCode: t.postCode.trim(), city: t.city.trim(),
+  stateCode: t.stateCode.trim(), countryCode: t.countryCode.trim(), phone: t.phone.trim(), emailAddress: t.emailAddress.trim(),
+})
+
 const str = (v: unknown) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '')
+
+/** A live tax entity (or a stored `tax` object) as form state. */
+export function taxFromRecord(r: Record<string, unknown>): TaxFormState {
+  return {
+    name: str(r.name), tin: str(r.tin), businessRegistrationNumber: str(r.businessRegistrationNumber), sstRegistrationNumber: str(r.sstRegistrationNumber),
+    identityType: str(r.identityType), identityNo: str(r.identityNo), address: str(r.address), postCode: str(r.postCode), city: str(r.city),
+    stateCode: str(r.stateCode), countryCode: str(r.countryCode), phone: str(r.phone), emailAddress: str(r.emailAddress),
+  }
+}
 
 export function partyFromRecord(r: Record<string, unknown>): PartyFormState {
   return {
@@ -80,12 +143,19 @@ export function partyFromRecord(r: Record<string, unknown>): PartyFormState {
   }
 }
 
-export function fromPartyPayload(p: unknown): { mode: 'create' | 'edit'; form: PartyFormState; original: PartyFormState | null } {
-  if (p === null || typeof p !== 'object') return { mode: 'create', form: emptyParty(), original: null }
-  const o = p as { mode?: unknown; record?: unknown; original?: unknown }
+export function fromPartyPayload(p: unknown): {
+  mode: 'create' | 'edit'; form: PartyFormState; original: PartyFormState | null; tax: TaxFormState | null; taxOriginal: TaxFormState | null
+} {
+  if (p === null || typeof p !== 'object') return { mode: 'create', form: emptyParty(), original: null, tax: null, taxOriginal: null }
+  const o = p as { mode?: unknown; record?: unknown; original?: unknown; tax?: unknown; taxOriginal?: unknown }
   const obj = (v: unknown) => (v !== null && typeof v === 'object' ? v as Record<string, unknown> : null)
   const original = obj(o.original)
-  return { mode: o.mode === 'edit' ? 'edit' : 'create', form: partyFromRecord(obj(o.record) ?? {}), original: original ? partyFromRecord(original) : null }
+  const tax = obj(o.tax)
+  const taxOriginal = obj(o.taxOriginal)
+  return {
+    mode: o.mode === 'edit' ? 'edit' : 'create', form: partyFromRecord(obj(o.record) ?? {}), original: original ? partyFromRecord(original) : null,
+    tax: tax ? taxFromRecord(tax) : null, taxOriginal: taxOriginal ? taxFromRecord(taxOriginal) : null,
+  }
 }
 
 /** Which open-item side is money owed to us (customer) or by us (supplier). */

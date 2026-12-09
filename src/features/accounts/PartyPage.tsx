@@ -7,6 +7,7 @@ import { viewPath } from './docs'
 import { formatCents } from './journal'
 import type { OpenItem } from './knockoff'
 import { PARTY_WORDS, openSummary, partyFromRecord, viewTypeOf } from './party'
+import { statementPath } from './statement'
 
 const TH = 'p-3 text-xs font-normal text-brown-muted'
 
@@ -45,17 +46,18 @@ export default function PartyPage({ side }: { side: PartySide }) {
   const w = PARTY_WORDS[side]
   const today = useMemo(() => businessDateMYT(new Date()), [])
   const [record, setRecord] = useState<Record<string, unknown> | null>(null)
+  const [tax, setTax] = useState<Record<string, unknown> | null>(null)
   const [items, setItems] = useState<OpenItem[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [itemsError, setItemsError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
-    setRecord(null); setItems(null); setError(null); setItemsError(null)
+    setRecord(null); setTax(null); setItems(null); setError(null); setItemsError(null)
     fetchParty(side, code)
       .then(r => {
         if (!alive) return
-        setRecord(r)
+        setRecord(r.record); setTax(r.tax)
         // The record is the page; a failure to list documents must not hide it.
         fetchOpenItems(code, today)
           .then(rows => { if (alive) setItems(rows) })
@@ -81,6 +83,8 @@ export default function PartyPage({ side }: { side: PartySide }) {
   const fields: [string, string][] = [
     ['Registration no.', f.registerNo], ['Address', [f.address, f.postCode].filter(Boolean).join(' ')], ['Phone', f.phone1], ['Email', f.emailAddress],
     ['Attention', f.attention], ['Credit term', f.creditTerm],
+    ['TIN', typeof tax?.tin === 'string' ? tax.tin : ''],
+    ['Business registration no.', typeof tax?.businessRegistrationNumber === 'string' ? tax.businessRegistrationNumber : ''],
   ]
 
   return (
@@ -90,6 +94,7 @@ export default function PartyPage({ side }: { side: PartySide }) {
           <ButtonLink to={`${w.base}/new?code=${enc}`} variant="secondary">Edit</ButtonLink>
           <ButtonLink to={`${w.newDocPath}?party=${enc}`} variant="secondary">{w.newDocLabel}</ButtonLink>
           <ButtonLink to={`${w.cashPath}?party=${enc}`} variant="secondary">{w.cashLabel}</ButtonLink>
+          <ButtonLink to={statementPath(side, code)} variant="secondary">Statement</ButtonLink>
           {back}
         </>} />
 

@@ -192,6 +192,22 @@ describe('DocumentViewPage route', () => {
     expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
   })
 
+  it('offers Receive payment on an invoice with money outstanding, and Pay on a bill', async () => {
+    show('/accounts/view/invoice/I-000001')
+    const receive = await screen.findByRole('link', { name: 'Receive payment' })
+    expect(receive.getAttribute('href')).toBe('/accounts/receipts/new?party=300-T001&settle=I-000001')
+    cleanup()
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, master: { ...INVOICE.document.master, outstandingAmount: 0 } } })
+    show('/accounts/view/invoice/I-000001')
+    await screen.findByRole('heading', { name: 'Invoice I-000001' })
+    expect(screen.queryByRole('link', { name: 'Receive payment' })).toBeNull()
+    cleanup()
+    api.fetchDocument.mockResolvedValue({ document: { master: { docNo: 'B-1', creditorCode: '400-T001', creditorName: 'Supplier One', status: 'Unpaid', cancelled: false }, details: [] }, settledBy: [] })
+    show('/accounts/view/purchase_invoice/B-1')
+    const pay = await screen.findByRole('link', { name: 'Pay' })
+    expect(pay.getAttribute('href')).toBe('/accounts/payments/new?party=400-T001&settle=B-1')
+  })
+
   it('tags a document whose Craft OS draft has been changed since', async () => {
     api.fetchDraftByDocNo.mockResolvedValue({ id: 'd1', doc_type: 'invoice', created_by: 'u1', amended_at: '2026-12-10T01:00:00Z' })
     show('/accounts/view/invoice/I-000001')

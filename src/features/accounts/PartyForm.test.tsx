@@ -80,7 +80,7 @@ describe('PartyFormPage', () => {
   })
 
   it('changes an existing record: loads it live and locks the code', async () => {
-    api.fetchParty.mockResolvedValue({ accNo: '300-T001', companyName: 'Customer One', address: 'Lot 1', creditTerm: '30 DAYS', isActive: true, currencyCode: 'MYR' })
+    api.fetchParty.mockResolvedValue({ record: { accNo: '300-T001', companyName: 'Customer One', address: 'Lot 1', creditTerm: '30 DAYS', isActive: true, currencyCode: 'MYR' }, tax: null })
     show('customer', '/accounts/customers/new?code=300-T001')
     await screen.findByDisplayValue('Customer One')
     expect(api.fetchParty).toHaveBeenCalledWith('customer', '300-T001')
@@ -130,5 +130,77 @@ describe('PartyFormPage', () => {
     api.fetchDraft.mockResolvedValue(draft({ doc_type: 'supplier' }))
     show('customer', '/accounts/customers/drafts/d1')
     await screen.findByText('This draft does not exist.')
+  })
+
+  describe('tax details', () => {
+    const live = { accNo: '300-T001', companyName: 'Customer One', address: 'Lot 1', creditTerm: '30 DAYS', isActive: true, currencyCode: 'MYR' }
+    const liveTax = { name: 'Customer One Trading', tin: 'C123', address: 'Lot 1', postCode: '50000', city: 'KL', phone: '03-1', emailAddress: 'a@b.my', countryCode: 'MYS', ignored: 'x' }
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /Tax details \(for e-Invoice\)/ }))
+
+    it('is collapsed and off on a new record, and sends no tax', async () => {
+      show('customer', '/accounts/customers/new')
+      await screen.findByLabelText('Code')
+      expect(screen.queryByLabelText('TIN')).toBeNull()
+      type('Code', 'ab'); type('Name', 'Ab'); type('Credit term', '30 DAYS')
+      fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+      await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
+      expect(api.saveDraft.mock.calls[0][0].payload).not.toHaveProperty('tax')
+    })
+
+    it('switches on with the party name and Malaysia, and refuses a submit without the required fields', async () => {
+      show('supplier', '/accounts/suppliers/new')
+      await screen.findByLabelText('Code')
+      type('Code', 'ab'); type('Name', 'Ab Sdn Bhd'); type('Credit term', '30 DAYS')
+      open()
+      fireEvent.click(screen.getByLabelText('This supplier has tax details'))
+      expect(value('Tax name')).toBe('Ab Sdn Bhd')
+      expect(value('Country')).toBe('MYS')
+      fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+      expect(await screen.findByText('Tax details: the address is missing')).toBeTruthy()
+      expect(api.saveDraft).not.toHaveBeenCalled()
+      type('Tax address', 'Lot 9'); type('Post code', '50000'); type('City', 'KL'); type('Tax phone', '03-9'); type('Tax email', 'a@b.my'); type('TIN', 'C9')
+      type('Identity type', 'BRN')
+      fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+      await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
+      const { payload } = api.saveDraft.mock.calls[0][0]
+      expect(payload.tax).toMatchObject({ name: 'Ab Sdn Bhd', tin: 'C9', identityType: 'BRN', address: 'Lot 9', postCode: '50000', city: 'KL', countryCode: 'MYS', phone: '03-9', emailAddress: 'a@b.my' })
+      expect(payload).not.toHaveProperty('taxOriginal')
+    })
+
+    it('loads the live tax details on a change and sends taxOriginal beside the edited tax', async () => {
+      api.fetchParty.mockResolvedValue({ record: live, tax: liveTax })
+      show('customer', '/accounts/customers/new?code=300-T001')
+      await screen.findByDisplayValue('Customer One')
+      expect(value('TIN')).toBe('C123')
+      type('TIN', 'C999')
+      fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+      await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
+      const { payload } = api.saveDraft.mock.calls[0][0]
+      expect(payload.tax.tin).toBe('C999')
+      expect(payload.taxOriginal.tin).toBe('C123')
+      expect(payload.taxOriginal).not.toHaveProperty('ignored')
+    })
+
+    it('sends no tax when the switch is turned off, but still the taxOriginal it loaded', async () => {
+      api.fetchParty.mockResolvedValue({ record: live, tax: liveTax })
+      show('customer', '/accounts/customers/new?code=300-T001')
+      await screen.findByDisplayValue('Customer One')
+      fireEvent.click(screen.getByLabelText('This customer has tax details'))
+      expect(screen.queryByLabelText('TIN')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+      await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
+      const { payload } = api.saveDraft.mock.calls[0][0]
+      expect(payload).not.toHaveProperty('tax')
+      expect(payload.taxOriginal.tin).toBe('C123')
+    })
+
+    it('reopens a saved draft with its tax details', async () => {
+      api.fetchDraft.mockResolvedValue(draft({
+        payload: { mode: 'create', record: { accNo: '300-AB', companyName: 'Ab', creditTerm: '30 DAYS', currencyCode: 'MYR', isActive: true }, tax: liveTax },
+      }))
+      show('customer', '/accounts/customers/drafts/d1')
+      await screen.findByDisplayValue('Ab')
+      expect(value('TIN')).toBe('C123')
+    })
   })
 })

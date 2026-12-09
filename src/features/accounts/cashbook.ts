@@ -173,6 +173,22 @@ export function mergeSettle(kind: CashKind, current: SettleLine[], open: { docNo
 }
 
 /**
+ * From a document's page: fill that document's settle row with its full outstanding amount, and the first line
+ * with the same when it is still empty. Anything else (unknown number, nothing open, an amount already there) is left alone.
+ */
+export function prefillSettle(f: CashFormState, docNo: string): CashFormState {
+  const row = docNo ? f.settle.find(s => s.docNo === docNo) : undefined
+  if (!row || row.outstanding <= 0 || row.amount.trim()) return f
+  const amount = row.outstanding.toFixed(2)
+  const first = f.lines[0]
+  return {
+    ...f,
+    settle: f.settle.map(s => (s === row ? { ...s, amount } : s)),
+    lines: first && !first.amount.trim() ? [{ ...first, amount }, ...f.lines.slice(1)] : f.lines,
+  }
+}
+
+/**
  * The form's state for a receipt or payment as AutoCount holds it, for a change. AutoCount keeps no customer or
  * supplier code on the document, so the party is the first line's account when `partyCodes` (the active list) has it.
  */

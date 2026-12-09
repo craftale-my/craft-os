@@ -7,7 +7,10 @@ import { fetchDraft, fetchMaster, fetchParty, saveDraft, submitDraft, type Party
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { canEdit } from './draftStatus'
 import { DiscardButton } from './DiscardButton'
-import { PARTY_WORDS, emptyParty, fromPartyPayload, partyFromRecord, partyProblems, toPartyPayload, type PartyFormState } from './party'
+import {
+  IDENTITY_TYPES, PARTY_WORDS, emptyParty, emptyTax, fromPartyPayload, partyFromRecord, partyProblems, taxFromRecord, toPartyPayload,
+  type PartyFormState, type TaxFormState,
+} from './party'
 import type { AcDraft, MasterRow } from './types'
 
 const INPUT = 'w-full rounded-lg border border-border-mid bg-white px-3 h-10 text-sm text-brown-dark disabled:bg-cream disabled:text-brown-muted'
@@ -33,6 +36,9 @@ function PartyForm({ side }: { side: PartySide }) {
   const [mode, setMode] = useState<'create' | 'edit'>(changeCode ? 'edit' : 'create')
   const [form, setForm] = useState<PartyFormState>(emptyParty)
   const [original, setOriginal] = useState<PartyFormState | null>(null)
+  const [tax, setTax] = useState<TaxFormState | null>(null)
+  const [taxOriginal, setTaxOriginal] = useState<TaxFormState | null>(null)
+  const [taxOpen, setTaxOpen] = useState(false)
   const [terms, setTerms] = useState<MasterRow[]>([])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
@@ -57,8 +63,12 @@ function PartyForm({ side }: { side: PartySide }) {
           else {
             const loaded = fromPartyPayload(existing.payload)
             setDraft(existing); setMode(loaded.mode); setForm(loaded.form); setOriginal(loaded.original)
+            setTax(loaded.tax); setTaxOriginal(loaded.taxOriginal); setTaxOpen(!!loaded.tax)
           }
-        } else if (live) { setForm(partyFromRecord(live)); setOriginal(partyFromRecord(live)) }
+        } else if (live) {
+          setForm(partyFromRecord(live.record)); setOriginal(partyFromRecord(live.record))
+          if (live.tax) { const t = taxFromRecord(live.tax); setTax(t); setTaxOriginal(t); setTaxOpen(true) }
+        }
       } catch (e) {
         if (alive) { setFailed(true); setError(e instanceof Error ? e.message : String(e)) }
       } finally {
@@ -70,16 +80,17 @@ function PartyForm({ side }: { side: PartySide }) {
 
   const editable = draft ? canEdit(draft, staff?.id) : !id && !failed
   const set = (patch: Partial<PartyFormState>) => setForm(f => ({ ...f, ...patch }))
+  const setTaxField = (patch: Partial<TaxFormState>) => setTax(t => (t ? { ...t, ...patch } : t))
   const list = w.base
 
   const save = async (thenSubmit: boolean) => {
     setError(null)
-    const found = thenSubmit ? partyProblems(form) : []
+    const found = thenSubmit ? partyProblems(form, tax) : []
     setProblems(found)
     if (found.length) return
     setBusy(true)
     try {
-      const payload = toPartyPayload(mode, form, original)
+      const payload = toPartyPayload(mode, form, original, { tax, taxOriginal })
       await saveDraft({
         id: draftId, docType: w.docType, payload, docDate: today, partyCode: (payload.record as { accNo: string }).accNo || null,
         total: 0, description: form.companyName.trim(),
@@ -99,6 +110,13 @@ function PartyForm({ side }: { side: PartySide }) {
     <div>
       <label className={LABEL} htmlFor={`pf-${key}`}>{label}</label>
       <input id={`pf-${key}`} className={INPUT} disabled={!editable} value={String(form[key])} onChange={e => set({ [key]: e.target.value } as Partial<PartyFormState>)} {...extra} />
+    </div>
+  )
+
+  const taxText = (key: keyof TaxFormState, label: string) => (
+    <div>
+      <label className={LABEL} htmlFor={`pt-${key}`}>{label}</label>
+      <input id={`pt-${key}`} className={INPUT} disabled={!editable} value={tax ? tax[key] : ''} onChange={e => setTaxField({ [key]: e.target.value } as Partial<TaxFormState>)} />
     </div>
   )
 
@@ -150,6 +168,59 @@ function PartyForm({ side }: { side: PartySide }) {
               <input type="checkbox" className="h-4 w-4" disabled={!editable} checked={form.isActive} onChange={e => set({ isActive: e.target.checked })} />
               Active
             </label>
+          </Card>
+
+          <Card className="mb-4">
+            <button type="button" aria-expanded={taxOpen} className="flex w-full items-center justify-between text-left text-sm font-medium text-brown-dark" onClick={() => setTaxOpen(o => !o)}>
+              <span>Tax details (for e-Invoice)</span>
+              <span aria-hidden className="text-xs text-brown-muted">{taxOpen ? 'Hide' : tax ? 'Show' : 'Add'}</span>
+            </button>
+            {taxOpen && (
+              <div className="mt-4">
+                <label className="flex items-center gap-2 text-sm text-brown-dark">
+                  <input type="checkbox" className="h-4 w-4" disabled={!editable} checked={!!tax}
+                    onChange={e => setTax(e.target.checked ? (taxOriginal ?? emptyTax(form.companyName.trim())) : null)} />
+                  {`This ${w.one} has tax details`}
+                </label>
+                {tax && (
+                  <>
+                    <div className="grid gap-4 sm:grid-cols-3 mt-4">
+                      <div className="sm:col-span-2">{taxText('name', 'Tax name')}</div>
+                      {taxText('tin', 'TIN')}
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-3 mt-4">
+                      {taxText('businessRegistrationNumber', 'Business registration no.')}
+                      {taxText('sstRegistrationNumber', 'SST no.')}
+                      <div />
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-3 mt-4">
+                      <div>
+                        <label className={LABEL} htmlFor="pt-identityType">Identity type</label>
+                        <select id="pt-identityType" className={INPUT} disabled={!editable} value={tax.identityType} onChange={e => setTaxField({ identityType: e.target.value })}>
+                          <option value="" />
+                          {IDENTITY_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                          {tax.identityType && !(IDENTITY_TYPES as readonly string[]).includes(tax.identityType) && <option value={tax.identityType}>{tax.identityType}</option>}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">{taxText('identityNo', 'Identity no.')}</div>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-3 mt-4">
+                      <div className="sm:col-span-2">{taxText('address', 'Tax address')}</div>
+                      {taxText('postCode', 'Post code')}
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-3 mt-4">
+                      {taxText('city', 'City')}
+                      {taxText('stateCode', 'State')}
+                      {taxText('countryCode', 'Country')}
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2 mt-4">
+                      {taxText('phone', 'Tax phone')}
+                      {taxText('emailAddress', 'Tax email')}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </Card>
 
           {problems.length > 0 && (

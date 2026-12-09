@@ -1,5 +1,7 @@
 import { supabase } from '../../shared/lib/supabase'
 import type { MethodInfo } from './cashbook'
+import type { DashboardAnswer } from './dashboard'
+import type { StatementAnswer } from './statement'
 import type { OpenItem } from './knockoff'
 import type { AcDraft, AgingRow, DocType, DocumentResult, DraftStatus, LedgerDocType, MasterKind, MasterRow } from './types'
 
@@ -95,9 +97,20 @@ export async function fetchAging(side: PartySide): Promise<{ rows: AgingRow[]; t
   return { rows: r.rows ?? [], truncated: r.truncated === true }
 }
 
-/** A customer's or supplier's full record, live. */
-export async function fetchParty(side: PartySide, code: string): Promise<Record<string, unknown>> {
-  return need(await callAutocount<{ record: Record<string, unknown> }>({ action: 'get_party', side, code })).record
+/** A customer's or supplier's full record, live, with the tax details it links to (null when it has none). */
+export async function fetchParty(side: PartySide, code: string): Promise<{ record: Record<string, unknown>; tax: Record<string, unknown> | null }> {
+  const r = need(await callAutocount<{ record: Record<string, unknown>; tax?: Record<string, unknown> | null }>({ action: 'get_party', side, code }))
+  return { record: r.record, tax: r.tax && typeof r.tax === 'object' ? r.tax : null }
+}
+
+/** A customer's or supplier's statement for a period, live from AutoCount. */
+export async function fetchStatement(side: PartySide, code: string, from: string, to: string): Promise<StatementAnswer> {
+  return need(await callAutocount<StatementAnswer>({ action: 'statement', side, code, from, to }))
+}
+
+/** The Overview's figures: sales, what is owed each way, quotations. */
+export async function fetchDashboard(): Promise<DashboardAnswer> {
+  return need(await callAutocount<DashboardAnswer>({ action: 'dashboard' }))
 }
 
 export async function fetchCompanyProfile(): Promise<Record<string, unknown>> {

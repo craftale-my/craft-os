@@ -63,7 +63,7 @@ describe('viewActions', () => {
 
   it('offers won and lost on a pending quotation, reopen otherwise, and copies it to an invoice', () => {
     expect(viewActions(vm('quotation', { status: 'Pending' }))).toEqual({
-      canVoid: true, canChange: true, status: ['won', 'lost'], copy: { label: 'Copy to invoice', to: '/accounts/invoices/new?fromDoc=quotation:X%2F1' },
+      canVoid: true, canChange: true, status: ['won', 'lost'], copy: { label: 'Copy to invoice', to: '/accounts/invoices/new?fromDoc=quotation:X%2F1' }, pay: null,
     })
     expect(viewActions(vm('quotation', { status: 'Success' })).status).toEqual(['reopen'])
     expect(viewActions(vm('quotation', { status: 'Lost' })).status).toEqual(['reopen'])
@@ -78,10 +78,36 @@ describe('viewActions', () => {
   })
 
   it('offers only a void on other types, and nothing on a voided document', () => {
-    expect(viewActions(vm('invoice', {}))).toEqual({ canVoid: true, canChange: true, status: [], copy: null })
-    expect(viewActions(vm('quotation', { status: 'Pending', cancelled: true }))).toEqual({ canVoid: false, canChange: false, status: [], copy: null })
+    expect(viewActions(vm('invoice', {}))).toEqual({ canVoid: true, canChange: true, status: [], copy: null, pay: null })
+    expect(viewActions(vm('quotation', { status: 'Pending', cancelled: true }))).toEqual({ canVoid: false, canChange: false, status: [], copy: null, pay: null })
     expect(viewActions(vm('knock_off', {})).canChange).toBe(false)
     expect(viewActions(vm('journal', {})).canChange).toBe(true)
+  })
+})
+
+describe('pay from a document', () => {
+  const vm = (docType: Parameters<typeof toViewModel>[0], master: Record<string, unknown>) =>
+    toViewModel(docType, { master: { docNo: 'I/1', ...(docType === 'purchase_invoice' ? { creditorCode: '400-T001' } : { debtorCode: '300-T001' }), ...master } })
+
+  it('offers Receive payment on an invoice with money outstanding', () => {
+    expect(viewActions(vm('invoice', { outstandingAmount: 58 })).pay).toEqual({ label: 'Receive payment', to: '/accounts/receipts/new?party=300-T001&settle=I%2F1' })
+    expect(viewActions(vm('invoice', { outstandingAmount: 0 })).pay).toBeNull()
+    expect(viewActions(vm('invoice', {})).pay).toBeNull()
+    expect(viewActions(vm('invoice', { outstandingAmount: 10, cancelled: true })).pay).toBeNull()
+  })
+
+  it('offers Pay on a bill unless its status says it is fully paid', () => {
+    expect(viewActions(vm('purchase_invoice', {})).pay).toEqual({ label: 'Pay', to: '/accounts/payments/new?party=400-T001&settle=I%2F1' })
+    expect(viewActions(vm('purchase_invoice', { status: 'Partial Payment' })).pay?.label).toBe('Pay')
+    expect(viewActions(vm('purchase_invoice', { status: 'Full Payment' })).pay).toBeNull()
+    expect(viewActions(vm('purchase_invoice', { status: 'fully paid' })).pay).toBeNull()
+    expect(viewActions(vm('purchase_invoice', { cancelled: true })).pay).toBeNull()
+  })
+
+  it('offers nothing on other types or without a party', () => {
+    expect(viewActions(vm('credit_note', { outstandingAmount: 5 })).pay).toBeNull()
+    expect(viewActions(vm('quotation', {})).pay).toBeNull()
+    expect(viewActions(toViewModel('invoice', { master: { docNo: 'I-1', outstandingAmount: 5 } })).pay).toBeNull()
   })
 })
 

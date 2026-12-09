@@ -9,7 +9,7 @@ vi.mock('../../shared/lib/supabase', () => {
   return { supabase: { functions: { invoke: sb.invoke }, from: vi.fn(() => chain) } }
 })
 
-import { fetchAging, fetchCompanyProfile, fetchDocument, fetchDraftByDocNo, fetchParty, setDocStatus } from './accountsApi'
+import { fetchAging, fetchCompanyProfile, fetchDashboard, fetchStatement, fetchDocument, fetchDraftByDocNo, fetchParty, setDocStatus } from './accountsApi'
 
 afterEach(() => { vi.clearAllMocks(); sb.result = { data: [], error: null } })
 const answer = (data: unknown) => sb.invoke.mockResolvedValue({ data, error: null })
@@ -35,8 +35,10 @@ describe('Plan 4 API calls', () => {
     expect(await fetchAging('customer')).toEqual({ rows: [{ partyCode: 'A' }], truncated: true })
     expect(sb.invoke).toHaveBeenLastCalledWith('autocount', { body: { action: 'aging', side: 'customer' } })
     answer({ record: { accNo: '300-T001' } })
-    expect(await fetchParty('supplier', '300-T001')).toEqual({ accNo: '300-T001' })
+    expect(await fetchParty('supplier', '300-T001')).toEqual({ record: { accNo: '300-T001' }, tax: null })
     expect(sb.invoke).toHaveBeenLastCalledWith('autocount', { body: { action: 'get_party', side: 'supplier', code: '300-T001' } })
+    answer({ record: { accNo: 'C' }, tax: { tin: 'C123' } })
+    expect(await fetchParty('customer', 'C')).toEqual({ record: { accNo: 'C' }, tax: { tin: 'C123' } })
     answer({ profile: { companyName: 'Craftale' } })
     expect(await fetchCompanyProfile()).toEqual({ companyName: 'Craftale' })
     answer({})
@@ -60,5 +62,16 @@ describe('Plan 4 API calls', () => {
     expect(await fetchDraftByDocNo('invoice', 'I-2')).toBeNull()
     sb.result = { data: [], error: { message: 'boom' } }
     await expect(fetchDraftByDocNo('invoice', 'I-2')).rejects.toThrow('Loading the document failed: boom')
+  })
+
+  it('asks for a statement and the dashboard', async () => {
+    answer({ party: { code: 'C', name: 'N' }, rows: [] })
+    expect(await fetchStatement('customer', 'C', '2026-11-01', '2026-12-10')).toEqual({ party: { code: 'C', name: 'N' }, rows: [] })
+    expect(sb.invoke).toHaveBeenLastCalledWith('autocount', { body: { action: 'statement', side: 'customer', code: 'C', from: '2026-11-01', to: '2026-12-10' } })
+    answer({ asOf: '2026-12-10' })
+    expect(await fetchDashboard()).toEqual({ asOf: '2026-12-10' })
+    expect(sb.invoke).toHaveBeenLastCalledWith('autocount', { body: { action: 'dashboard' } })
+    answer({ error: 'Choose a period of one year or less' })
+    await expect(fetchStatement('supplier', 'S', 'a', 'b')).rejects.toThrow('Choose a period')
   })
 })

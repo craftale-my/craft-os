@@ -223,4 +223,27 @@ describe('CashFormPage', () => {
     await screen.findByLabelText('Supplier (optional)')
     expect((screen.getByLabelText('Supplier (optional)') as HTMLInputElement).value).toBe('')
   })
+
+  it('settles the document named in ?settle= once the open items load', async () => {
+    show('/accounts/receipts/new?party=300-T001&settle=I-000001')
+    const pay = (await screen.findByLabelText('Pay I-000001')) as HTMLInputElement
+    await waitFor(() => expect(pay.value).toBe('100.00'))
+    expect((screen.getByLabelText('Line 1 amount') as HTMLInputElement).value).toBe('100.00')
+    // Only once: the person can change it afterwards and a reload of the list does not put it back.
+    type('Pay I-000001', '40')
+    type('Date', '2026-12-08')
+    await waitFor(() => expect(api.fetchOpenItems).toHaveBeenCalledTimes(2))
+    expect((screen.getByLabelText('Pay I-000001') as HTMLInputElement).value).toBe('40')
+  })
+
+  it('does nothing for a settle number AutoCount does not list, or without a party', async () => {
+    show('/accounts/receipts/new?party=300-T001&settle=NOPE')
+    await screen.findByLabelText('Pay I-000001')
+    expect((screen.getByLabelText('Pay I-000001') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('Line 1 amount') as HTMLInputElement).value).toBe('')
+    cleanup()
+    show('/accounts/receipts/new?settle=I-000001')
+    await screen.findByLabelText('Customer (optional)')
+    expect(api.fetchOpenItems).toHaveBeenCalledTimes(1)
+  })
 })

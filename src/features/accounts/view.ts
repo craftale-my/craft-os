@@ -110,6 +110,19 @@ export interface ViewActions {
   status: StatusButton[]
   /** Where "Copy to ..." goes and what it says, or null. */
   copy: { label: string; to: string } | null
+  /** "Receive payment" / "Pay": a new receipt or payment that settles this document. */
+  pay: { label: string; to: string } | null
+}
+
+const FULLY_PAID = /full payment|fully paid|^paid$/i
+
+function payAction(vm: ViewModel): ViewActions['pay'] {
+  if (!vm.partyCode) return null
+  const to = (path: string) => `${path}?party=${encodeURIComponent(vm.partyCode)}&settle=${encodeURIComponent(vm.docNo)}`
+  if (vm.docType === 'invoice') return (vm.outstanding ?? 0) > 0 ? { label: 'Receive payment', to: to('/accounts/receipts/new') } : null
+  // AutoCount reports no outstanding amount on a purchase invoice, so only its status text can say it is paid.
+  if (vm.docType === 'purchase_invoice') return FULLY_PAID.test(vm.status.trim()) ? null : { label: 'Pay', to: to('/accounts/payments/new') }
+  return null
 }
 
 export function viewActions(vm: ViewModel): ViewActions {
@@ -117,18 +130,18 @@ export function viewActions(vm: ViewModel): ViewActions {
   const pending = status === 'pending'
   const no = encodeURIComponent(vm.docNo)
   // A voided document can be neither re-marked nor copied: it no longer exists as a live document.
-  if (vm.cancelled) return { canVoid: false, canChange: false, status: [], copy: null }
+  if (vm.cancelled) return { canVoid: false, canChange: false, status: [], copy: null, pay: null }
   if (vm.docType === 'quotation') {
     const decided = ['lost', 'success', 'won', 'closed'].some(w => status.includes(w))
-    return { canVoid: true, canChange: true, status: pending ? ['won', 'lost'] : decided ? ['reopen'] : [], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` } }
+    return { canVoid: true, canChange: true, status: pending ? ['won', 'lost'] : decided ? ['reopen'] : [], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` }, pay: null }
   }
   if (vm.docType === 'purchase_order') {
     return {
       canVoid: true, canChange: true, status: pending || status === 'open' || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
-      copy: { label: 'Copy to purchase invoice', to: `/accounts/bills/new?fromDoc=purchase_order:${no}` },
+      copy: { label: 'Copy to purchase invoice', to: `/accounts/bills/new?fromDoc=purchase_order:${no}` }, pay: null,
     }
   }
-  return { canVoid: true, canChange: isChangeable(vm.docType), status: [], copy: null }
+  return { canVoid: true, canChange: isChangeable(vm.docType), status: [], copy: null, pay: payAction(vm) }
 }
 
 /** Past due: owing something, with a due date before today. Dates are YYYY-MM-DD, so text order is date order. */

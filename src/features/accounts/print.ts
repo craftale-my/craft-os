@@ -57,21 +57,34 @@ function addressOf(o: Obj, whole: string[], numbered: string[]): string[] {
   return []
 }
 
+/** The company block at the head of a printed page, from the company profile. */
+export function companyOf(profile: Record<string, unknown> | null | undefined): PrintModel['company'] {
+  const p = asObj(profile)
+  const towns = [textOf(p, 'postCode'), textOf(p, 'city')].filter(Boolean).join(' ')
+  return {
+    name: textOf(p, 'companyName', 'name'), registerNo: textOf(p, 'registerNo', 'registrationNo'),
+    address: [...addressOf(p, ['address'], ['address']), ...(towns ? [towns] : [])], phone: textOf(p, 'phone1'), email: textOf(p, 'emailAddress'),
+  }
+}
+
+/** A customer's or supplier's address lines from their record. */
+export const partyAddressOf = (record: Record<string, unknown> | null | undefined): string[] => {
+  const r = asObj(record)
+  const lines = addressOf(r, ['address'], ['address'])
+  const postCode = textOf(r, 'postCode')
+  return postCode ? [...lines, postCode] : lines
+}
+
 export function toPrintModel(type: PrintableType, document: LiveDocument | null | undefined, profile: Record<string, unknown> | null | undefined): PrintModel {
   const vm: ViewModel = toViewModel(type, document)
   const master = asObj(asObj(document).master)
-  const p = asObj(profile)
-  const towns = [textOf(p, 'postCode'), textOf(p, 'city')].filter(Boolean).join(' ')
   const cash = vm.layout === 'cash'
   const totals = cash
     ? [{ label: 'Total', value: money(vm.total) }]
     : [{ label: 'Total before tax', value: money(vm.beforeTax) }, { label: 'Tax', value: money(vm.tax) }, { label: 'Total', value: money(vm.total) }]
   return {
     type, title: TITLE[type], cash, voided: vm.cancelled,
-    company: {
-      name: textOf(p, 'companyName', 'name'), registerNo: textOf(p, 'registerNo', 'registrationNo'),
-      address: [...addressOf(p, ['address'], ['address']), ...(towns ? [towns] : [])], phone: textOf(p, 'phone1'), email: textOf(p, 'emailAddress'),
-    },
+    company: companyOf(profile),
     docNo: vm.docNo, date: printDate(vm.docDate), dueDate: printDate(vm.dueDate), creditTerm: vm.creditTerm, ref: vm.ref.startsWith('CO-') ? '' : vm.ref,
     partyLabel: PARTY[type], partyCode: vm.partyCode, partyName: vm.partyName,
     partyAddress: addressOf(master, ['address', 'invoiceAddress'], ['address', 'invAddr']),
