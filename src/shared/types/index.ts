@@ -160,6 +160,10 @@ export interface Staff {
   supervisor_id: string | null
   is_active: boolean
   status: StaffStatus
+  /** Last day the person works (YYYY-MM-DD). While it is today or ahead the
+   *  person is still active; a nightly job resigns them once it has passed.
+   *  Optional so older fixtures still type-check. */
+  last_working_date?: string | null
   level: number
   xp: number
   department: string | null
@@ -971,14 +975,18 @@ export function restDayStatus(
 /** Days with nothing scheduled for a rostered staff member. Every day must
  *  hold a shift, a Rest Day or a leave — an empty day is a gap, not "Off". */
 export function scheduleGaps(
-  staff: Pick<Staff, 'id' | 'needs_schedule'>[],
+  staff: Pick<Staff, 'id' | 'needs_schedule' | 'last_working_date'>[],
   shiftMap: Record<string, Record<string, unknown>>,
   dates: string[],
 ): { staffId: string; date: string }[] {
   const gaps: { staffId: string; date: string }[] = []
   for (const s of staff) {
     if (!needsSchedule(s)) continue
-    for (const d of dates) if (!shiftMap[s.id]?.[d]) gaps.push({ staffId: s.id, date: d })
+    for (const d of dates) {
+      // Days after the last working day cannot be scheduled, so are no gap.
+      if (s.last_working_date && d > s.last_working_date) continue
+      if (!shiftMap[s.id]?.[d]) gaps.push({ staffId: s.id, date: d })
+    }
   }
   return gaps
 }
