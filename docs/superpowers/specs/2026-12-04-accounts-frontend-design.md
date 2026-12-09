@@ -137,3 +137,17 @@ AutoCount's own e-Invoice is enabled from 2026-07-01, so sales invoices and cred
 - Owner opens the `Craftale TEST` account book and an API key for it.
 - Owner widens the prod key "Craft OS" to the permissions in section 4 when v1 goes live.
 - Implementation starts from the latest `main`.
+
+## Amendments after reading the API spec (2026-12-09)
+
+Checked against AutoCount's Swagger file and documentation while writing the implementation plan. Where these differ from the sections above, these win.
+
+- **Three plans.** v1 is built in three plans: (1) foundation + Journal Entry, (2) Cash Book, Open Items and Knock Off, (3) Purchase Invoice and Sales. Plan 1: `docs/superpowers/plans/2026-12-09-accounts-foundation-journal.md`.
+- **One master table.** `ac_master(kind, code, name, is_active, source, raw, synced_at)` replaces the eight `ac_*` copies in section 3.
+- **Lists AutoCount does not expose.** There are no listing endpoints for tax codes, journal types or credit terms. They are kept by hand in Accounts Settings (`source = 'manual'`), so `ac_tax_codes` is not synced. Currency is fixed to MYR.
+- **Reference field (section 4, rule 3).** Journal and Cash Book carry the reference in `docNo2` (25 chars), sales and purchase documents in `ref` (40 chars). The reference is `push_ref` = `CO-` + the first 20 hex digits of the draft id, not the full id. Knock Off has no reference field; Plan 2 matches it by account and lines.
+- **Lookup before retry.** Listings cannot filter by the reference, so the lookup lists documents created since the day before approval and matches the reference in the rows.
+- **Receipts that settle invoices.** The Cash Book input model has no knock-off lines. "This receipt settles these invoices" becomes a linked Knock Off draft, pushed after its receipt (Plan 2).
+- **Statuses.** `failed` carries `fail_kind` (`validation` or `auth`). Only `auth` failures can be retried by an approver; `validation` failures are edited and resubmitted.
+- **Deferred.** The in-app notification to approvers on an API key failure moves to Plan 2 (Plan 1 shows a banner on Overview). `ac_attachments` moves to Plan 3.
+- **To confirm on the test book (Plan 1, Task 12).** Whether a pushed document is posted or held when AutoCount's own Approval Workflow is on (`saveApprove` is sent as `null`), and whether the account listing includes customer and supplier accounts.
