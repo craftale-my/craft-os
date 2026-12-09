@@ -7,8 +7,9 @@ import type {
 } from '../../shared/types'
 import {
   RANK_LABELS, RANK_ORDER, DEPT_LABELS, DEPT_SHIFT_COLORS,
-  SYSTEM_ROLES, SYSTEM_ROLE_LABELS, SYSTEM_ROLE_DESC, CAPABILITIES,
+  SYSTEM_ROLES, SYSTEM_ROLE_LABELS, SYSTEM_ROLE_DESC, CAPABILITIES, XP_PER_LEVEL, REVIEW_CATEGORIES,
 } from '../../shared/types'
+import { CONFIRMATION_DUE_DAYS } from '../confirmation/confirmationQueue'
 import { useLookups } from '../../shared/lib/lookups'
 import { parseBranchGeofence } from '../../shared/lib/geofence'
 import { useCan } from '../../shared/lib/permissions'
@@ -23,7 +24,7 @@ const TABS = [
   { id: 'employment',     label: 'Employment Types',    icon: '📋' },
   { id: 'roles',          label: 'Roles & Permissions', icon: '👔' },
   { id: 'career',         label: 'Career Paths',        icon: '🎯' },
-  { id: 'rules',          label: 'XP & Scoring Rules',  icon: '⚡' },
+  { id: 'rules',          label: 'Scoring & Attendance', icon: '⚡' },
   { id: 'leave',          label: 'Leave Settings',      icon: '🌴' },
   { id: 'holidays',       label: 'Public Holidays',     icon: '🎌' },
   { id: 'shifts',         label: 'Shift Types',         icon: '🕐' },
@@ -1413,102 +1414,96 @@ function CareerPathsTab({ roles, allStaff, onRefresh }: {
 
 // ─── XP & Scoring Rules ─────────────────────────────────────────────────────────
 
+// Only the rules the app actually reads are editable here. XP per level, the
+// monthly review weights, the late deduction and the confirmation period are
+// fixed in code — they used to be inputs on this tab that changed nothing.
+const EDITABLE_RULES: { key: string; label: string; suffix: string }[] = [
+  { key: 'default_break_minutes',         label: 'Default break when a shift has none set', suffix: 'min' },
+  { key: 'late_reason_written_threshold', label: 'Written late reason required above',      suffix: 'min late' },
+]
+
 function RulesTab({ rules, onRefresh }: { rules: SystemRule[]; onRefresh: () => void }) {
   const ruleMap: Record<string, SystemRule> = {}
   rules.forEach(r => { ruleMap[r.key] = r })
+  const editable = EDITABLE_RULES.filter(r => ruleMap[r.key])
 
   const [values, setValues] = useState<Record<string, string>>(
-    Object.fromEntries(rules.map(r => [r.key, r.value]))
+    Object.fromEntries(editable.map(r => [r.key, ruleMap[r.key].value]))
   )
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
   const { toast, show } = useToast()
-
-  const set = (key: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setValues(v => ({ ...v, [key]: e.target.value }))
-
-  const weightKeys = ['review_weight_attendance', 'review_weight_attitude', 'review_weight_efficiency', 'review_weight_coffee', 'review_weight_service']
-  const totalWeight = weightKeys.reduce((sum, k) => sum + (Number(values[k]) || 0), 0)
 
   async function handleSave() {
     setSaving(true)
-    await Promise.all(
-      Object.entries(values).map(([key, value]) =>
-        supabase.from('system_rules').update({ value, updated_at: new Date().toISOString() }).eq('key', key)
+    setError('')
+    const outcomes = await Promise.all(
+      Object.entries(values).map(async ([key, value]) =>
+        writeOutcome(await supabase.from('system_rules').update({ value, updated_at: new Date().toISOString() }).eq('key', key).select('key'))
       )
     )
     setSaving(false)
+    const failed = outcomes.find(o => !o.ok)
+    if (failed && !failed.ok) { setError(`Could not save — ${failed.reason}`); return }
     onRefresh()
     show('Rules saved')
   }
 
-  function numInput(key: string, label: string, suffix?: string) {
-    if (!ruleMap[key]) return null
-    return (
-      <div key={key}>
-        <label className={labelCls}>{label}</label>
-        <div className="flex items-center gap-2">
-          <input
-            type="number"
-            className={inputCls}
-            value={values[key] ?? ''}
-            onChange={set(key)}
-          />
-          {suffix && <span className="text-xs text-brown-faint flex-shrink-0">{suffix}</span>}
-        </div>
-        {ruleMap[key].description && <p className="text-xs text-brown-faint mt-1">{ruleMap[key].description}</p>}
-      </div>
-    )
-  }
+  const fixed: [string, string][] = [
+    ['XP per level', `${XP_PER_LEVEL} XP`],
+    ['Monthly review — attendance', '30% of the score; each unexcused late day takes 10 points off attendance'],
+    ...REVIEW_CATEGORIES.map(c => [`Monthly review — ${c.label}`, `${Math.round(c.weight * 100)}% of the score`] as [string, string]),
+    ['Confirmation review due', `${CONFIRMATION_DUE_DAYS} days after joining`],
+  ]
 
   return (
     <div className="space-y-8 max-w-xl">
       {toast && <Toast message={toast} />}
 
-      <div>
-        <h3 className="text-sm font-bold text-brown-dark mb-3">XP Rules</h3>
-        <div className="space-y-4">
-          {numInput('xp_per_level', 'XP needed per level')}
+      {editable.length > 0 && (
+        <div>
+          <h3 className="text-sm font-bold text-brown-dark mb-3">Attendance Rules</h3>
+          <div className="space-y-4">
+            {editable.map(r => (
+              <div key={r.key}>
+                <label className={labelCls} htmlFor={`rule-${r.key}`}>{r.label}</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id={`rule-${r.key}`}
+                    type="number"
+                    min={0}
+                    className={inputCls}
+                    value={values[r.key] ?? ''}
+                    onChange={e => setValues(v => ({ ...v, [r.key]: e.target.value }))}
+                  />
+                  <span className="text-xs text-brown-faint flex-shrink-0">{r.suffix}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          {error && <p className="text-xs text-red-600 mt-3">{error}</p>}
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="mt-5 px-5 py-2.5 rounded-xl bg-[#C4813A] text-white text-sm font-semibold hover:bg-[#A86C2C] transition-colors disabled:opacity-60"
+          >
+            {saving ? 'Saving...' : 'Save Changes'}
+          </button>
         </div>
-      </div>
+      )}
 
       <div>
-        <h3 className="text-sm font-bold text-brown-dark mb-1">Monthly Review Weights</h3>
-        <p className="text-xs text-brown-faint mb-3">Must add up to 100%.</p>
-        <div className="space-y-4">
-          {numInput('review_weight_attendance', 'Attendance weight', '%')}
-          {numInput('review_weight_attitude', 'Attitude weight', '%')}
-          {numInput('review_weight_efficiency', 'Work efficiency weight', '%')}
-          {numInput('review_weight_coffee', 'Coffee skill weight', '%')}
-          {numInput('review_weight_service', 'Service quality weight', '%')}
-        </div>
-        <div className={`mt-3 px-3 py-2 rounded-lg text-xs font-semibold ${
-          totalWeight === 100 ? 'bg-[#EBF5EE] text-[#3D7A50]' : 'bg-[#FCF0EC] text-[#9E4A30]'
-        }`}>
-          Total: {totalWeight}% {totalWeight !== 100 && '(must equal 100%)'}
+        <h3 className="text-sm font-bold text-brown-dark mb-1">Fixed Rules</h3>
+        <p className="text-xs text-brown-faint mb-3">These are built into the app and cannot be changed here.</p>
+        <div className="bg-white rounded-xl border border-[#E8DDD0] divide-y divide-[#F0E8DC]">
+          {fixed.map(([label, value]) => (
+            <div key={label} className="flex items-start justify-between gap-4 px-4 py-2.5 text-sm">
+              <span className="text-brown-dark">{label}</span>
+              <span className="text-brown-faint text-right">{value}</span>
+            </div>
+          ))}
         </div>
       </div>
-
-      <div>
-        <h3 className="text-sm font-bold text-brown-dark mb-3">Attendance Rules</h3>
-        <div className="space-y-4">
-          {numInput('late_deduction', 'Score deducted per late instance', '%')}
-        </div>
-      </div>
-
-      <div>
-        <h3 className="text-sm font-bold text-brown-dark mb-3">Probation</h3>
-        <div className="space-y-4">
-          {numInput('probation_days', 'Number of probation days', 'days')}
-        </div>
-      </div>
-
-      <button
-        onClick={handleSave}
-        disabled={saving}
-        className="px-5 py-2.5 rounded-xl bg-[#C4813A] text-white text-sm font-semibold hover:bg-[#A86C2C] transition-colors disabled:opacity-60"
-      >
-        {saving ? 'Saving...' : 'Save Changes'}
-      </button>
     </div>
   )
 }
@@ -1516,19 +1511,25 @@ function RulesTab({ rules, onRefresh }: { rules: SystemRule[]; onRefresh: () => 
 // ─── Leave Settings ─────────────────────────────────────────────────────────────
 
 const LEAVE_RULE_KEYS = [
-  'leave_al_monthly_rate',
   'leave_al_annual_cap',
+  'leave_al_days_2y',
+  'leave_al_days_5y',
+  'leave_medical_annual',
+  'leave_medical_days_2y',
+  'leave_medical_days_5y',
   'leave_al_carryover_cap',
   'leave_ph_expiry_months',
-  'leave_medical_annual',
 ] as const
 
 const LEAVE_RULE_LABELS: Record<string, string> = {
-  leave_al_monthly_rate: 'AL accrual rate (days/month)',
-  leave_al_annual_cap: 'AL annual cap (days)',
+  leave_al_annual_cap: 'Annual leave per year — under 2 years of service (days)',
+  leave_al_days_2y: 'Annual leave per year — 2 to under 5 years (days)',
+  leave_al_days_5y: 'Annual leave per year — 5 years and over (days)',
+  leave_medical_annual: 'Medical leave per year — under 2 years of service (days)',
+  leave_medical_days_2y: 'Medical leave per year — 2 to under 5 years (days)',
+  leave_medical_days_5y: 'Medical leave per year — 5 years and over (days)',
   leave_al_carryover_cap: 'AL carryover cap (days)',
   leave_ph_expiry_months: 'PH replacement expiry (months)',
-  leave_medical_annual: 'Medical leave entitlement (days/year)',
 }
 
 function LeaveSettingsTab({ rules, onRefresh }: { rules: SystemRule[]; onRefresh: () => void }) {
@@ -1626,7 +1627,10 @@ function LeaveSettingsTab({ rules, onRefresh }: { rules: SystemRule[]; onRefresh
       {toast && <Toast message={toast} />}
 
       <div>
-        <h3 className="text-sm font-bold text-brown-dark mb-3">Leave Accrual Rules</h3>
+        <h3 className="text-sm font-bold text-brown-dark mb-1">Leave Days</h3>
+        <p className="text-xs text-brown-faint mb-3">
+          Days follow length of service, counted from the join date. Annual leave builds up monthly (one twelfth of the yearly days) from the confirmation date. The defaults are the Employment Act minimums — do not set lower.
+        </p>
         <div className="space-y-4">
           {LEAVE_RULE_KEYS.map(k => numInput(k))}
         </div>

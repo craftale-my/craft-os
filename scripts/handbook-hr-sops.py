@@ -18,6 +18,7 @@ sops = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sops)
 
 A = []
+REFRESH = {2, 5, 15, 16}   # see main(): rewritten in place on the 2026-12-10 refresh
 
 
 def art(n, audience, zh, en):
@@ -60,9 +61,10 @@ art(2, 'all',
             extra=('常见情况', ['显示离店太远：走到店内再试。系统没有例外通道。',
                           '显示本店没有设置打卡位置，或位置权限被拒：马上告诉经理。',
                           '夜班过了午夜：在同一页打卡下班，系统会算在前一天。新的一天从早上 6 点开始。',
-                          '忘记打卡或记录有错：你不能自己改，当天告诉经理，由他更正。']),
+                          '忘记打卡或记录有错：你不能自己改，当天告诉经理，由他更正。',
+                          '忘记打卡下班：班次结束 3 小时后系统会通知你和主管。把实际离开的时间告诉主管，由他补上。系统不会替你填时间。']),
             records=['Attendance 页里的打卡记录'],
-            notes=['忘记打卡下班怎么处理。系统不会自动打卡下班，也不会提醒。', '最早可以提前多久打卡上班。']),
+            notes=['最早可以提前多久打卡上班。']),
     en=dict(title='Clocking in and out', why='Pay, lateness records and public holiday credits are all worked out from your clock records. A shift with no clock-in is marked absent by the system.',
             who='Every staff member.', freq='Every shift: at the start, at breaks and at the end.',
             steps=['When you arrive, open Attendance in the side menu and tap Clock In.',
@@ -73,9 +75,10 @@ art(2, 'all',
             extra=('Common situations', ['It says you are too far away: walk into the outlet and try again. There is no override.',
                                          'It says the outlet has no clock-in location, or location access is denied: tell the manager at once.',
                                          'A night shift that runs past midnight: clock out on the same page and it counts for the day before. A new day opens at 6:00 am.',
-                                         'You forgot to clock, or a record is wrong: you cannot change it yourself. Tell the manager the same day so they can correct it.']),
+                                         'You forgot to clock, or a record is wrong: you cannot change it yourself. Tell the manager the same day so they can correct it.',
+                                         'You forgot to clock out: 3 hours after the shift ends, the app notifies you and your supervisor. Tell your supervisor the time you actually left so they can enter it. The app never fills in a time for you.']),
             records=['Your clock records on the Attendance page'],
-            notes=['What happens when someone forgets to clock out. The app does not clock out for you or send a reminder.', 'How early before a shift you may clock in.']))
+            notes=['How early before a shift you may clock in.']))
 
 art(3, 'all',
     zh=dict(title='迟到与缺勤', why='迟到一分钟也算迟到，系统没有宽限时间。迟到次数会计入每月考核的出勤分。',
@@ -131,8 +134,9 @@ art(5, 'all',
     zh=dict(title='请假', why='没有批准的假期，没来上班就是缺勤。在系统里申请，才有记录，也才会正确扣减假期余额。',
             who='员工本人申请；主管或经理批准。', freq='每次需要请假时。',
             table=(['假期类型', '系统里的规则'],
-                   [['Annual Leave（年假）', '转正后才开始累积，每满一个月 0.667 天，一年最多 8 天。每年 1 月 1 日，余额超过 4 天的部分作废。'],
-                    ['Medical Leave（病假）', '一年 14 天。必须上传 MC。'],
+                   [['Annual Leave（年假）', '转正后才开始累积，每满一个月累积全年天数的十二分之一。全年天数按年资：未满 2 年 8 天，满 2 年 12 天，满 5 年 16 天。每年 1 月 1 日，余额超过结转上限的部分作废。'],
+                    ['Medical Leave（病假）', '按年资：未满 2 年 14 天，满 2 年 18 天，满 5 年 22 天。必须上传 MC。'],
+                    ['Emergency Leave（紧急事假）', '来不及提前申请的急事。必须写清楚原因。系统只记录天数，不扣年假余额。'],
                     ['PH Replacement（公共假期补假）', '用你的补假额度，见《公共假期与补假》。'],
                     ['Unpaid Leave（无薪假）', '没有额度上限，由经理决定是否批准。'],
                     ['Maternity / Paternity Leave（产假 / 陪产假）', '系统没有设天数，由经理按法律批准。']]),
@@ -141,20 +145,19 @@ art(5, 'all',
                    '选 Leave Type，填 Start Date、End Date 和 Reason。',
                    '病假必须在 Attachment 上传 MC，否则不能提交。',
                    '点 Submit Request。状态显示为 pending。',
-                   '申请后亲自告诉主管，系统不会自动通知他。',
+                   '提交后系统会通知你的主管和分店经理。批准或拒绝后你会收到通知。',
                    '批准前想取消，点 Cancel。批准后要改，找主管。'],
             extra=('要知道的事', ['天数按日历日计算，头尾两天都算。', '没有半天假。', '年假和补假不能超过可用余额，待批的申请已经先扣掉。', '突然生病：开工前先通知主管，当天或隔天补交申请和 MC。']),
             records=['Leave 页里的申请记录和 MC'],
             notes=['年假要提前几天申请。',
-                   '年假天数。系统对所有人都是一年 8 天。《雇佣法令 1955》规定满 2 年至少 12 天、满 5 年至少 16 天，需要确认是否调整。',
-                   '病假天数。系统对所有人都是 14 天。《雇佣法令》规定满 2 年 18 天、满 5 年 22 天。',
                    '产假和陪产假天数。《雇佣法令》规定产假 98 天、陪产假 7 天。',
-                   '紧急事假（Emergency Leave）怎么申请。系统的申请表里没有这一项。']),
+                   '紧急事假算有薪还是无薪，要不要从年假里扣，一年最多几天。']),
     en=dict(title='Applying for leave', why='A day off without approved leave is an absence. Applying in the app creates the record and deducts the right balance.',
             who='The staff member applies. A supervisor or manager approves.', freq='Each time you need leave.',
             table=(['Leave type', 'The rule in the app'],
-                   [['Annual Leave', 'Accrues only after confirmation: 0.667 day for each completed month, up to 8 days a year. On 1 January, any balance above 4 days is forfeited.'],
-                    ['Medical Leave', '14 days a year. An MC must be uploaded.'],
+                   [['Annual Leave', 'Accrues only after confirmation: one twelfth of the yearly days for each completed month. Yearly days follow length of service: 8 under 2 years, 12 from 2 years, 16 from 5 years. On 1 January, any balance above the carryover cap is forfeited.'],
+                    ['Medical Leave', 'By length of service: 14 days under 2 years, 18 from 2 years, 22 from 5 years. An MC must be uploaded.'],
+                    ['Emergency Leave', 'For urgent matters you could not apply for ahead. A clear reason is required. The app records the days and does not deduct annual leave.'],
                     ['PH Replacement', 'Uses your PH credits. See "Public holidays and PH Replacement".'],
                     ['Unpaid Leave', 'No limit in the app. The manager decides.'],
                     ['Maternity / Paternity Leave', 'No number of days set in the app. The manager approves according to the law.']]),
@@ -163,15 +166,13 @@ art(5, 'all',
                    'Choose the Leave Type and enter the Start Date, End Date and Reason.',
                    'For medical leave, upload the MC under Attachment. You cannot submit without it.',
                    'Tap Submit Request. The status shows pending.',
-                   'Tell your supervisor in person. The app does not notify them.',
+                   'The app notifies your supervisor and the outlet managers. You are notified when it is approved or rejected.',
                    'To withdraw before it is approved, tap Cancel. After approval, speak to your supervisor.'],
             extra=('Good to know', ['Days are calendar days, counting the first and the last.', 'There are no half days.', 'Annual leave and PH Replacement cannot exceed your available balance. Pending requests are already subtracted.', 'If you fall sick suddenly: tell your supervisor before the shift, then submit the request and MC that day or the next.']),
             records=['Your requests and MCs on the Leave page'],
             notes=['How many days of notice annual leave needs.',
-                   'Annual leave days. The app gives everyone 8 days a year. The Employment Act 1955 sets at least 12 days after 2 years of service and 16 after 5, so this needs a decision.',
-                   'Medical leave days. The app gives everyone 14. The Employment Act sets 18 after 2 years and 22 after 5.',
                    'Maternity and paternity days. The Employment Act sets 98 days of maternity leave and 7 days of paternity leave.',
-                   'How to apply for Emergency Leave. It is not offered on the application form.']))
+                   'Whether Emergency Leave is paid or unpaid, whether it comes out of annual leave, and the yearly limit.']))
 
 art(6, 'all',
     zh=dict(title='公共假期与补假', why='店在公共假期照常营业。你在公假上班，或公假刚好是你的休息日，公司还你一天补假。补假 3 个月不用就过期。',
@@ -400,10 +401,11 @@ art(15, 'managers',
                    '带 Auto 标志的缺勤是系统自动记的。先问清楚是真的没来，还是忘了打卡。',
                    '需要更正时，把那一天改成 Present、Late、Absent、Half Day 或 On Leave。',
                    '迟到有正当理由，点 Excuse。当天会显示 Excused，不计入考核。',
-                   '休息超时会被标出来，跟员工当面确认。'],
+                   '休息超时会被标出来，跟员工当面确认。',
+                   '员工忘记打卡下班：你会收到通知，那一天会显示 No clock-out。问清楚实际离开时间，填进时间栏，点 Save clock-out。'],
             extra=('Excuse 的原则', ['只有经理和该员工的直属主管能点 Excuse。', '员工提交的迟到原因不能更改，你的判断只体现在 Excuse 上。', '同样的情况对每个人用同样的标准。']),
             records=['更正后的考勤记录', '迟到原因和 Excuse 记录'],
-            notes=['哪些理由可以 Excuse。', '员工忘记打卡下班时怎么更正。系统不会自动补。']),
+            notes=['哪些理由可以 Excuse。']),
     en=dict(title='[Managers] Correcting attendance and excusing lateness', why='Staff cannot change their own clock records. Only you can. A wrong record affects their review score and PH credits.',
             who='Supervisors and managers.', freq='Look once a day. Act at once when staff report a mistake.',
             steps=['Open Time & Pay → Attendance. Under Team Attendance choose Daily.',
@@ -411,30 +413,31 @@ art(15, 'managers',
                    'An absence with an Auto badge was marked by the system. Find out whether the person really was away or forgot to clock in.',
                    'To correct a day, set it to Present, Late, Absent, Half Day or On Leave.',
                    'If the lateness had good cause, tap Excuse. The day shows Excused and does not count in the review.',
-                   'A break that ran over is flagged. Talk to the staff member about it.'],
+                   'A break that ran over is flagged. Talk to the staff member about it.',
+                   'A forgotten clock-out: you are notified and the day shows No clock-out. Ask the staff member when they actually left, enter the time and tap Save clock-out.'],
             extra=('When to excuse', ["Only a manager or the staff member's own supervisor can tap Excuse.", 'The reason a staff member submitted cannot be changed. Your judgement shows only in Excuse.', 'Apply the same standard to everyone.']),
             records=['Corrected attendance records', 'Late reasons and excusals'],
-            notes=['Which reasons qualify for Excuse.', 'How to correct a forgotten clock-out. The app does not fill it in.']))
+            notes=['Which reasons qualify for Excuse.']))
 
 art(16, 'managers',
-    zh=dict(title='【主管】审批请假与报销', why='请假和报销在系统里只有一关审批，你批了就生效。系统不会提醒你有新申请，要自己定时看。',
+    zh=dict(title='【主管】审批请假与报销', why='请假和报销在系统里只有一关审批，你批了就生效。有新申请时系统会通知你，仍然建议每天看一次。',
             who='主管和经理。', freq='每天看一次。',
             steps=['打开 Time & Pay → Leave，看 Pending Approvals。',
                    '核对日期、假期类型和余额。病假要打开 MC 看日期对不对。',
                    '对照班表，确认那几天人手够。',
-                   '点 Approve 或 Reject。拒绝时写原因，并当面告诉员工。',
+                   '点 Approve 或 Reject。拒绝时写原因。员工会收到通知，拒绝时最好也当面说明。',
                    '批准后那几天会自动显示为请假，记得调整班表上的人手。',
                    '打开 Time & Pay → Claims，看待批的报销。核对收据、金额和日期，点 Approve 或 Reject。',
                    '付款后，在 Approved — Awaiting Payment 里点 Mark as Paid。'],
             extra=('要注意', ['请假和报销页面会显示所有分店的申请。只处理你自己分店的。', '手动发补假额度用 + Grant PH Replacement，只在系统没有自动发放时使用。', '移除补假额度只有经理能做，必须写原因。已用掉的额度要先清掉班表上那一天。']),
             records=['Leave 和 Claims 页里的审批记录', '收据正本'],
             notes=['多少金额以上的报销要经理或老板批准。', '没有收据的报销是否一律拒绝。']),
-    en=dict(title='[Managers] Approving leave and claims', why='Leave and claims have one approval step: once you approve, it takes effect. The app does not alert you to new requests, so check on a schedule.',
+    en=dict(title='[Managers] Approving leave and claims', why='Leave and claims have one approval step: once you approve, it takes effect. The app notifies you of new requests. Still check once a day.',
             who='Supervisors and managers.', freq='Once a day.',
             steps=['Open Time & Pay → Leave and look at Pending Approvals.',
                    'Check the dates, leave type and balance. For medical leave, open the MC and check its dates.',
                    'Compare with the roster. Make sure those days are covered.',
-                   'Tap Approve or Reject. Give a reason when rejecting, and tell the staff member in person.',
+                   'Tap Approve or Reject. Give a reason when rejecting. The staff member is notified. When rejecting, explain in person as well.',
                    'After approval those days show as on leave. Adjust the roster cover.',
                    'Open Time & Pay → Claims. Check the receipt, amount and date of each pending claim, then tap Approve or Reject.',
                    'After paying, tap Mark as Paid under Approved — Awaiting Payment.'],
@@ -523,6 +526,25 @@ select v.id, c.id, v.sort_order, v.audience, 'published', v.title_zh, v.body_zh,
     with open(out, 'w') as f:
         f.write(sql)
     print(len(A), 'articles,', len(sql), 'chars')
+
+    # Articles reworded after they went live (leave by service, notifications,
+    # missed clock-out — 2026-12-10). Rewritten in place only where nobody has
+    # edited the article in the app.
+    upd = []
+    for a in A:
+        if a['n'] not in REFRESH:
+            continue
+        uid = f'b0000000-0000-4000-8000-00000004{a["n"]:04d}'
+        upd.append(f"update handbook_articles set body_zh = $sop${sops.body(a, 'zh')}$sop$,\n"
+                   f"       body_en = $sop${sops.body(a, 'en')}$sop$\n"
+                   f" where id = '{uid}' and updated_by is null;")
+    refresh = ('-- GENERATED by scripts/handbook-hr-sops.py. Edit the text there, not here.\n'
+               '-- Rewrites the HR SOPs whose wording changed with the 2026-12-10 HR changes.\n'
+               '-- An article someone has edited in the app (updated_by set) is left alone.\n\n'
+               + '\n\n'.join(upd) + '\n')
+    with open(os.path.join(HERE, '..', 'supabase', 'seed-2026-12-10-handbook-hr-sops-refresh.sql'), 'w') as f:
+        f.write(refresh)
+    print(len(upd), 'articles refreshed')
 
 
 if __name__ == '__main__':
