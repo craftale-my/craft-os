@@ -1517,6 +1517,8 @@ const LEAVE_RULE_KEYS = [
   'leave_medical_annual',
   'leave_medical_days_2y',
   'leave_medical_days_5y',
+  'leave_maternity_days',
+  'leave_paternity_days',
   'leave_al_carryover_cap',
   'leave_ph_expiry_months',
 ] as const
@@ -1528,6 +1530,8 @@ const LEAVE_RULE_LABELS: Record<string, string> = {
   leave_medical_annual: 'Medical leave per year — under 2 years of service (days)',
   leave_medical_days_2y: 'Medical leave per year — 2 to under 5 years (days)',
   leave_medical_days_5y: 'Medical leave per year — 5 years and over (days)',
+  leave_maternity_days: 'Maternity leave — most days per request',
+  leave_paternity_days: 'Paternity leave — most days per request',
   leave_al_carryover_cap: 'AL carryover cap (days)',
   leave_ph_expiry_months: 'PH replacement expiry (months)',
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { StaffDocumentsCard } from './StaffDocuments'
 import { useParams, Navigate } from 'react-router-dom'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
@@ -295,6 +296,11 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
             authEmail={user?.email ?? ''}
             onSaved={refreshAll}
           />
+        )}
+        {tab === 'personal' && currentStaff && (isSelf || canSeePrivate) && (
+          <div className="mt-4">
+            <StaffDocumentsCard staffId={staff.id} viewerId={currentStaff.id} canManage={canSeePrivate} />
+          </div>
         )}
         {tab === 'reviews' && (
           <ReviewsTab

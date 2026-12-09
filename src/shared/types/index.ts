@@ -743,7 +743,12 @@ export interface LeaveRequest {
   start_date: string
   end_date: string
   total_days: number
+  /** 'am' / 'pm' for half a day; null for full days. */
+  half_day?: 'am' | 'pm' | null
+  /** Emergency Leave only: days taken out of annual leave at approval. */
+  al_days?: number
   reason: string | null
+  /** Path inside the private leave-attachments bucket (old rows: a full URL). */
   attachment_url: string | null
   status: 'pending' | 'approved' | 'rejected' | 'cancelled'
   reviewed_by: string | null
