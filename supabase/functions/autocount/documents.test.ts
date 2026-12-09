@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DOC, PUSHABLE, checkPayload, docNoFromLocation, findByRef, listingBody, withPushRef } from './documents.ts'
 
-const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number }>, master: Record<string, unknown> = {}) => ({
+const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number; description?: unknown }>, master: Record<string, unknown> = {}) => ({
   master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL', description: 'Accrual', ...master },
   details: lines,
 })
@@ -47,6 +47,16 @@ describe('checkPayload (journal)', () => {
     expect(checkPayload('journal', journal([{ dr: 1 }, { accNo: 'b', cr: 1 }]))).toBe('Line 1 has no account')
     expect(checkPayload('journal', journal([{ accNo: 'a', dr: 1, cr: 1 }, { accNo: 'b', cr: 0 }]))).toBe('Line 1 has both a debit and a credit')
     expect(checkPayload('journal', journal([{ accNo: 'a' }, { accNo: 'b' }]))).toBe('The journal has no amounts')
+  })
+
+  it('refuses descriptions longer than AutoCount allows, counting trimmed length', () => {
+    const lines = [{ accNo: 'a', dr: 1 }, { accNo: 'b', cr: 1 }]
+    expect(checkPayload('journal', journal(lines, { description: 'x'.repeat(80) }))).toBeNull()
+    expect(checkPayload('journal', journal(lines, { description: ` ${'x'.repeat(80)} ` }))).toBeNull()
+    expect(checkPayload('journal', journal(lines, { description: 'x'.repeat(81) }))).toBe('The journal description is over 80 characters')
+    expect(checkPayload('journal', journal([{ accNo: 'a', dr: 1, description: 'y'.repeat(100) }, { accNo: 'b', cr: 1, description: 'y'.repeat(101) }])))
+      .toBe('Line 2 description is over 100 characters')
+    expect(checkPayload('journal', journal([{ accNo: 'a', dr: 1, description: 42 }, { accNo: 'b', cr: 1 }]))).toBeNull()
   })
 
   it('refuses a missing date, journal type or currency', () => {

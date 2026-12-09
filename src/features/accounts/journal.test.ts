@@ -65,6 +65,21 @@ describe('journalProblems', () => {
     ])
   })
 
+  it('refuses a master description over 80 characters and a line description over 100', () => {
+    expect(journalProblems(form({ description: 'x'.repeat(80) }))).toEqual([])
+    expect(journalProblems(form({ description: 'x'.repeat(81) }))).toEqual(['Description is over 80 characters'])
+    const lines = [
+      { ...emptyLine(), accNo: 'a', description: 'y'.repeat(100), dr: '1' },
+      { ...emptyLine(), accNo: 'b', description: 'y'.repeat(101), cr: '1' },
+    ]
+    expect(journalProblems(form({ lines }))).toEqual(['Line 2: description is over 100 characters'])
+  })
+
+  it('says "a debit or a credit" when a line has neither', () => {
+    const lines = [{ ...emptyLine(), accNo: 'a', dr: '1' }, { ...emptyLine(), accNo: 'b', description: 'note' }, { ...emptyLine(), accNo: 'c', cr: '1' }]
+    expect(journalProblems(form({ lines }))).toEqual(['Line 2: enter a debit or a credit'])
+  })
+
   it('wants two lines and equal sides', () => {
     expect(journalProblems(form({ lines: [{ ...emptyLine(), accNo: 'a', dr: '1' }] }))).toEqual(['Add at least two lines', 'Debits and credits differ by 1.00'])
     expect(journalProblems(form({ lines: [{ ...emptyLine(), accNo: 'a', dr: '10' }, { ...emptyLine(), accNo: 'b', cr: '9' }] }))).toEqual(['Debits and credits differ by 1.00'])

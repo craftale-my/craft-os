@@ -54,14 +54,17 @@ export function journalProblems(f: JournalFormState): string[] {
   if (!f.docDate) out.push('Pick a date')
   if (!f.journalType.trim()) out.push('Pick a journal type')
   if (!f.description.trim()) out.push('Add a description')
+  if (f.description.trim().length > 80) out.push('Description is over 80 characters')
   const lines = usedLines(f.lines)
   let amountsOk = true
   lines.forEach((l, i) => {
     const d = toCents(l.dr)
     const c = toCents(l.cr)
     if (!l.accNo.trim()) out.push(`Line ${i + 1}: pick an account`)
+    if (l.description.trim().length > 100) out.push(`Line ${i + 1}: description is over 100 characters`)
     if (d === null || c === null) { out.push(`Line ${i + 1}: the amount is not a number`); amountsOk = false; return }
-    if ((d > 0 && c > 0) || (d === 0 && c === 0)) out.push(`Line ${i + 1}: enter a debit or a credit, not both`)
+    if (d > 0 && c > 0) out.push(`Line ${i + 1}: enter a debit or a credit, not both`)
+    else if (d === 0 && c === 0) out.push(`Line ${i + 1}: enter a debit or a credit`)
   })
   if (lines.length < 2) out.push('Add at least two lines')
   if (amountsOk) {

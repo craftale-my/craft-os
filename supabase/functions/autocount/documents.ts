@@ -38,6 +38,7 @@ function checkJournal(payload: Obj): string | null {
   if (!text(master.docDate)) return 'The journal has no date'
   if (!text(master.journalType)) return 'The journal has no journal type'
   if (!text(master.currencyCode)) return 'The journal has no currency'
+  if (text(master.description).length > 80) return 'The journal description is over 80 characters'
   const lines = Array.isArray(payload.details) ? payload.details : []
   if (lines.length < 2) return 'A journal needs at least two lines'
   let dr = 0
@@ -45,6 +46,7 @@ function checkJournal(payload: Obj): string | null {
   for (const [i, raw] of lines.entries()) {
     const line = isObj(raw) ? raw : {}
     if (!text(line.accNo)) return `Line ${i + 1} has no account`
+    if (text(line.description).length > 100) return `Line ${i + 1} description is over 100 characters`
     const d = cents(line.dr)
     const c = cents(line.cr)
     if (d < 0 || c < 0) return `Line ${i + 1} has a negative amount`
