@@ -1,5 +1,5 @@
 // What differs between AutoCount document types: where each is created, which master field carries
-// our reference (push_ref), and what we check before sending. Plan 3 adds the sales and purchase types.
+// our reference (push_ref), what is sent, and what we check before sending.
 import { field } from './client.ts'
 
 export type DocType =
@@ -16,8 +16,8 @@ export const DOC: Record<DocType, { path: string; refField: 'docNo2' | 'ref' | n
   knock_off:        { path: '/knockoffentry',   refField: null },   // no reference field on its master
 }
 
-/** Document types this build will push. The rest are refused until their plan lands. */
-export const PUSHABLE: readonly DocType[] = ['journal', 'receipt', 'payment', 'knock_off']
+/** Document types this build will push: all of them since Plan 3. */
+export const PUSHABLE: readonly DocType[] = ['journal', 'receipt', 'payment', 'knock_off', 'purchase_invoice', 'quotation', 'invoice', 'credit_note']
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -69,15 +69,63 @@ function knockOffBody(payload: Obj): Obj {
   }
 }
 
+export type TradeType = 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note'
+
+/** What differs between the four purchase and sales documents. Lines are by account; a quotation's have none. */
+const TRADE: Record<TradeType, {
+  name: string; party: 'customer' | 'supplier'; code: 'debtorCode' | 'creditorCode'; partyName: 'debtorName' | 'creditorName'
+  location: 'salesLocation' | 'purchaseLocation'; codeRequired: boolean; lineAccount: boolean; eInvoice: boolean
+  extra: readonly string[]; autoFill: Obj
+}> = {
+  invoice: {
+    name: 'invoice', party: 'customer', code: 'debtorCode', partyName: 'debtorName', location: 'salesLocation',
+    codeRequired: true, lineAccount: true, eInvoice: true, extra: [],
+    autoFill: { accNo: false, taxCode: false, tariffCode: false, localTotalCost: false },
+  },
+  credit_note: {
+    name: 'credit note', party: 'customer', code: 'debtorCode', partyName: 'debtorName', location: 'salesLocation',
+    codeRequired: true, lineAccount: true, eInvoice: true, extra: ['reason', 'ourInvoiceNo'],
+    autoFill: { accNo: false, taxCode: false, tariffCode: false, unitCost: false },
+  },
+  quotation: {
+    name: 'quotation', party: 'customer', code: 'debtorCode', partyName: 'debtorName', location: 'salesLocation',
+    codeRequired: false, lineAccount: false, eInvoice: false, extra: [],
+    autoFill: { taxCode: false },
+  },
+  purchase_invoice: {
+    name: 'purchase invoice', party: 'supplier', code: 'creditorCode', partyName: 'creditorName', location: 'purchaseLocation',
+    codeRequired: true, lineAccount: true, eInvoice: false, extra: ['supplierInvoiceNo'],
+    autoFill: { accNo: false, taxCode: false, tariffCode: false },
+  },
+}
+const isTrade = (t: DocType): t is TradeType => Object.hasOwn(TRADE, t)
+
+const TRADE_MASTER = ['docDate', 'creditTerm', 'currencyRate', 'description', 'note', 'inclusiveTax'] as const
+const blankToNull = (v: unknown) => (text(v) ? v : null)
+
+/** A purchase or sales document as sent: only the fields Craft OS sets. Blank codes go as null, not ''. */
+function tradeBody(docType: TradeType, payload: Obj, pushRef: string): Obj {
+  const t = TRADE[docType]
+  const m = isObj(payload.master) ? payload.master : {}
+  const master: Obj = pick(m, [...TRADE_MASTER, t.code, t.partyName, t.location, ...t.extra, ...(t.eInvoice ? ['submitEInvoice'] : [])])
+  if (t.code in master) master[t.code] = blankToNull(master[t.code])
+  return {
+    master: { ...master, docNo: null, ref: pushRef },
+    details: (Array.isArray(payload.details) ? payload.details : []).map((l) => {
+      const line = pick(l, [...(t.lineAccount ? ['accNo'] : []), 'description', 'qty', 'unitPrice', 'taxCode', 'deptNo'])
+      return { ...line, taxCode: blankToNull(line.taxCode), deptNo: blankToNull(line.deptNo) }
+    }),
+    autoFillOption: { ...t.autoFill },
+    saveApprove: null,
+  }
+}
+
 /** The payload as sent: our reference in the master, and AutoCount picks the document number. */
 export function withPushRef(docType: DocType, payload: Obj, pushRef: string): Obj {
   if (docType === 'journal') return journalBody(payload, pushRef)
   if (docType === 'receipt' || docType === 'payment') return cashBody(docType, payload, pushRef)
   if (docType === 'knock_off') return knockOffBody(payload)
-  const master: Obj = { ...(isObj(payload.master) ? payload.master : {}), docNo: null }
-  const ref = DOC[docType].refField
-  if (ref) master[ref] = pushRef
-  return { ...payload, master }
+  return tradeBody(docType, payload, pushRef)
 }
 
 function checkJournal(payload: Obj): string | null {
@@ -201,13 +249,58 @@ function checkKnockOff(payload: Obj): string | null {
   return null
 }
 
+/** More than 4 decimal places, with the same tolerance for floating-point noise as subCent. */
+const subTenThousandth = (v: number) => Math.abs(v * 10000 - Math.round(v * 10000)) > 0.001
+
+function checkTrade(docType: TradeType, payload: Obj): string | null {
+  const t = TRADE[docType]
+  const master = isObj(payload.master) ? payload.master : {}
+  if (!text(master.docDate)) return `The ${t.name} has no date`
+  if (master.currencyRate !== 1) return `The ${t.name} must be in MYR at rate 1`
+  if (t.codeRequired && !text(master[t.code])) return `The ${t.name} has no ${t.party}`
+  if (!text(master[t.partyName])) return `The ${t.name} has no ${t.party} name`
+  if (text(master[t.partyName]).length > 100) return 'The name is over 100 characters'
+  if (!text(master.creditTerm)) return `The ${t.name} has no credit term`
+  if (!text(master[t.location])) return `The ${t.name} has no location`
+  if (text(master.description).length > 80) return `The ${t.name} description is over 80 characters`
+  if (docType === 'purchase_invoice') {
+    if (!text(master.supplierInvoiceNo)) return 'The purchase invoice has no supplier bill number'
+    if (text(master.supplierInvoiceNo).length > 50) return 'The supplier bill number is over 50 characters'
+  }
+  if (docType === 'credit_note') {
+    if (!text(master.reason)) return 'The credit note has no reason'
+    if (text(master.reason).length > 80) return 'The reason is over 80 characters'
+    if (text(master.ourInvoiceNo).length > 50) return 'The invoice number is over 50 characters'
+  }
+  if (t.eInvoice && typeof master.submitEInvoice !== 'boolean') return `The ${t.name} does not say whether to submit an e-Invoice`
+  if (master.inclusiveTax === true) return 'Prices that include tax are not supported'
+  const lines = Array.isArray(payload.details) ? payload.details : []
+  if (lines.length < 1) return `The ${t.name} has no lines`
+  for (const [i, raw] of lines.entries()) {
+    const line = isObj(raw) ? raw : {}
+    if (t.lineAccount && !text(line.accNo)) return `Line ${i + 1} has no account`
+    if (!text(line.description)) return `Line ${i + 1} has no description`
+    if (text(line.description).length > 100) return `Line ${i + 1} description is over 100 characters`
+    const qty = line.qty
+    if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0) return `Line ${i + 1} has no quantity`
+    if (subTenThousandth(qty)) return `Line ${i + 1} quantity has more than 4 decimal places`
+    const price = typeof line.unitPrice === 'number' && Number.isFinite(line.unitPrice) ? line.unitPrice : 0
+    if (price < 0) return `Line ${i + 1} has a negative price`
+    if (subCent(price)) return `Line ${i + 1} price has more than 2 decimal places`
+    // The line amount as AutoCount will round it; price is whole cents, so the product is exact enough to round.
+    if (Math.round(qty * Math.round(price * 100)) <= 0) return `Line ${i + 1} has no amount`
+  }
+  return null
+}
+
 /** Why this document must not be sent, or null. The browser runs the same checks; this is the one that counts. */
 export function checkPayload(docType: DocType, payload: unknown): string | null {
   if (!isObj(payload)) return 'The document is empty'
   if (docType === 'journal') return checkJournal(payload)
   if (docType === 'receipt' || docType === 'payment') return checkCash(docType, payload)
   if (docType === 'knock_off') return checkKnockOff(payload)
-  return null
+  if (isTrade(docType)) return checkTrade(docType, payload)
+  return 'This document type cannot be sent'
 }
 
 const API_BASE = 'https://accounting-api.autocountcloud.com'

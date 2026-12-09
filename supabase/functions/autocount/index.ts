@@ -195,7 +195,7 @@ async function actionList(cfg: AcConfig, body: Record<string, unknown>) {
     const total = [field(m, 'netTotal'), field(m, 'netTotalDR'), field(m, 'localNetTotal'), field(m, 'localNetTotalDR'), field(m, 'total'), field(m, 'totalDR')].find(v => typeof v === 'number')
     return {
       docNo: str(field(m, 'docNo')), docDate: str(field(m, 'docDate')).slice(0, 10), description: str(field(m, 'description')),
-      party: str(field(m, 'dealWith')) || str(field(m, 'companyName')),
+      party: str(field(m, 'dealWith')) || str(field(m, 'companyName')) || str(field(m, 'debtorName')) || str(field(m, 'creditorName')),
       total: num(total), cancelled: field(m, 'cancelled') === true, ref: spec.refField ? str(field(m, spec.refField)) : '',
     }
   })

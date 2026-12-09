@@ -49,11 +49,17 @@ describe('pushOne', () => {
     expect(p.finish).toHaveBeenCalledWith('d1', 'failed_validation', { error: 'Debits (1.00) and credits (2.00) differ' }, 1)
   })
 
-  it('refuses a document type this build does not push yet', async () => {
+  it('sends an invoice to /invoice with our reference in master.ref', async () => {
     const p = ports()
-    expect(await pushOne(p, draft({ doc_type: 'invoice' }))).toBe('failed_validation')
-    expect(p.create).not.toHaveBeenCalled()
-    expect(p.finish).toHaveBeenCalledWith('d1', 'failed_validation', { error: 'Invoices cannot be sent to AutoCount from Craft OS yet' }, 1)
+    const payload = {
+      master: { docDate: '2026-12-10', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: 'C.O.D.', salesLocation: 'HQ', currencyRate: 1, description: 'x', inclusiveTax: false, submitEInvoice: false },
+      details: [{ accNo: '500-0000', description: 'Consulting', qty: 1, unitPrice: 40 }],
+    }
+    await pushOne(p, draft({ doc_type: 'invoice', payload }))
+    const [path, body] = p.create.mock.calls[0] as unknown as [string, { master: Record<string, unknown> }]
+    expect(path).toBe('/invoice')
+    expect(body.master.ref).toBe(draft().push_ref)
+    expect(body.master.docNo).toBeNull()
   })
 
   it('maps AutoCount\'s refusals', async () => {

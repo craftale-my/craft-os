@@ -15,7 +15,7 @@ describe('DOC', () => {
     expect(DOC.payment).toEqual({ path: '/payment', refField: 'docNo2', cashDocType: 'PV' })
     expect(DOC.invoice.refField).toBe('ref')
     expect(DOC.knock_off.refField).toBeNull()
-    expect(PUSHABLE).toEqual(['journal', 'receipt', 'payment', 'knock_off'])
+    expect([...PUSHABLE].sort()).toEqual(Object.keys(DOC).sort())
   })
 })
 
@@ -25,7 +25,6 @@ describe('withPushRef', () => {
     const out = withPushRef('journal', p, 'CO-0123456789abcdef0123')
     expect((out.master as Record<string, unknown>).docNo2).toBe('CO-0123456789abcdef0123')
     expect((p.master as Record<string, unknown>).docNo2).toBeUndefined()
-    expect((withPushRef('invoice', { master: {}, details: [] }, 'CO-x').master as Record<string, unknown>).ref).toBe('CO-x')
   })
 
   it('never lets a draft choose its own AutoCount number', () => {
@@ -61,10 +60,6 @@ describe('withPushRef', () => {
     })
   })
 
-  it('leaves the other document types as they were', () => {
-    expect(withPushRef('invoice', { master: { a: 1, docNo: 'X' }, details: [{ b: 2 }], extra: 3 }, 'CO-x'))
-      .toEqual({ master: { a: 1, docNo: null, ref: 'CO-x' }, details: [{ b: 2 }], extra: 3 })
-  })
 })
 
 describe('checkPayload (journal)', () => {
@@ -362,5 +357,158 @@ describe('findKnockOff / findLive', () => {
   it('still finds every other document type by its reference', () => {
     expect(findLive('receipt', [{ master: { docNo: 'OR-000001', docNo2: 'CO-r' } }], 'CO-r', {}, [])).toBe('OR-000001')
     expect(findByRef('receipt', [{ master: { docNo: 'OR-000001', docNo2: 'CO-r' } }], 'CO-r')).toBe('OR-000001')
+  })
+})
+
+// ── Plan 3: purchase invoice, quotation, invoice, credit note ───────────────
+type M = Record<string, unknown>
+const line = (over: M = {}) => ({ accNo: '500-0000', description: 'Consulting', qty: 2, unitPrice: 12.5, taxCode: '', deptNo: '', ...over })
+const invoice = (master: M = {}, details: unknown[] = [line()]) => ({
+  master: {
+    docDate: '2026-12-10', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: 'C.O.D.', salesLocation: 'HQ',
+    currencyRate: 1, description: 'December work', note: '', inclusiveTax: false, submitEInvoice: false, ...master,
+  },
+  details,
+})
+const creditNote = (master: M = {}, details: unknown[] = [line()]) => invoice({ reason: 'Price correction', ourInvoiceNo: 'I-000002', ...master }, details)
+const quotation = (master: M = {}, details: unknown[] = [{ description: 'Consulting', qty: 1, unitPrice: 55, taxCode: '', deptNo: '' }]) => ({
+  master: { docDate: '2026-12-10', debtorCode: '', debtorName: 'A prospect', creditTerm: 'C.O.D.', salesLocation: 'HQ', currencyRate: 1, description: 'Offer', note: '', inclusiveTax: false, ...master },
+  details,
+})
+const bill = (master: M = {}, details: unknown[] = [line({ accNo: '610-0000' })]) => ({
+  master: {
+    docDate: '2026-12-10', creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: 'C.O.D.', purchaseLocation: 'HQ',
+    currencyRate: 1, description: 'Beans', note: '', inclusiveTax: false, supplierInvoiceNo: 'SUP-1', ...master,
+  },
+  details,
+})
+
+describe('withPushRef (purchase and sales)', () => {
+  it('sends an invoice built from an allow-list', () => {
+    const payload = { ...invoice({ docNo: 'I-9', ref: 'mine', cancelled: true, paymentAmt: 5, supplierInvoiceNo: 'no', reason: 'no' }, [line({ productCode: 'P1', discount: '10%', taxCode: 'SV-8' })]), extra: 1, saveApprove: true }
+    expect(withPushRef('invoice', payload, 'CO-abc')).toEqual({
+      master: {
+        docDate: '2026-12-10', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: 'C.O.D.', salesLocation: 'HQ',
+        currencyRate: 1, description: 'December work', note: '', inclusiveTax: false, submitEInvoice: false, docNo: null, ref: 'CO-abc',
+      },
+      details: [{ accNo: '500-0000', description: 'Consulting', qty: 2, unitPrice: 12.5, taxCode: 'SV-8', deptNo: null }],
+      autoFillOption: { accNo: false, taxCode: false, tariffCode: false, localTotalCost: false },
+      saveApprove: null,
+    })
+  })
+
+  it('sends a credit note with its reason and the invoice it credits', () => {
+    const out = withPushRef('credit_note', creditNote(), 'CO-abc')
+    expect(out.master).toEqual({
+      docDate: '2026-12-10', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: 'C.O.D.', salesLocation: 'HQ',
+      currencyRate: 1, description: 'December work', note: '', inclusiveTax: false, submitEInvoice: false,
+      reason: 'Price correction', ourInvoiceNo: 'I-000002', docNo: null, ref: 'CO-abc',
+    })
+    expect(out.details).toEqual([{ accNo: '500-0000', description: 'Consulting', qty: 2, unitPrice: 12.5, taxCode: null, deptNo: null }])
+    expect(out.autoFillOption).toEqual({ accNo: false, taxCode: false, tariffCode: false, unitCost: false })
+  })
+
+  it('sends a quotation without accounts, e-Invoice or a blank customer code', () => {
+    const out = withPushRef('quotation', quotation({ submitEInvoice: true }, [{ accNo: '500-0000', description: 'Consulting', qty: 1, unitPrice: 55, taxCode: '', deptNo: 'D1' }]), 'CO-abc')
+    expect(out).toEqual({
+      master: {
+        docDate: '2026-12-10', debtorCode: null, debtorName: 'A prospect', creditTerm: 'C.O.D.', salesLocation: 'HQ',
+        currencyRate: 1, description: 'Offer', note: '', inclusiveTax: false, docNo: null, ref: 'CO-abc',
+      },
+      details: [{ description: 'Consulting', qty: 1, unitPrice: 55, taxCode: null, deptNo: 'D1' }],
+      autoFillOption: { taxCode: false },
+      saveApprove: null,
+    })
+  })
+
+  it('sends a purchase invoice with the supplier\'s bill number and no sales fields', () => {
+    const out = withPushRef('purchase_invoice', bill({ debtorCode: 'x', salesLocation: 'x', submitEInvoice: true }), 'CO-abc')
+    expect(out).toEqual({
+      master: {
+        docDate: '2026-12-10', creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: 'C.O.D.', purchaseLocation: 'HQ',
+        currencyRate: 1, description: 'Beans', note: '', inclusiveTax: false, supplierInvoiceNo: 'SUP-1', docNo: null, ref: 'CO-abc',
+      },
+      details: [{ accNo: '610-0000', description: 'Consulting', qty: 2, unitPrice: 12.5, taxCode: null, deptNo: null }],
+      autoFillOption: { accNo: false, taxCode: false, tariffCode: false },
+      saveApprove: null,
+    })
+  })
+
+  it('never lets one of them choose its own AutoCount number or reference', () => {
+    for (const t of ['invoice', 'credit_note', 'quotation', 'purchase_invoice'] as const) {
+      const m = withPushRef(t, { master: { docNo: 'X-1', ref: 'theirs' }, details: [] }, 'CO-ours').master as M
+      expect([m.docNo, m.ref]).toEqual([null, 'CO-ours'])
+    }
+  })
+})
+
+describe('checkPayload (purchase and sales)', () => {
+  it('accepts a good document of each type', () => {
+    expect(checkPayload('invoice', invoice())).toBeNull()
+    expect(checkPayload('credit_note', creditNote())).toBeNull()
+    expect(checkPayload('credit_note', creditNote({ ourInvoiceNo: '' }))).toBeNull()
+    expect(checkPayload('quotation', quotation())).toBeNull()
+    expect(checkPayload('purchase_invoice', bill())).toBeNull()
+    expect(checkPayload('invoice', invoice({}, [line({ qty: 0.3333, unitPrice: 9.99 })]))).toBeNull()
+  })
+
+  it('refuses a bad master', () => {
+    expect(checkPayload('invoice', invoice({ docDate: '' }))).toBe('The invoice has no date')
+    expect(checkPayload('invoice', invoice({ currencyRate: 4.2 }))).toBe('The invoice must be in MYR at rate 1')
+    expect(checkPayload('invoice', invoice({ debtorCode: ' ' }))).toBe('The invoice has no customer')
+    expect(checkPayload('credit_note', creditNote({ debtorCode: '' }))).toBe('The credit note has no customer')
+    expect(checkPayload('purchase_invoice', bill({ creditorCode: '' }))).toBe('The purchase invoice has no supplier')
+    expect(checkPayload('quotation', quotation({ debtorName: '' }))).toBe('The quotation has no customer name')
+    expect(checkPayload('purchase_invoice', bill({ creditorName: '' }))).toBe('The purchase invoice has no supplier name')
+    expect(checkPayload('invoice', invoice({ debtorName: 'x'.repeat(101) }))).toBe('The name is over 100 characters')
+    expect(checkPayload('invoice', invoice({ creditTerm: '' }))).toBe('The invoice has no credit term')
+    expect(checkPayload('invoice', invoice({ salesLocation: '' }))).toBe('The invoice has no location')
+    expect(checkPayload('purchase_invoice', bill({ purchaseLocation: '' }))).toBe('The purchase invoice has no location')
+    expect(checkPayload('quotation', quotation({ description: 'x'.repeat(81) }))).toBe('The quotation description is over 80 characters')
+    expect(checkPayload('invoice', invoice({ inclusiveTax: true }))).toBe('Prices that include tax are not supported')
+  })
+
+  it('refuses what is wrong with one type only', () => {
+    expect(checkPayload('purchase_invoice', bill({ supplierInvoiceNo: ' ' }))).toBe('The purchase invoice has no supplier bill number')
+    expect(checkPayload('purchase_invoice', bill({ supplierInvoiceNo: 'x'.repeat(51) }))).toBe('The supplier bill number is over 50 characters')
+    expect(checkPayload('credit_note', creditNote({ reason: '' }))).toBe('The credit note has no reason')
+    expect(checkPayload('credit_note', creditNote({ reason: 'x'.repeat(81) }))).toBe('The reason is over 80 characters')
+    expect(checkPayload('credit_note', creditNote({ ourInvoiceNo: 'x'.repeat(51) }))).toBe('The invoice number is over 50 characters')
+    expect(checkPayload('invoice', invoice({ submitEInvoice: undefined }))).toBe('The invoice does not say whether to submit an e-Invoice')
+    expect(checkPayload('credit_note', creditNote({ submitEInvoice: 'yes' }))).toBe('The credit note does not say whether to submit an e-Invoice')
+    expect(checkPayload('quotation', quotation({ submitEInvoice: undefined }))).toBeNull()
+  })
+
+  it('refuses bad lines', () => {
+    expect(checkPayload('invoice', invoice({}, []))).toBe('The invoice has no lines')
+    expect(checkPayload('invoice', invoice({}, [line(), line({ accNo: '' })]))).toBe('Line 2 has no account')
+    expect(checkPayload('quotation', quotation({}, [{ description: 'x', qty: 1, unitPrice: 1 }]))).toBeNull()
+    expect(checkPayload('invoice', invoice({}, [line({ description: ' ' })]))).toBe('Line 1 has no description')
+    expect(checkPayload('invoice', invoice({}, [line({ description: 'x'.repeat(101) })]))).toBe('Line 1 description is over 100 characters')
+    expect(checkPayload('invoice', invoice({}, [line({ qty: 0 })]))).toBe('Line 1 has no quantity')
+    expect(checkPayload('invoice', invoice({}, [line({ qty: '2' })]))).toBe('Line 1 has no quantity')
+    expect(checkPayload('invoice', invoice({}, [line({ qty: -1 })]))).toBe('Line 1 has no quantity')
+    expect(checkPayload('invoice', invoice({}, [line({ qty: 1.00001 })]))).toBe('Line 1 quantity has more than 4 decimal places')
+    expect(checkPayload('invoice', invoice({}, [line({ unitPrice: -1 })]))).toBe('Line 1 has a negative price')
+    expect(checkPayload('invoice', invoice({}, [line({ unitPrice: 1.005 })]))).toBe('Line 1 price has more than 2 decimal places')
+    expect(checkPayload('invoice', invoice({}, [line({ unitPrice: 0 })]))).toBe('Line 1 has no amount')
+    expect(checkPayload('invoice', invoice({}, [line({ unitPrice: '5' })]))).toBe('Line 1 has no amount')
+    expect(checkPayload('invoice', invoice({}, [line({ qty: 0.0001, unitPrice: 0.01 })]))).toBe('Line 1 has no amount')
+  })
+})
+
+describe('finding a purchase or sales document again', () => {
+  it('searches without a cash type or an account filter', () => {
+    expect(listingBody('invoice', 2, '2026-12-08T00:00:00.000Z', invoice())).toEqual({ page: 2, filter: { createdDate: { from: '2026-12-08T00:00:00.000Z' } } })
+  })
+
+  it('matches on master.ref and skips a cancelled document', () => {
+    const rows = [
+      { master: { docNo: 'I-000007', ref: 'CO-abc', cancelled: true } },
+      { master: { docNo: 'I-000008', ref: 'CO-other', cancelled: false } },
+      { master: { docNo: 'I-000009', ref: 'CO-abc', cancelled: false } },
+    ]
+    expect(findLive('invoice', rows, 'CO-abc', invoice(), [])).toBe('I-000009')
+    expect(findLive('purchase_invoice', rows, 'CO-none', bill(), [])).toBeNull()
   })
 })
