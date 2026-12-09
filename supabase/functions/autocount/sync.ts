@@ -84,12 +84,18 @@ export async function syncKind(ports: SyncPorts, kind: SyncKind, nowIso: string)
     const data = field(r.body, 'data')
     if (!Array.isArray(data)) throw new Error('unexpected listing reply')
     const rows = data
-    const mapped: MasterRow[] = rows
+    const coded = rows
       .map(row => ({
         kind, code: src.code(row), name: src.name(row), is_active: src.active ? src.active(row) : true,
         source: 'autocount' as const, raw: row, synced_at: nowIso,
       }))
       .filter(m => m.code !== '')
+    // A page of rows where none has a code means the reply shape changed: never go on to retire everything.
+    if (rows.length > 0 && coded.length === 0) throw new Error('no usable rows in the listing reply')
+    // Postgres cannot upsert one code twice in a statement: keep the last occurrence, in order of last appearance.
+    const byCode = new Map<string, MasterRow>()
+    for (const m of coded) { byCode.delete(m.code); byCode.set(m.code, m) }
+    const mapped = [...byCode.values()]
     if (mapped.length) await ports.upsert(mapped)
     count += mapped.length
     seen += rows.length

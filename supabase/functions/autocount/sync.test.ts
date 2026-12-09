@@ -78,6 +78,22 @@ describe('syncKind', () => {
     expect(p.retire).not.toHaveBeenCalled()
   })
 
+  it('fails when a page has rows but none maps to a code, and retires nothing', async () => {
+    const p = ports(async () => page([{ somethingElse: 1 }]))
+    await expect(syncKind(p, 'account', NOW)).rejects.toThrow('no usable rows in the listing reply')
+    expect(p.upsert).not.toHaveBeenCalled()
+    expect(p.retire).not.toHaveBeenCalled()
+  })
+
+  it('keeps the last row of a code that appears twice in one page', async () => {
+    const p = ports(async () => page([
+      { deptNo: 'A', description: 'first' }, { deptNo: 'B', description: 'b' }, { deptNo: 'A', description: 'second' },
+    ]))
+    expect(await syncKind(p, 'department', NOW)).toBe(2)
+    expect(p.upsert).toHaveBeenCalledTimes(1)
+    expect(p.saved.map(r => [r.code, r.name])).toEqual([['B', 'b'], ['A', 'second']])
+  })
+
   it('retires nothing when AutoCount refuses, so a bad key cannot empty the lists', async () => {
     const p = ports(async (): Promise<AcReply> => ({ kind: 'auth', message: '401 Unauthorized.' }))
     await expect(syncKind(p, 'creditor', NOW)).rejects.toThrow('401 Unauthorized.')
