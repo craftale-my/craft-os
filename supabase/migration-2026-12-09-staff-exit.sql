@@ -60,12 +60,13 @@ begin
     return null;
   end if;
 
-  -- Leave put on the schedule wrote an on_leave attendance row; remove the
-  -- ones nobody has clocked against.
+  -- Leave put on the schedule wrote an attendance row (on_leave, or
+  -- public_holiday for a holiday day off); remove the ones nobody has
+  -- clocked against. Same test as the app's shouldClearLeaveAttendance().
   delete from attendance
    where staff_id = new.id
      and date > new.last_working_date and date >= v_today
-     and status = 'on_leave' and clock_in is null;
+     and status in ('on_leave','public_holiday') and clock_in is null;
 
   -- A row an attendance record points at (attendance.scheduled_shift_id)
   -- stays: something already happened on that day.
@@ -166,14 +167,14 @@ begin
 
   v_status := case when p_last_working_date <= v_today then 'resigned' else 'active' end;
 
-  -- Same rows staff_exit_clear_schedule() removes; the on_leave attendance
-  -- rows it deletes first are the only ones that can point at them untouched.
+  -- Same rows staff_exit_clear_schedule() removes: the untouched leave
+  -- attendance rows it deletes first do not hold a schedule row back.
   select count(*) into v_cleared from scheduled_shifts ss
    where ss.staff_id = p_staff_id
      and ss.date > p_last_working_date and ss.date >= v_today
      and not exists (select 1 from attendance a
                       where a.scheduled_shift_id = ss.id
-                        and not (a.status = 'on_leave' and a.clock_in is null));
+                        and not (a.status in ('on_leave','public_holiday') and a.clock_in is null));
 
   update staff
      set last_working_date = p_last_working_date, status = v_status

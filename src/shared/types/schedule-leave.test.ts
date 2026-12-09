@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, phDayLabel } from './index'
+import { shouldClearLeaveAttendance, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, weekStartOf, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, phDayLabel, PH_OFF_LABEL, holidayFor, holidayOn, leaveAttendanceStatus, isAutoPhCredit } from './index'
 
 describe('shouldClearLeaveAttendance', () => {
   it('returns false when there is no attendance row', () => {
@@ -146,5 +146,63 @@ describe('phDayLabel', () => {
 
   it('marks days saved before credits were linked', () => {
     expect(phDayLabel(null)).toBe('PH Replacement · no credit linked')
+  })
+})
+
+describe('public holiday day off (ph_off)', () => {
+  const HOLS = [
+    { id: 'h1', date: '2027-02-01', name: 'Federal Territory Day', branch_ids: ['kl-1', 'kl-2'] },
+    { id: 'h2', date: '2027-05-01', name: 'Labour Day', branch_ids: ['kl-1', 'kl-2', 'sel-1'] },
+  ]
+
+  it('labels ph_off as the holiday itself, not a replacement', () => {
+    expect(PH_OFF_LABEL).toBe('Public Holiday')
+    expect(SCHEDULE_LEAVE_LABELS.ph_off).toBe('Public Holiday')
+    expect(SCHEDULE_LEAVE_LABELS.public_holiday).toBe('Public Holiday Replacement')
+  })
+
+  it('keeps ph_off out of the always-offered leave options', () => {
+    expect(SCHEDULE_LEAVE_OPTIONS.map(o => o.type)).not.toContain('ph_off')
+  })
+
+  it('finds the holiday for a staff member outlet', () => {
+    expect(holidayFor(HOLS, '2027-02-01', 'kl-1')?.name).toBe('Federal Territory Day')
+  })
+
+  it('finds none when the holiday does not list that outlet', () => {
+    expect(holidayFor(HOLS, '2027-02-01', 'sel-1')).toBeNull()
+  })
+
+  it('finds none on a normal day or without an outlet', () => {
+    expect(holidayFor(HOLS, '2027-02-02', 'kl-1')).toBeNull()
+    expect(holidayFor(HOLS, '2027-05-01', null)).toBeNull()
+  })
+
+  it('holidayOn ignores the outlet', () => {
+    expect(holidayOn(HOLS, '2027-02-01')?.id).toBe('h1')
+    expect(holidayOn(HOLS, '2027-02-02')).toBeNull()
+  })
+
+  it('writes public_holiday attendance for ph_off and on_leave for other leave', () => {
+    expect(leaveAttendanceStatus('ph_off')).toBe('public_holiday')
+    expect(leaveAttendanceStatus('medical')).toBe('on_leave')
+    expect(leaveAttendanceStatus('public_holiday')).toBe('on_leave')
+  })
+
+  it('clears a pristine public_holiday attendance row too', () => {
+    expect(shouldClearLeaveAttendance({ status: 'public_holiday', clock_in: null })).toBe(true)
+    expect(shouldClearLeaveAttendance({ status: 'public_holiday', clock_in: '2027-05-01T01:00:00Z' })).toBe(false)
+  })
+})
+
+describe('isAutoPhCredit', () => {
+  it('is true for credits the daily job granted', () => {
+    expect(isAutoPhCredit({ grant_source: 'worked' })).toBe(true)
+    expect(isAutoPhCredit({ grant_source: 'rest_day' })).toBe(true)
+  })
+
+  it('is false for manual and legacy credits', () => {
+    expect(isAutoPhCredit({ grant_source: 'manual' })).toBe(false)
+    expect(isAutoPhCredit({})).toBe(false)
   })
 })
