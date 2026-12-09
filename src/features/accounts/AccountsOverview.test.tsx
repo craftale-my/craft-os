@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
 const api = vi.hoisted(() => ({ fetchDrafts: vi.fn() }))
@@ -21,5 +21,14 @@ describe('AccountsOverviewPage', () => {
     expect(links).toContain('/accounts/documents?show=failed')
     expect(links).toContain('/accounts/receipts/new')
     expect(links).toContain('/accounts/payments/new')
+  })
+
+  it('starts an invoice or a purchase invoice from the overview', async () => {
+    api.fetchDrafts.mockResolvedValue([])
+    render(<MemoryRouter><AccountsOverviewPage /></MemoryRouter>)
+    await waitFor(() => expect(api.fetchDrafts).toHaveBeenCalled())
+    expect(screen.getByRole('link', { name: 'New invoice' }).getAttribute('href')).toBe('/accounts/invoices/new')
+    expect(screen.getByRole('link', { name: 'New purchase invoice' }).getAttribute('href')).toBe('/accounts/bills/new')
+    for (const name of ['New receipt', 'New payment', 'New journal entry']) expect(screen.getByRole('link', { name })).toBeTruthy()
   })
 })

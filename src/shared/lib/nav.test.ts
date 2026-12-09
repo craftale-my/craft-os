@@ -99,9 +99,9 @@ describe('visibleNav', () => {
       const g = visibleNav(can).find(e => e.id === 'accounts')
       return g && isGroup(g) ? g.children.map(c => c.id) : []
     }
-    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs'])
+    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-bills', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs'])
     expect(pages(canWith('accounts_approve'))).toEqual(['acc-approvals', 'acc-settings'])
-    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-approvals', 'acc-settings'])
+    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-bills', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-approvals', 'acc-settings'])
   })
 
   it('highlights the deepest Accounts page', () => {
@@ -112,6 +112,19 @@ describe('visibleNav', () => {
     expect(activeEntry(nav, '/accounts/receipts/new')).toEqual({ leafId: 'acc-receipts', groupId: 'accounts' })
     expect(activeEntry(nav, '/accounts/knockoffs/new')).toEqual({ leafId: 'acc-knockoffs', groupId: 'accounts' })
     expect(activeEntry(nav, '/accounts/documents')).toEqual({ leafId: 'acc-overview', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/invoices/new')).toEqual({ leafId: 'acc-invoices', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/quotations/q1')).toEqual({ leafId: 'acc-quotations', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/credit-notes')).toEqual({ leafId: 'acc-credit-notes', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/bills/new')).toEqual({ leafId: 'acc-bills', groupId: 'accounts' })
+  })
+
+  it('names the purchase and sales pages and sends them to their lists', () => {
+    const g = NAV.find(e => e.id === 'accounts')
+    const leaf = (id: string) => (g && isGroup(g) ? g.children.find(c => c.id === id) : undefined)
+    expect(leaf('acc-invoices')).toMatchObject({ label: 'Invoices', to: '/accounts/invoices', cap: 'accounts_entry' })
+    expect(leaf('acc-quotations')).toMatchObject({ label: 'Quotations', to: '/accounts/quotations', cap: 'accounts_entry' })
+    expect(leaf('acc-credit-notes')).toMatchObject({ label: 'Credit Notes', to: '/accounts/credit-notes', cap: 'accounts_entry' })
+    expect(leaf('acc-bills')).toMatchObject({ label: 'Purchase Invoices', to: '/accounts/bills', cap: 'accounts_entry' })
   })
 })
 

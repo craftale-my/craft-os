@@ -97,7 +97,7 @@ Rules shared by browser, SQL and function:
 | `supabase/functions/autocount/documents.ts` (+ test) | modify | Bodies and checks for the four types; `PUSHABLE` |
 | `supabase/functions/autocount/index.ts` | modify | `party` on live rows of the four types |
 | `src/features/accounts/trade.ts` (+ test) | create | Form model for the four types |
-| `src/features/accounts/attachments.ts`, `Attachments.tsx` (+ test) | create | Storage calls; the files block |
+| `src/features/accounts/attachmentsApi.ts`, `Attachments.tsx` (+ tests) | create | Storage calls; the files block |
 | `src/features/accounts/TradeForm.tsx` (+ test) | create | The page for all four types |
 | `src/features/accounts/TradeList.tsx` | create | Four list pages |
 | `src/features/accounts/docs.ts`, `DraftSummary.tsx`, `AccountsOverview.tsx`, `accountsApi.ts` (+ tests) | modify | Paths, approver's view, buttons |
@@ -173,11 +173,11 @@ Rules shared by browser, SQL and function:
 ### Task 4: Attachments
 
 **Files:**
-- Create: `src/features/accounts/attachments.ts`, `Attachments.tsx`, `Attachments.test.tsx`
+- Create: `src/features/accounts/attachmentsApi.ts` (not `attachments.ts`: it would collide with `Attachments.tsx` on a case-insensitive disk), `attachmentsApi.test.ts`, `Attachments.tsx`, `Attachments.test.tsx`
 
 **Interfaces:**
 - Consumes: Task 1's table and bucket.
-- Produces (`attachments.ts`): `interface Attachment { id; draft_id; path; file_name; mime_type; size_bytes; created_at }`, `ATTACH_MAX_BYTES = 10 * 1024 * 1024`, `ATTACH_TYPES` (the five MIME types), `fileProblem(file): string | null` (`<name> is not a photo or PDF`, `<name> is over 10 MB`), `fetchAttachments(draftId)`, `uploadAttachment(draftId, file)` (path `<draftId>/<random uuid>.<ext>`; uploads to the bucket, then inserts the row; if the row insert fails the object is removed), `removeAttachment(a)` (row first, then object), `attachmentUrl(a)` (signed URL, 60 seconds).
+- Produces (`attachmentsApi.ts`): `interface Attachment { id; draft_id; path; file_name; mime_type; size_bytes; created_at }`, `ATTACH_MAX_BYTES = 10 * 1024 * 1024`, `ATTACH_TYPES` (the five MIME types), `fileProblem(file): string | null` (`<name> is not a photo or PDF`, `<name> is over 10 MB`), `fetchAttachments(draftId)`, `uploadAttachment(draftId, file)` (path `<draftId>/<random uuid>.<ext>`; uploads to the bucket, then inserts the row; if the row insert fails the object is removed), `removeAttachment(a)` (row first, then object), `attachmentUrl(a)` (signed URL, 60 seconds).
 - Produces (`Attachments.tsx`): `Attachments({ draftId, editable, beforeUpload }: { draftId: string; editable: boolean; beforeUpload?: () => Promise<boolean> })`. Heading `Files`; each file is a button `Open <file name>` with its size; when `editable`, a `Remove <file name>` button per file and a file input labelled `Add a photo or PDF` (`accept="image/*,application/pdf"`, multiple). `beforeUpload` runs first (the form uses it to save the draft so the row exists) and a `false` answer cancels the upload. Errors show inline (`role="alert"`). With no files and not editable it renders nothing.
 - Tests (API module mocked): lists files; hides add and remove when not editable; refuses a `.zip` with the message and uploads nothing; calls `beforeUpload` before `uploadAttachment`; a failed upload shows its message.
 

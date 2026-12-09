@@ -66,6 +66,8 @@ import CashFormPage from './features/accounts/CashForm'
 import KnockOffFormPage from './features/accounts/KnockOffForm'
 import { AllDocumentsPage, KnockOffListPage, PaymentListPage, ReceiptListPage } from './features/accounts/CashList'
 import AccountsSettingsPage from './features/accounts/AccountsSettings'
+import TradeFormPage from './features/accounts/TradeForm'
+import { BillListPage, CreditNoteListPage, InvoiceListPage, QuotationListPage } from './features/accounts/TradeList'
 
 function AppLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
@@ -369,6 +371,18 @@ function AppRoutes() {
       <Route path="/accounts/payments" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PaymentListPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/payments/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="payment" /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/payments/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="payment" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/invoices" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><InvoiceListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/invoices/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="invoice" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/invoices/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="invoice" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/quotations" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><QuotationListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/quotations/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="quotation" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/quotations/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="quotation" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/credit-notes" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CreditNoteListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/credit-notes/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="credit_note" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/credit-notes/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="credit_note" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/bills" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><BillListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/bills/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_invoice" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/bills/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_invoice" /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffListPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />

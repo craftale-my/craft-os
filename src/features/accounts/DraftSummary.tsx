@@ -1,4 +1,6 @@
+import { Attachments } from './Attachments'
 import { formatCents } from './journal'
+import { TRADE_WORDS, type TradeKind } from './trade'
 import type { AcDraft } from './types'
 
 type Row = Record<string, unknown>
@@ -8,6 +10,9 @@ const rows = (v: unknown) => (Array.isArray(v) ? v as Row[] : [])
 const money = (v: unknown) => formatCents(Math.round(num(v) * 100))
 
 const TD = 'py-1.5 pr-3'
+const isTrade = (t: string): t is TradeKind => t in TRADE_WORDS
+// Whole numbers until the last step, as trade.ts and SQL's round() do.
+const lineCents = (l: Row) => Math.round((Math.round(num(l.qty) * 10000) * Math.round(num(l.unitPrice) * 100)) / 10000)
 
 /** A line's description with its department and tax code underneath when it has them. */
 function LineText({ l }: { l: Row }) {
@@ -80,6 +85,45 @@ export function DraftSummary({ d }: { d: AcDraft }) {
             </tr>
           ))}
         </tbody></table>
+      </div>
+    )
+  }
+
+  if (isTrade(d.doc_type)) {
+    const w = TRADE_WORDS[d.doc_type]
+    const supplier = w.partyKind === 'creditor'
+    const code = text(supplier ? master.creditorCode : master.debtorCode)
+    const term = text(master.creditTerm)
+    const location = text(supplier ? master.purchaseLocation : master.salesLocation)
+    return (
+      <div className="mt-3">
+        <p className="text-xs text-brown-muted">
+          {`${supplier ? 'From' : 'To'} ${text(supplier ? master.creditorName : master.debtorName)}`}{code ? ` · ${code}` : ''}
+          {term ? ` · credit term ${term}` : <span className="text-bad">{' · credit term missing'}</span>}
+          {location ? ` · location ${location}` : <span className="text-bad">{' · location missing'}</span>}
+        </p>
+        {d.doc_type === 'purchase_invoice' && <p className="text-sm text-brown-dark mt-1">{`Supplier bill ${text(master.supplierInvoiceNo)}`}</p>}
+        {d.doc_type === 'credit_note' && <p className="text-sm text-brown-dark mt-1">{`Reason: ${text(master.reason)}`}</p>}
+        {d.doc_type === 'credit_note' && text(master.ourInvoiceNo) && <p className="text-xs text-brown-muted">{`Credits ${text(master.ourInvoiceNo)}`}</p>}
+        {w.eInvoice && (master.submitEInvoice === true
+          ? <p className="text-sm font-medium text-brown-dark mt-1">e-Invoice: will be submitted to LHDN</p>
+          : <p className="text-xs text-brown-muted mt-1">e-Invoice: not submitted</p>)}
+        {memo && <p className="text-sm text-brown-dark whitespace-pre-line mt-1">{memo}</p>}
+        <table className="w-full text-sm mt-2"><tbody>
+          {lines.map((l, i) => (
+            <tr key={i} className="border-t border-border-mid/60">
+              {w.hasAccount && <td className={`${TD} w-32 font-mono text-xs`}>{text(l.accNo)}</td>}
+              <td className={`${TD} text-brown-muted`}><LineText l={l} /></td>
+              <td className={`${TD} w-36 text-right text-brown-muted`}>{`${num(l.qty)} × ${money(l.unitPrice)}`}</td>
+              <td className="py-1.5 w-28 text-right">{formatCents(lineCents(l))}</td>
+            </tr>
+          ))}
+          <tr className="border-t border-border-mid">
+            <td className={`${TD} text-xs text-brown-muted`} colSpan={w.hasAccount ? 3 : 2}>Total before tax</td>
+            <td className="py-1.5 w-28 text-right font-medium">{formatCents(lines.reduce((n, l) => n + lineCents(l), 0))}</td>
+          </tr>
+        </tbody></table>
+        <Attachments draftId={d.id} editable={false} plain />
       </div>
     )
   }

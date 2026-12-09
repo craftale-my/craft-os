@@ -14,6 +14,8 @@ const api = vi.hoisted(() => ({
   callAutocount: vi.fn(),
 }))
 vi.mock('./accountsApi', () => api)
+// DraftSummary shows a draft's files; this test is not about them and must not need a Supabase client.
+vi.mock('./attachmentsApi', () => ({ fetchAttachments: async () => [], attachmentUrl: async () => '' }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'owner' } }) }))
 
 import ApprovalsPage from './Approvals'

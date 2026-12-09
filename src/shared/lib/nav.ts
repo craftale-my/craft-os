@@ -114,6 +114,10 @@ export const NAV: NavEntry[] = [
     desc: 'Accounting documents on AutoCount',
     children: [
       { id: 'acc-overview',  label: 'Overview',  to: '/accounts',           cap: 'accounts_entry' },
+      { id: 'acc-invoices',  label: 'Invoices',  to: '/accounts/invoices',  cap: 'accounts_entry' },
+      { id: 'acc-quotations', label: 'Quotations', to: '/accounts/quotations', cap: 'accounts_entry' },
+      { id: 'acc-credit-notes', label: 'Credit Notes', to: '/accounts/credit-notes', cap: 'accounts_entry' },
+      { id: 'acc-bills',     label: 'Purchase Invoices', to: '/accounts/bills', cap: 'accounts_entry' },
       { id: 'acc-receipts',  label: 'Receipts',  to: '/accounts/receipts',  cap: 'accounts_entry' },
       { id: 'acc-payments',  label: 'Payments',  to: '/accounts/payments',  cap: 'accounts_entry' },
       { id: 'acc-journal',   label: 'Journal',   to: '/accounts/journal',   cap: 'accounts_entry' },

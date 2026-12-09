@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
+
+const files = vi.hoisted(() => ({ fetchAttachments: vi.fn() }))
+vi.mock('../../shared/lib/supabase', () => ({ supabase: {} }))
+vi.mock('./attachmentsApi', async (original) => ({ ...(await original<typeof import('./attachmentsApi')>()), ...files }))
+
 import { DraftSummary } from './DraftSummary'
 import type { AcDraft } from './types'
 
-afterEach(cleanup)
+beforeEach(() => { files.fetchAttachments.mockResolvedValue([]) })
+afterEach(() => { cleanup(); vi.clearAllMocks() })
 const d = (over: Partial<AcDraft>) => ({ id: 'x', doc_type: 'journal', party_code: null, parent_id: null, payload: {}, ...over }) as AcDraft
 
 describe('DraftSummary', () => {
@@ -52,5 +58,65 @@ describe('DraftSummary', () => {
     expect(screen.getByText('Dept KITCHEN')).toBeTruthy()
     expect(screen.getByText('Tax SV-8')).toBeTruthy()
     expect(screen.getAllByText('100.00')).toHaveLength(2)
+  })
+
+  it('shows a purchase invoice\'s supplier, bill number, lines, total and files', async () => {
+    files.fetchAttachments.mockResolvedValue([{ id: 'a1', draft_id: 'x', path: 'x/1.pdf', file_name: 'bill.pdf', mime_type: 'application/pdf', size_bytes: 2048, created_at: '' }])
+    render(<DraftSummary d={d({ doc_type: 'purchase_invoice', party_code: '400-T001', payload: {
+      master: { creditorCode: '400-T001', creditorName: 'Supplier One', purchaseLocation: 'HQ', creditTerm: 'C.O.D.', supplierInvoiceNo: 'SUP-1', note: 'Urgent' },
+      details: [{ accNo: '610-0000', description: 'Beans', qty: 2, unitPrice: 12.5, taxCode: 'SV-8', deptNo: '' }, { accNo: '610-0000', description: 'Milk', qty: 3, unitPrice: 33.33 }],
+    } })} />)
+    expect(screen.getByText('From Supplier One · 400-T001 · credit term C.O.D. · location HQ')).toBeTruthy()
+    expect(screen.getByText('Supplier bill SUP-1')).toBeTruthy()
+    expect(screen.getByText('Urgent')).toBeTruthy()
+    expect(screen.getAllByText('610-0000')).toHaveLength(2)
+    expect(screen.getByText('2 × 12.50')).toBeTruthy()
+    expect(screen.getByText('25.00')).toBeTruthy()
+    expect(screen.getByText('Tax SV-8')).toBeTruthy()
+    expect(screen.getByText('3 × 33.33')).toBeTruthy()
+    expect(screen.getByText('99.99')).toBeTruthy()
+    expect(screen.getByText('Total before tax')).toBeTruthy()
+    expect(screen.getByText('124.99')).toBeTruthy()
+    expect(screen.queryByText(/e-Invoice/)).toBeNull()
+    expect(await screen.findByRole('button', { name: 'Open bill.pdf' })).toBeTruthy()
+    expect(files.fetchAttachments).toHaveBeenCalledWith('x')
+    expect(screen.queryByLabelText('Add a photo or PDF')).toBeNull()
+  })
+
+  it('tells the approver when an invoice goes to LHDN', () => {
+    const invoice = (submitEInvoice: boolean) => d({ doc_type: 'invoice', party_code: '300-T001', payload: {
+      master: { debtorCode: '300-T001', debtorName: 'Customer One', salesLocation: 'HQ', creditTerm: 'C.O.D.', submitEInvoice },
+      details: [{ accNo: '500-0000', description: 'Coffee service', qty: 1, unitPrice: 40 }],
+    } })
+    render(<DraftSummary d={invoice(true)} />)
+    expect(screen.getByText('To Customer One · 300-T001 · credit term C.O.D. · location HQ')).toBeTruthy()
+    expect(screen.getByText('e-Invoice: will be submitted to LHDN')).toBeTruthy()
+    expect(screen.getByText('500-0000')).toBeTruthy()
+    cleanup()
+    render(<DraftSummary d={invoice(false)} />)
+    expect(screen.getByText('e-Invoice: not submitted')).toBeTruthy()
+  })
+
+  it('shows a credit note\'s reason and the invoice it credits', () => {
+    render(<DraftSummary d={d({ doc_type: 'credit_note', party_code: '300-T001', payload: {
+      master: { debtorCode: '300-T001', debtorName: 'Customer One', salesLocation: 'HQ', creditTerm: 'C.O.D.', reason: 'Returned goods', ourInvoiceNo: 'I-000002', submitEInvoice: false },
+      details: [{ accNo: '500-0000', description: 'Price correction', qty: 1, unitPrice: 5 }],
+    } })} />)
+    expect(screen.getByText('Reason: Returned goods')).toBeTruthy()
+    expect(screen.getByText('Credits I-000002')).toBeTruthy()
+    expect(screen.getByText('e-Invoice: not submitted')).toBeTruthy()
+    expect(screen.getAllByText('5.00')).toHaveLength(2)
+  })
+
+  it('shows a quotation without accounts, to a prospect without a code', () => {
+    render(<DraftSummary d={d({ doc_type: 'quotation', payload: {
+      master: { debtorCode: '', debtorName: 'Prospect Sdn Bhd', salesLocation: 'HQ', creditTerm: 'C.O.D.' },
+      details: [{ description: 'Setup', qty: 1.5, unitPrice: 55 }],
+    } })} />)
+    expect(screen.getByText('To Prospect Sdn Bhd · credit term C.O.D. · location HQ')).toBeTruthy()
+    expect(screen.getByText('1.5 × 55.00')).toBeTruthy()
+    expect(screen.getAllByText('82.50')).toHaveLength(2)
+    expect(screen.queryByText(/e-Invoice/)).toBeNull()
+    expect(screen.queryByText(/^Credits/)).toBeNull()
   })
 })

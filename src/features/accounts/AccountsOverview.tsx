@@ -29,6 +29,8 @@ export default function AccountsOverviewPage() {
     <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader eyebrow="Accounts" title="Overview" subtitle="Documents entered here are approved, then posted to AutoCount"
         actions={<>
+          <ButtonLink to="/accounts/invoices/new" variant="secondary">New invoice</ButtonLink>
+          <ButtonLink to="/accounts/bills/new" variant="secondary">New purchase invoice</ButtonLink>
           <ButtonLink to="/accounts/receipts/new" variant="secondary">New receipt</ButtonLink>
           <ButtonLink to="/accounts/payments/new" variant="secondary">New payment</ButtonLink>
           <ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>
