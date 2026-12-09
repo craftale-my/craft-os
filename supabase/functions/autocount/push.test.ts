@@ -26,6 +26,11 @@ function ports(over: Partial<PushPorts> = {}) {
     finish: vi.fn(async () => {}),
     takenDocNos: vi.fn(async (): Promise<string[]> => []),
     sleep: vi.fn(async () => {}),
+    get: vi.fn(async (): Promise<AcReply> => ({ kind: 'not_found' })),
+    voidDoc: vi.fn(async (): Promise<AcReply> => ({ kind: 'unknown', message: 'not expected' })),
+    remove: vi.fn(async (): Promise<AcReply> => ({ kind: 'unknown', message: 'not expected' })),
+    put: vi.fn(async (): Promise<AcReply> => ({ kind: 'unknown', message: 'not expected' })),
+    saveParty: vi.fn(async () => {}),
     ...over,
   }
 }

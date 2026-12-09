@@ -4,8 +4,10 @@
 import type { AcReply } from './client.ts'
 import { field } from './client.ts'
 import {
-  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findLive, listingBody, rowsCarryRef, withPushRef, type DocType,
+  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findLive, listingBody, rowsCarryRef, withPushRef,
+  type DocType, type LedgerDocType,
 } from './documents.ts'
+import { pushParty, pushVoid } from './special.ts'
 
 export interface DraftRow {
   id: string
@@ -32,6 +34,15 @@ export interface PushPorts {
    */
   takenDocNos(docType: DocType, exceptDraftId: string, partyCode: string): Promise<string[]>
   sleep(ms: number): Promise<void>
+  /** GET one record (a document by docNo, a customer or supplier by code). */
+  get(path: string, query: Record<string, string>): Promise<AcReply>
+  /** POST <path>/void?docNo= with the reason. */
+  voidDoc(path: string, docNo: string, reason: string): Promise<AcReply>
+  /** DELETE <path>?docNo= (a knock-off, which has no void). */
+  remove(path: string, docNo: string): Promise<AcReply>
+  put(path: string, query: Record<string, string>, body: unknown): Promise<AcReply>
+  /** Upsert a customer or supplier into ac_master, as the sync would, so pickers show it at once. */
+  saveParty(kind: 'debtor' | 'creditor', code: string, name: string, isActive: boolean, raw: unknown): Promise<void>
 }
 
 export const MAX_LOOKUP_PAGES = 10
@@ -45,6 +56,7 @@ export const NUMBER_UNREAD =
 const LABEL: Record<DocType, string> = {
   journal: 'Journals', receipt: 'Receipts', payment: 'Payments', purchase_invoice: 'Purchase invoices',
   quotation: 'Quotations', invoice: 'Invoices', credit_note: 'Credit notes', knock_off: 'Knock-offs',
+  purchase_order: 'Purchase orders', purchase_return: 'Purchase returns', void: 'Voids', customer: 'Customers', supplier: 'Suppliers',
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -63,7 +75,7 @@ type Lookup =
   | { state: 'error'; message: string }
 
 /** Search documents created since a day before the draft was created (wide on purpose: the match is on a unique reference). */
-async function lookup(ports: PushPorts, d: DraftRow): Promise<Lookup> {
+async function lookup(ports: PushPorts, d: DraftRow & { doc_type: LedgerDocType }): Promise<Lookup> {
   const from = new Date(new Date(d.created_at).getTime() - DAY_MS).toISOString()
   const party = isObj(d.payload) && isObj(d.payload.master) && typeof d.payload.master.accNo === 'string' ? d.payload.master.accNo.trim() : ''
   const taken = d.doc_type === 'knock_off' ? await ports.takenDocNos(d.doc_type, d.id, party) : []
@@ -93,6 +105,13 @@ async function lookup(ports: PushPorts, d: DraftRow): Promise<Lookup> {
 
 
 export async function pushOne(ports: PushPorts, d: DraftRow): Promise<Outcome> {
+  // These carry no reference to look up: each reads its target first instead (special.ts).
+  if (d.doc_type === 'void') return pushVoid(ports, d)
+  if (d.doc_type === 'customer' || d.doc_type === 'supplier') return pushParty(ports, d)
+  return pushDocument(ports, { ...d, doc_type: d.doc_type })
+}
+
+async function pushDocument(ports: PushPorts, d: DraftRow & { doc_type: LedgerDocType }): Promise<Outcome> {
   const done = async (outcome: Outcome, f: FinishFields): Promise<Outcome> => {
     await ports.finish(d.id, outcome, f, d.push_attempts)
     return outcome

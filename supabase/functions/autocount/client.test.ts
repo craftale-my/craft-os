@@ -16,13 +16,46 @@ describe('isAllowed', () => {
     expect(isAllowed('POST', '/payment')).toBe(true)
   })
 
-  it('refuses every call that changes or removes a posted document', () => {
+  it('allows the Plan 4 creates: orders, returns, customers and suppliers', () => {
+    for (const p of ['/purchaseorder', '/purchasereturn', '/debtor', '/creditor']) expect(isAllowed('POST', p)).toBe(true)
+    expect(isAllowed('POST', '/purchaseorder/listing')).toBe(true)
+    expect(isAllowed('POST', '/purchasereturn/listing')).toBe(true)
+  })
+
+  it('allows a void only on the eight documents that have one', () => {
+    for (const p of ['journalentry', 'payment', 'purchaseinvoice', 'quotation', 'invoice', 'creditnote', 'purchaseorder', 'purchasereturn']) {
+      expect(isAllowed('POST', `/${p}/void`)).toBe(true)
+    }
+    expect(isAllowed('POST', '/knockoffentry/void')).toBe(false)
+    expect(isAllowed('POST', '/debtor/void')).toBe(false)
+    expect(isAllowed('POST', '/creditor/void')).toBe(false)
+    expect(isAllowed('POST', '/product/void')).toBe(false)
+    expect(isAllowed('GET', '/invoice/void')).toBe(false)
+    expect(isAllowed('PUT', '/invoice/void')).toBe(false)
+  })
+
+  it('allows PUT only on customers, suppliers and the two status updates', () => {
+    for (const p of ['/debtor', '/creditor', '/quotation/updatestatus', '/purchaseorder/updatestatus']) expect(isAllowed('PUT', p)).toBe(true)
+    expect(isAllowed('PUT', '/invoice')).toBe(false)
     expect(isAllowed('PUT', '/journalentry')).toBe(false)
+    expect(isAllowed('PUT', '/invoice/updatestatus')).toBe(false)
+    expect(isAllowed('PUT', '/product')).toBe(false)
+    expect(isAllowed('POST', '/quotation/updatestatus')).toBe(false)
+    expect(isAllowed('GET', '/quotation/updatestatus')).toBe(false)
+  })
+
+  it('allows DELETE only on a knock-off', () => {
+    expect(isAllowed('DELETE', '/knockoffentry')).toBe(true)
+    expect(isAllowed('DELETE', '/invoice')).toBe(false)
     expect(isAllowed('DELETE', '/journalentry')).toBe(false)
-    expect(isAllowed('POST', '/journalentry/void')).toBe(false)
-    expect(isAllowed('PUT', '/quotation/updatestatus')).toBe(false)
-    expect(isAllowed('POST', '/debtor')).toBe(false)
+    expect(isAllowed('DELETE', '/debtor')).toBe(false)
+  })
+
+  it('refuses every other call that changes or removes something', () => {
+    expect(isAllowed('PATCH', '/journalentry')).toBe(false)
     expect(isAllowed('POST', '/product')).toBe(false)
+    expect(isAllowed('POST', '/debtor/listing')).toBe(false)
+    expect(isAllowed('POST', '/creditor/listing')).toBe(false)
   })
 })
 
@@ -97,9 +130,23 @@ describe('acRequest', () => {
 
   it('refuses a call that is not on the allow-list without making a request', async () => {
     const f = vi.fn()
-    await expect(acRequest(cfg, f, 'POST', '/journalentry/void', { body: {} })).rejects.toThrow('not allowed')
-    await expect(acRequest(cfg, f, 'PUT' as 'POST', '/journalentry', { body: {} })).rejects.toThrow('not allowed')
+    await expect(acRequest(cfg, f, 'POST', '/knockoffentry/void', { body: {} })).rejects.toThrow('not allowed')
+    await expect(acRequest(cfg, f, 'PUT', '/journalentry', { body: {} })).rejects.toThrow('not allowed')
+    await expect(acRequest(cfg, f, 'DELETE', '/invoice', { query: { docNo: 'I-1' } })).rejects.toThrow('not allowed')
     expect(f).not.toHaveBeenCalled()
+  })
+
+  it('sends a void and a PUT with a JSON body, and a DELETE with none', async () => {
+    const f = vi.fn(async () => reply(204))
+    await acRequest(cfg, f, 'POST', '/invoice/void', { query: { docNo: 'I-1' }, body: { voidReason: 'wrong' } })
+    await acRequest(cfg, f, 'PUT', '/debtor', { query: { code: '300-A001' }, body: { companyName: 'A' } })
+    await acRequest(cfg, f, 'DELETE', '/knockoffentry', { query: { docNo: 'KO-1' } })
+    const [[u1, i1], [u2, i2], [u3, i3]] = f.mock.calls as unknown as [string, RequestInit][]
+    expect([u1, i1.method, i1.body]).toEqual(['https://ac.test/77/invoice/void?docNo=I-1', 'POST', '{"voidReason":"wrong"}'])
+    expect([u2, i2.method, i2.body]).toEqual(['https://ac.test/77/debtor?code=300-A001', 'PUT', '{"companyName":"A"}'])
+    expect((i2.headers as Record<string, string>)['Content-Type']).toBe('application/json')
+    expect([u3, i3.method, i3.body]).toEqual(['https://ac.test/77/knockoffentry?docNo=KO-1', 'DELETE', undefined])
+    expect((i3.headers as Record<string, string>)['Content-Type']).toBeUndefined()
   })
 })
 

@@ -9,6 +9,11 @@ export const ACTIONS: Record<string, Access> = {
   list_documents: 'any',
   get_document: 'any',
   open_items: 'any',
+  aging: 'any',
+  get_party: 'any',
+  company_profile: 'any',
+  // Status marks change no ledger figure, so they need no second person (plan Global Constraints).
+  set_status: 'any',
   push_queue: 'job',
   sync_job: 'job',
 }

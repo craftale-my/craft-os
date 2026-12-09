@@ -1,6 +1,7 @@
 // HTTP to AutoCount Cloud Accounting's Integration API. The only file that builds a request.
-// Reads and creates only: anything that changes or removes a posted document is refused here,
-// before a request is made, whatever permissions the API key has.
+// Reads and creates, plus a short list of changes (void, knock-off delete, customer and supplier update, quotation
+// and purchase order status): every other change is refused here, before a request is made, whatever permissions
+// the API key has.
 
 export interface AcConfig {
   baseUrl: string
@@ -20,21 +21,37 @@ export type AcReply =
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>
 
-/** POST to one of these creates a document. Nothing else is ever created. */
-export const CREATE_PATHS: readonly string[] = [
+export type AcMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
+
+/** Documents: POST creates one, POST <path>/listing searches them. */
+const DOCUMENT_PATHS: readonly string[] = [
   '/journalentry', '/payment', '/knockoffentry', '/purchaseinvoice', '/quotation', '/invoice', '/creditnote',
+  '/purchaseorder', '/purchasereturn',
 ]
+
+/** POST to one of these creates a record. Nothing else is ever created. */
+export const CREATE_PATHS: readonly string[] = [...DOCUMENT_PATHS, '/debtor', '/creditor']
 
 /** POST searches that take filters in the body and change nothing. */
 const SEARCH_PATHS: readonly string[] = ['/account/listing', '/product/listing', '/product/balancequantity']
 
+/** POST <path>/void. A knock-off has no void: it is deleted instead. */
+const VOID_PATHS: readonly string[] = [
+  '/journalentry', '/payment', '/purchaseinvoice', '/quotation', '/invoice', '/creditnote', '/purchaseorder', '/purchasereturn',
+]
+const PUT_PATHS: readonly string[] = ['/debtor', '/creditor', '/quotation/updatestatus', '/purchaseorder/updatestatus']
+const DELETE_PATHS: readonly string[] = ['/knockoffentry']
+
 export function isAllowed(method: string, path: string): boolean {
   const p = path.toLowerCase()
-  if (p.endsWith('/void') || p.endsWith('/updatestatus')) return false
+  if (method === 'PUT') return PUT_PATHS.includes(p)
+  if (method === 'DELETE') return DELETE_PATHS.includes(p)
+  if (p.endsWith('/void')) return method === 'POST' && VOID_PATHS.includes(p.slice(0, -'/void'.length))
+  if (p.endsWith('/updatestatus')) return false
   if (method === 'GET') return true
   if (method !== 'POST') return false
   if (SEARCH_PATHS.includes(p)) return true
-  if (p.endsWith('/listing')) return CREATE_PATHS.includes(p.slice(0, -'/listing'.length))
+  if (p.endsWith('/listing')) return DOCUMENT_PATHS.includes(p.slice(0, -'/listing'.length))
   return CREATE_PATHS.includes(p)
 }
 
@@ -67,7 +84,7 @@ function isoOrNull(v: string | null): string | null {
 }
 
 export async function acRequest(
-  cfg: AcConfig, fetchImpl: FetchLike, method: 'GET' | 'POST', path: string,
+  cfg: AcConfig, fetchImpl: FetchLike, method: AcMethod, path: string,
   opts: { query?: Record<string, string | number | boolean>; body?: unknown } = {},
 ): Promise<AcReply> {
   if (!isAllowed(method, path)) throw new Error(`${method} ${path} is not allowed`)
@@ -76,7 +93,7 @@ export async function acRequest(
   const url = `${cfg.baseUrl}/${cfg.accountBookId}${path}${qs.size ? `?${qs}` : ''}`
   const headers: Record<string, string> = { 'Key-ID': cfg.keyId, 'API-Key': cfg.apiKey, Accept: 'application/json' }
   const init: RequestInit = { method, headers, signal: AbortSignal.timeout(cfg.timeoutMs ?? 20000) }
-  if (method === 'POST') {
+  if (method === 'POST' || method === 'PUT') {
     headers['Content-Type'] = 'application/json'
     init.body = JSON.stringify(opts.body ?? {})
   }

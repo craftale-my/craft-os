@@ -4,8 +4,12 @@ import { field } from './client.ts'
 
 export type DocType =
   | 'receipt' | 'payment' | 'journal' | 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'knock_off'
+  | 'purchase_order' | 'purchase_return' | 'void' | 'customer' | 'supplier'
 
-export const DOC: Record<DocType, { path: string; refField: 'docNo2' | 'ref' | null; cashDocType?: 'OR' | 'PV' }> = {
+/** Types that are a document in AutoCount. A void, customer or supplier draft changes one instead (special.ts). */
+export type LedgerDocType = Exclude<DocType, 'void' | 'customer' | 'supplier'>
+
+export const DOC: Record<LedgerDocType, { path: string; refField: 'docNo2' | 'ref' | null; cashDocType?: 'OR' | 'PV' }> = {
   journal:          { path: '/journalentry',    refField: 'docNo2' },
   receipt:          { path: '/payment',         refField: 'docNo2', cashDocType: 'OR' },
   payment:          { path: '/payment',         refField: 'docNo2', cashDocType: 'PV' },
@@ -14,10 +18,17 @@ export const DOC: Record<DocType, { path: string; refField: 'docNo2' | 'ref' | n
   invoice:          { path: '/invoice',         refField: 'ref' },
   credit_note:      { path: '/creditnote',      refField: 'ref' },
   knock_off:        { path: '/knockoffentry',   refField: null },   // no reference field on its master
+  purchase_order:   { path: '/purchaseorder',   refField: 'ref' },
+  purchase_return:  { path: '/purchasereturn',  refField: 'ref' },
 }
 
-/** Document types this build will push: all of them since Plan 3. */
-export const PUSHABLE: readonly DocType[] = ['journal', 'receipt', 'payment', 'knock_off', 'purchase_invoice', 'quotation', 'invoice', 'credit_note']
+export const isLedger = (t: DocType): t is LedgerDocType => Object.hasOwn(DOC, t)
+
+/** Document types this build will push: all of them since Plan 4. */
+export const PUSHABLE: readonly DocType[] = [
+  'journal', 'receipt', 'payment', 'knock_off', 'purchase_invoice', 'quotation', 'invoice', 'credit_note',
+  'purchase_order', 'purchase_return', 'void', 'customer', 'supplier',
+]
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -69,9 +80,9 @@ function knockOffBody(payload: Obj): Obj {
   }
 }
 
-export type TradeType = 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note'
+export type TradeType = 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'purchase_order' | 'purchase_return'
 
-/** What differs between the four purchase and sales documents. Lines are by account; a quotation's have none. */
+/** What differs between the purchase and sales documents. Lines are by account; a quotation's and an order's have none. */
 const TRADE: Record<TradeType, {
   name: string; party: 'customer' | 'supplier'; code: 'debtorCode' | 'creditorCode'; partyName: 'debtorName' | 'creditorName'
   location: 'salesLocation' | 'purchaseLocation'; codeRequired: boolean; lineAccount: boolean; eInvoice: boolean
@@ -97,6 +108,16 @@ const TRADE: Record<TradeType, {
     codeRequired: true, lineAccount: true, eInvoice: false, extra: ['supplierInvoiceNo'],
     autoFill: { accNo: false, taxCode: false, tariffCode: false },
   },
+  purchase_order: {
+    name: 'purchase order', party: 'supplier', code: 'creditorCode', partyName: 'creditorName', location: 'purchaseLocation',
+    codeRequired: true, lineAccount: false, eInvoice: false, extra: [],
+    autoFill: { taxCode: false },
+  },
+  purchase_return: {
+    name: 'purchase return', party: 'supplier', code: 'creditorCode', partyName: 'creditorName', location: 'purchaseLocation',
+    codeRequired: true, lineAccount: true, eInvoice: false, extra: ['reason', 'supplierInvoiceNo', 'supplierCNNo'],
+    autoFill: { accNo: false, taxCode: false, tariffCode: false },
+  },
 }
 const isTrade = (t: DocType): t is TradeType => Object.hasOwn(TRADE, t)
 
@@ -109,7 +130,7 @@ function tradeBody(docType: TradeType, payload: Obj, pushRef: string): Obj {
   const master: Obj = pick(m, [...TRADE_MASTER, t.code, t.partyName, t.location, ...t.extra, ...(t.eInvoice ? ['submitEInvoice'] : [])])
   // Text goes out trimmed and only as text; codes and optional numbers that are blank go as null.
   for (const k of ['docDate', 'creditTerm', 'description', 'note', t.partyName, t.location, 'supplierInvoiceNo', 'reason']) if (k in master) master[k] = text(master[k])
-  for (const k of [t.code, 'ourInvoiceNo']) if (k in master) master[k] = text(master[k]) || null
+  for (const k of [t.code, 'ourInvoiceNo', 'supplierCNNo']) if (k in master) master[k] = text(master[k]) || null
   if ('inclusiveTax' in master) master.inclusiveTax = false
   return {
     master: { ...master, docNo: null, ref: pushRef },
@@ -124,7 +145,7 @@ function tradeBody(docType: TradeType, payload: Obj, pushRef: string): Obj {
 }
 
 /** The payload as sent: our reference in the master, and AutoCount picks the document number. */
-export function withPushRef(docType: DocType, payload: Obj, pushRef: string): Obj {
+export function withPushRef(docType: LedgerDocType, payload: Obj, pushRef: string): Obj {
   if (docType === 'journal') return journalBody(payload, pushRef)
   if (docType === 'receipt' || docType === 'payment') return cashBody(docType, payload, pushRef)
   if (docType === 'knock_off') return knockOffBody(payload)
@@ -276,6 +297,12 @@ function checkTrade(docType: TradeType, payload: Obj): string | null {
     if (text(master.reason).length > 80) return 'The reason is over 80 characters'
     if (text(master.ourInvoiceNo).length > 50) return 'The invoice number is over 50 characters'
   }
+  if (docType === 'purchase_return') {
+    if (!text(master.reason)) return 'The purchase return has no reason'
+    if (text(master.reason).length > 80) return 'The reason is over 80 characters'
+    if (text(master.supplierInvoiceNo).length > 50) return 'The supplier bill number is over 50 characters'
+    if (text(master.supplierCNNo).length > 50) return 'The supplier credit note number is over 50 characters'
+  }
   if (t.eInvoice && typeof master.submitEInvoice !== 'boolean') return `The ${t.name} does not say whether to submit an e-Invoice`
   if (master.inclusiveTax !== undefined && master.inclusiveTax !== false) return 'Prices that include tax are not supported'
   const lines = Array.isArray(payload.details) ? payload.details : []
@@ -306,7 +333,149 @@ export function checkPayload(docType: DocType, payload: unknown): string | null 
   if (docType === 'receipt' || docType === 'payment') return checkCash(docType, payload)
   if (docType === 'knock_off') return checkKnockOff(payload)
   if (isTrade(docType)) return checkTrade(docType, payload)
+  if (docType === 'void') return checkVoid(payload)
+  if (docType === 'customer' || docType === 'supplier') return checkParty(payload)
   return 'This document type cannot be sent'
+}
+
+/** What a void draft may void. */
+export const VOIDABLE: readonly LedgerDocType[] = [
+  'journal', 'receipt', 'payment', 'purchase_invoice', 'quotation', 'invoice', 'credit_note', 'knock_off', 'purchase_order', 'purchase_return',
+]
+
+/** A void draft's target, or null when it names none this build can void. */
+export function voidTarget(payload: unknown): { docType: LedgerDocType; docNo: string } | null {
+  const t = isObj(payload) && isObj(payload.target) ? payload.target : {}
+  const docType = VOIDABLE.find(v => v === t.docType)
+  const docNo = text(t.docNo)
+  return docType && docNo ? { docType, docNo } : null
+}
+
+function checkVoid(payload: Obj): string | null {
+  if (!voidTarget(payload)) return 'The void has no document'
+  const reason = text(payload.voidReason)
+  if (!reason) return 'The void has no reason'
+  if (reason.length > 300) return 'The void reason is over 300 characters'
+  return null
+}
+
+/** The optional text of a customer or supplier record, with AutoCount's length limits. */
+const PARTY_TEXT: ReadonlyArray<[string, string, number]> = [
+  ['registerNo', 'registration number', 25], ['address', 'address', 200], ['postCode', 'postcode', 10],
+  ['phone1', 'phone', 25], ['emailAddress', 'email', 255], ['attention', 'attention', 40],
+]
+
+function checkParty(payload: Obj): string | null {
+  if (payload.mode !== 'create' && payload.mode !== 'edit') return 'The record does not say whether it is new'
+  const r = isObj(payload.record) ? payload.record : {}
+  if (!text(r.accNo)) return 'The record has no code'
+  if (text(r.accNo).length > 12) return 'The code is over 12 characters'
+  if (!text(r.companyName)) return 'The record has no name'
+  if (text(r.companyName).length > 100) return 'The name is over 100 characters'
+  if (!text(r.creditTerm)) return 'The record has no credit term'
+  if (r.currencyCode !== 'MYR') return 'The record must be in MYR'
+  for (const [k, label, max] of PARTY_TEXT) {
+    const v = r[k]
+    if (v === undefined || v === null) continue
+    if (typeof v !== 'string') return `The ${label} is not text`
+    if (v.trim().length > max) return `The ${label} is over ${max} characters`
+  }
+  if (typeof r.isActive !== 'boolean') return 'The record does not say whether it is active'
+  return null
+}
+
+/** A customer or supplier record as sent: the eleven fields Craft OS owns, and nothing else. */
+export function partyBody(record: unknown): Obj {
+  const r = isObj(record) ? record : {}
+  const optional = (k: string) => text(r[k]) || null
+  return {
+    // AutoCount keeps codes in capitals; the SQL keys the draft's party on the same upper-cased code.
+    accNo: text(r.accNo).toUpperCase(),
+    companyName: text(r.companyName),
+    ...Object.fromEntries(PARTY_TEXT.map(([k]) => [k, optional(k)])),
+    currencyCode: text(r.currencyCode),
+    creditTerm: text(r.creditTerm),
+    isActive: r.isActive === true,
+  }
+}
+
+/** A number AutoCount may send as a JSON number or a numeric string; anything else is null. */
+const numberOrNull = (v: unknown): number | null => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v)) return Number(v)
+  return null
+}
+
+/** Types whose documents AutoCount can list the knock-offs of (GET <path>/knockoffdetails). */
+export const HAS_KNOCKOFF_DETAILS: readonly LedgerDocType[] = [
+  'invoice', 'credit_note', 'journal', 'receipt', 'payment', 'purchase_invoice', 'purchase_return',
+]
+
+/** What settled a document, from AutoCount's knock-off details. */
+export function settledBy(body: unknown): Array<{ docNo: string; date: string; amount: number }> {
+  return (Array.isArray(body) ? body : []).map(r => ({
+    docNo: text(field(r, 'knockOffDocNo')), date: text(field(r, 'knockOffDate')).slice(0, 10), amount: numberOrNull(field(r, 'knockOffAmount')) ?? 0,
+  })).filter(r => r.docNo)
+}
+
+/**
+ * Read a listing page by page until a page comes back empty or `max` pages were read. A short page is not the
+ * last page (AutoCount's page size is not promised), so only an empty page ends it early. truncated: the last
+ * page read was full, so there may be more.
+ */
+export async function readPages(fetchPage: (page: number) => Promise<unknown[]>, max: number, pageSize = 100) {
+  const rows: unknown[] = []
+  for (let page = 1; page <= max; page++) {
+    const data = await fetchPage(page)
+    if (data.length === 0) return { rows, truncated: false }
+    rows.push(...data)
+    if (page === max) return { rows, truncated: data.length >= pageSize }
+  }
+  return { rows, truncated: false }
+}
+
+export interface AgingRow {
+  partyCode: string; partyName: string; docNo: string; docDate: string; dueDate: string; total: number; outstanding: number
+}
+
+/** Invoice (customer) or purchase invoice (supplier) listing rows that are live and not fully paid. */
+export function agingRows(side: 'customer' | 'supplier', rows: unknown[]): AgingRow[] {
+  const code = side === 'customer' ? 'debtorCode' : 'creditorCode'
+  const name = side === 'customer' ? 'debtorName' : 'creditorName'
+  const out: AgingRow[] = []
+  for (const row of rows) {
+    const m = field(row, 'master')
+    if (field(m, 'cancelled') === true) continue
+    const outstanding = numberOrNull(field(m, 'outstandingAmount'))
+    if (outstanding === null || outstanding <= 0) continue
+    out.push({
+      partyCode: text(field(m, code)), partyName: text(field(m, name)), docNo: text(field(m, 'docNo')),
+      docDate: text(field(m, 'docDate')).slice(0, 10), dueDate: text(field(m, 'dueDate')).slice(0, 10),
+      total: numberOrNull(field(m, 'netTotal')) ?? numberOrNull(field(m, 'finalTotal')) ?? 0, outstanding,
+    })
+  }
+  return out
+}
+
+/**
+ * AutoCount's documentStatus integers for the status marks. Not documented by AutoCount: to be confirmed on the
+ * test book (plan Task 8) before the buttons are used.
+ */
+export const STATUS_CODES = {
+  quotation: { pending: 0, success: 1, lost: 2 },
+  purchase_order: { pending: 0, closed: 1 },
+} as const
+
+/** The body of a status update, or why it cannot be sent. */
+export function statusBody(docType: unknown, status: unknown, lostReason?: unknown): { body: Obj } | { error: string } {
+  if (docType !== 'quotation' && docType !== 'purchase_order') return { error: 'docType must be quotation or purchase_order' }
+  const codes: Record<string, number> = STATUS_CODES[docType]
+  if (typeof status !== 'string' || !Object.hasOwn(codes, status)) return { error: `status must be one of: ${Object.keys(codes).join(', ')}` }
+  if (status !== 'lost') return { body: { documentStatus: codes[status] } }
+  const reason = text(lostReason)
+  if (!reason) return { error: 'A lost quotation needs a reason' }
+  if (reason.length > 100) return { error: 'The lost reason is over 100 characters' }
+  return { body: { documentStatus: codes[status], lostReason: reason } }
 }
 
 const API_BASE = 'https://accounting-api.autocountcloud.com'
@@ -332,7 +501,7 @@ export function docNoFromBody(body: unknown): string | null {
 }
 
 /** The lookup's listing search. A knock-off is searched within its own account (it carries no reference). */
-export function listingBody(docType: DocType, page: number, createdFromIso: string, payload?: Obj): Obj {
+export function listingBody(docType: LedgerDocType, page: number, createdFromIso: string, payload?: Obj): Obj {
   const cash = DOC[docType].cashDocType
   const filter: Obj = { createdDate: { from: createdFromIso } }
   if (docType === 'knock_off') {
@@ -343,7 +512,7 @@ export function listingBody(docType: DocType, page: number, createdFromIso: stri
 }
 
 /** The AutoCount number of the live document that carries pushRef, or null. */
-export function findByRef(docType: DocType, rows: unknown[], pushRef: string): string | null {
+export function findByRef(docType: LedgerDocType, rows: unknown[], pushRef: string): string | null {
   const ref = DOC[docType].refField
   if (!ref) return null
   for (const row of rows) {
@@ -360,7 +529,7 @@ export function findByRef(docType: DocType, rows: unknown[], pushRef: string): s
  * False when a listing row does not carry the reference field at all: then "not found" would prove nothing, and
  * the lookup must not conclude the document is absent.
  */
-export function rowsCarryRef(docType: DocType, rows: unknown[]): boolean {
+export function rowsCarryRef(docType: LedgerDocType, rows: unknown[]): boolean {
   const ref = DOC[docType].refField
   if (!ref) return true
   return rows.every(row => field(field(row, 'master'), ref) !== undefined)
@@ -414,7 +583,7 @@ export function findKnockOff(rows: unknown[], payload: Obj, taken: readonly stri
 
 /** The live document a draft became: by reference, or for a knock-off by account and lines. */
 export function findLive(
-  docType: DocType, rows: unknown[], pushRef: string, payload: Obj, taken: readonly string[],
+  docType: LedgerDocType, rows: unknown[], pushRef: string, payload: Obj, taken: readonly string[],
 ): string | Ambiguous | null {
   return docType === 'knock_off' ? findKnockOff(rows, payload, taken) : findByRef(docType, rows, pushRef)
 }

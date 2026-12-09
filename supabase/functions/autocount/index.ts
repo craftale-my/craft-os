@@ -1,15 +1,20 @@
 // Edge Function: autocount
 //
 // The only place that talks to AutoCount Cloud Accounting. The Key ID and API Key live here as function
-// secrets, never in a browser. It reads and creates; it never changes or removes a posted document (client.ts).
+// secrets, never in a browser. It reads and creates; the only changes it makes are the short list client.ts
+// allows (voids, knock-off deletes, customer and supplier updates from approved drafts, and status marks).
 //
 // Actions (POST { action, ... }) and who may call them are in access.ts:
 //   test_connection — (approve) read the company profile
 //   sync_master     — (approve) copy master data into ac_master now
 //   push            — (approve) { draftId }  send one approved draft
 //   list_documents  — (any)     { docType, from, to, page }  live documents in AutoCount, cached 60 s
-//   get_document    — (any)     { docType, docNo }  one live document
+//   get_document    — (any)     { docType, docNo }  one live document and what settled it
 //   open_items      — (any)     { accNo, date }  a customer's or supplier's open documents on that date
+//   aging           — (any)     { side }  unpaid invoices (customer) or bills (supplier), cached 5 min per side
+//   get_party       — (any)     { side, code }  one live customer or supplier record
+//   company_profile — (any)     the company's name and address, cached 1 hour
+//   set_status      — (any)     { docType, docNo, status, lostReason? }  mark a quotation or purchase order
 //   push_queue      — (job)     send every draft that is waiting, one per second, at most 20 per run
 //   sync_job        — (job)     the nightly master-data sync
 // (approve) / (any) = a Craft OS login with accounts_approve / either accounts capability, checked here
@@ -24,7 +29,9 @@ import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { resolveSecretKey } from '../_shared/secretKey.ts'
 import { ACTIONS, decide, secretMatches } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
-import { DOC, type DocType } from './documents.ts'
+import {
+  DOC, HAS_KNOCKOFF_DETAILS, agingRows, isLedger, readPages, settledBy, statusBody, voidTarget, type LedgerDocType,
+} from './documents.ts'
 import { pushOne, pushQueue, pushSettlement, type DraftRow, type PushPorts } from './push.ts'
 import { syncAll, type SyncPorts } from './sync.ts'
 
@@ -65,8 +72,8 @@ function mustBeOk(r: AcReply): Extract<AcReply, { kind: 'ok' }> {
   throw new Refusal(`AutoCount: ${r.message}`, r.kind === 'validation' ? 400 : 502)
 }
 
-const docType = (v: unknown): DocType => {
-  if (typeof v === 'string' && Object.hasOwn(DOC, v)) return v as DocType
+const docType = (v: unknown): LedgerDocType => {
+  if (typeof v === 'string' && isLedger(v as LedgerDocType)) return v as LedgerDocType
   throw new Refusal('docType is not a known document type')
 }
 
@@ -119,6 +126,17 @@ function pushPorts(admin: SupabaseClient, cfg: AcConfig): PushPorts {
       if (error) throw error
     },
     sleep,
+    get: (path, query) => acRequest(cfg, fetch, 'GET', path, { query }),
+    voidDoc: (path, docNo, reason) => acRequest(cfg, fetch, 'POST', `${path}/void`, { query: { docNo }, body: { voidReason: reason } }),
+    remove: (path, docNo) => acRequest(cfg, fetch, 'DELETE', path, { query: { docNo } }),
+    put: (path, query, body) => acRequest(cfg, fetch, 'PUT', path, { query, body }),
+    // Same row shape sync.ts writes, so the nightly sync simply overwrites it.
+    saveParty: async (kind, code, name, isActive, raw) => {
+      const { error } = await admin.from('ac_master').upsert(
+        { kind, code, name, is_active: isActive, source: 'autocount', raw, synced_at: new Date().toISOString() },
+        { onConflict: 'kind,code' })
+      if (error) throw error
+    },
   }
 }
 
@@ -136,6 +154,12 @@ async function actionPush(admin: SupabaseClient, cfg: AcConfig, body: Record<str
   if (!d) throw new Refusal('This document is not waiting to be sent', 409)
   const ports = pushPorts(admin, cfg)
   const outcome = await pushOne(ports, d)
+  if (outcome === 'posted' && d.doc_type === 'void') {
+    // The voided document's list must not show it live for another minute.
+    const target = voidTarget(d.payload)
+    if (target) forget(target.docType)
+    forget('aging')
+  }
   if (outcome !== 'posted') return { outcome }
   // A receipt or payment that settles invoices left a knock-off draft behind (SQL ac_finish): send it now.
   // The parent is posted whatever happens here: a failure answers settlement 'unknown', never an error.
@@ -175,6 +199,19 @@ async function actionOpenItems(cfg: AcConfig, body: Record<string, unknown>) {
 const cache = new Map<string, { at: number; value: unknown }>()
 const CACHE_MS = 60_000
 
+/** Drop every cached answer whose key starts with this document type (or 'aging'). */
+function forget(prefix: string) {
+  for (const k of [...cache.keys()]) if (k.startsWith(`${prefix}|`)) cache.delete(k)
+}
+
+async function remember<T>(key: string, ms: number, compute: () => Promise<T>): Promise<T> {
+  const hit = cache.get(key)
+  if (hit && Date.now() - hit.at < ms) return hit.value as T
+  const value = await compute()
+  cache.set(key, { at: Date.now(), value })
+  return value
+}
+
 async function actionList(cfg: AcConfig, body: Record<string, unknown>) {
   const type = docType(body.docType)
   const from = str(body.from)
@@ -197,6 +234,9 @@ async function actionList(cfg: AcConfig, body: Record<string, unknown>) {
       docNo: str(field(m, 'docNo')), docDate: str(field(m, 'docDate')).slice(0, 10), description: str(field(m, 'description')),
       party: str(field(m, 'dealWith')) || str(field(m, 'companyName')) || str(field(m, 'debtorName')) || str(field(m, 'creditorName')),
       total: num(total), cancelled: field(m, 'cancelled') === true, ref: spec.refField ? str(field(m, spec.refField)) : '',
+      status: str(field(m, 'status')),
+      outstanding: typeof field(m, 'outstandingAmount') === 'number' ? field(m, 'outstandingAmount') as number : null,
+      dueDate: str(field(m, 'dueDate')).slice(0, 10),
     }
   })
   const value = { rows, more: list.length >= 100 }
@@ -209,7 +249,66 @@ async function actionGet(cfg: AcConfig, body: Record<string, unknown>) {
   const docNo = str(body.docNo)
   if (!docNo) throw new Refusal('docNo is required')
   const r = mustBeOk(await acRequest(cfg, fetch, 'GET', DOC[type].path, { query: { docNo } }))
-  return { document: r.body }
+  // What settled it is a second read; when that fails the document still shows (settledBy null).
+  let settled: ReturnType<typeof settledBy> | null = []
+  if (HAS_KNOCKOFF_DETAILS.includes(type)) {
+    const k = await acRequest(cfg, fetch, 'GET', `${DOC[type].path}/knockoffdetails`, { query: { docNo } })
+    settled = k.kind === 'ok' ? settledBy(k.body) : k.kind === 'not_found' ? [] : null
+  }
+  return { document: r.body, settledBy: settled }
+}
+
+const side = (v: unknown): 'customer' | 'supplier' => {
+  if (v === 'customer' || v === 'supplier') return v
+  throw new Refusal('side must be customer or supplier')
+}
+
+/** Today in Malaysia (UTC+8, no daylight saving), as YYYY-MM-DD. */
+const todayMy = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+
+const AGING_MAX_PAGES = 20
+
+async function actionAging(cfg: AcConfig, body: Record<string, unknown>) {
+  const s = side(body.side)
+  return remember(`aging|${s}`, 5 * 60_000, async () => {
+    const to = todayMy()
+    const start = new Date(`${to}T00:00:00Z`)
+    start.setUTCMonth(start.getUTCMonth() - 24)
+    const from = start.toISOString().slice(0, 10)
+    const path = DOC[s === 'customer' ? 'invoice' : 'purchase_invoice'].path
+    const { rows, truncated } = await readPages(async (page) => {
+      const r = mustBeOk(await acRequest(cfg, fetch, 'GET', `${path}/listing`, { query: { page, startDate: from, endDate: to } }))
+      const data = field(r.body, 'data')
+      if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
+      return data
+    }, AGING_MAX_PAGES)
+    return { rows: agingRows(s, rows), truncated }
+  })
+}
+
+async function actionGetParty(cfg: AcConfig, body: Record<string, unknown>) {
+  const s = side(body.side)
+  const code = str(body.code)
+  if (!code) throw new Refusal('code is required')
+  const r = await acRequest(cfg, fetch, 'GET', s === 'customer' ? '/debtor' : '/creditor', { query: { code } })
+  if (r.kind === 'not_found') throw new Refusal(`AutoCount has no such ${s}`, 404)
+  return { record: mustBeOk(r).body }
+}
+
+async function actionCompanyProfile(cfg: AcConfig) {
+  return remember('company_profile|', 60 * 60_000, async () =>
+    ({ profile: mustBeOk(await acRequest(cfg, fetch, 'GET', '/companyprofile')).body }))
+}
+
+async function actionSetStatus(cfg: AcConfig, body: Record<string, unknown>) {
+  const built = statusBody(body.docType, body.status, body.lostReason)
+  if ('error' in built) throw new Refusal(built.error)
+  const docNo = str(body.docNo)
+  if (!docNo) throw new Refusal('docNo is required')
+  const type = body.docType as 'quotation' | 'purchase_order'
+  mustBeOk(await acRequest(cfg, fetch, 'PUT', `${DOC[type].path}/updatestatus`, { query: { docNo }, body: built.body }))
+  forget(type)
+  return { ok: true }
 }
 
 // ── Entry ───────────────────────────────────────────────────────────────────
@@ -266,6 +365,10 @@ Deno.serve(async (req) => {
       case 'list_documents': return json(await actionList(cfg, body))
       case 'get_document': return json(await actionGet(cfg, body))
       case 'open_items': return json(await actionOpenItems(cfg, body))
+      case 'aging': return json(await actionAging(cfg, body))
+      case 'get_party': return json(await actionGetParty(cfg, body))
+      case 'company_profile': return json(await actionCompanyProfile(cfg))
+      case 'set_status': return json(await actionSetStatus(cfg, body))
       default: return json({ error: 'Unknown action' }, 400)
     }
   } catch (e) {

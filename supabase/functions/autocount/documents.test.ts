@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, rowsCarryRef, withPushRef,
+  DOC, PUSHABLE, STATUS_CODES, agingRows, checkPayload, partyBody, readPages, settledBy, statusBody, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, rowsCarryRef, withPushRef,
 } from './documents.ts'
 
 const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number; description?: unknown }>, master: Record<string, unknown> = {}) => ({
@@ -15,7 +15,11 @@ describe('DOC', () => {
     expect(DOC.payment).toEqual({ path: '/payment', refField: 'docNo2', cashDocType: 'PV' })
     expect(DOC.invoice.refField).toBe('ref')
     expect(DOC.knock_off.refField).toBeNull()
-    expect([...PUSHABLE].sort()).toEqual(Object.keys(DOC).sort())
+    expect([...PUSHABLE].sort()).toEqual([...Object.keys(DOC), 'void', 'customer', 'supplier'].sort())
+    expect(PUSHABLE).toHaveLength(13)
+    expect(DOC.purchase_order).toEqual({ path: '/purchaseorder', refField: 'ref' })
+    expect(DOC.purchase_return).toEqual({ path: '/purchasereturn', refField: 'ref' })
+    for (const t of ['void', 'customer', 'supplier']) expect(Object.hasOwn(DOC, t)).toBe(false)
   })
 })
 
@@ -534,5 +538,196 @@ describe('purchase and sales values that are not what they should be', () => {
     expect(out.master).toMatchObject({ supplierInvoiceNo: 'SUP-1', note: '', description: 'Beans', inclusiveTax: false })
     expect(out.details).toEqual([{ accNo: '610-0000', description: '', qty: 2, unitPrice: 12.5, taxCode: null, deptNo: null }])
     expect((withPushRef('credit_note', creditNote({ ourInvoiceNo: ' ' }), 'CO-abc').master as M).ourInvoiceNo).toBeNull()
+  })
+})
+
+// ── Plan 4: purchase order, purchase return, void, customer and supplier ────
+const order = (master: M = {}, details: unknown[] = [{ description: 'Beans 1 kg', qty: 3, unitPrice: 40, taxCode: '', deptNo: '' }]) => ({
+  master: {
+    docDate: '2026-12-12', creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: '30 Days', purchaseLocation: 'HQ',
+    currencyRate: 1, description: 'Beans order', note: '', inclusiveTax: false, ...master,
+  },
+  details,
+})
+const ret = (master: M = {}, details: unknown[] = [line({ accNo: '610-0000' })]) =>
+  bill({ reason: 'Damaged', supplierInvoiceNo: 'SUP-1', supplierCNNo: 'SCN-9', ...master }, details)
+
+describe('purchase order and purchase return', () => {
+  it('sends a purchase order without accounts, e-Invoice or sales fields', () => {
+    const out = withPushRef('purchase_order', order({ debtorCode: 'x', submitEInvoice: true, supplierInvoiceNo: 'x' },
+      [{ accNo: '610-0000', description: ' Beans 1 kg ', qty: 3, unitPrice: 40, taxCode: '', deptNo: '' }]), 'CO-abc')
+    expect(out).toEqual({
+      master: {
+        docDate: '2026-12-12', creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: '30 Days', purchaseLocation: 'HQ',
+        currencyRate: 1, description: 'Beans order', note: '', inclusiveTax: false, docNo: null, ref: 'CO-abc',
+      },
+      details: [{ description: 'Beans 1 kg', qty: 3, unitPrice: 40, taxCode: null, deptNo: null }],
+      autoFillOption: { taxCode: false },
+      saveApprove: null,
+    })
+  })
+
+  it('sends a purchase return with its reason and the supplier\'s numbers, a blank credit note number as null', () => {
+    const out = withPushRef('purchase_return', ret({ supplierCNNo: ' SCN-9 ', reason: ' Damaged ' }), 'CO-abc')
+    expect(out.master).toEqual({
+      docDate: '2026-12-10', creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: 'C.O.D.', purchaseLocation: 'HQ',
+      currencyRate: 1, description: 'Beans', note: '', inclusiveTax: false, reason: 'Damaged', supplierInvoiceNo: 'SUP-1',
+      supplierCNNo: 'SCN-9', docNo: null, ref: 'CO-abc',
+    })
+    expect(out.details).toEqual([{ accNo: '610-0000', description: 'Consulting', qty: 2, unitPrice: 12.5, taxCode: null, deptNo: null }])
+    expect(out.autoFillOption).toEqual({ accNo: false, taxCode: false, tariffCode: false })
+    expect((withPushRef('purchase_return', ret({ supplierCNNo: '  ' }), 'CO-abc').master as M).supplierCNNo).toBeNull()
+  })
+
+  it('checks a purchase order like a quotation on the supplier side, with a supplier code required', () => {
+    expect(checkPayload('purchase_order', order())).toBeNull()
+    expect(checkPayload('purchase_order', order({ creditorCode: ' ' }))).toBe('The purchase order has no supplier')
+    expect(checkPayload('purchase_order', order({ purchaseLocation: '' }))).toBe('The purchase order has no location')
+    expect(checkPayload('purchase_order', order({ submitEInvoice: undefined }))).toBeNull()
+  })
+
+  it('checks a purchase return\'s reason and the supplier\'s numbers', () => {
+    expect(checkPayload('purchase_return', ret())).toBeNull()
+    expect(checkPayload('purchase_return', ret({ supplierInvoiceNo: '', supplierCNNo: '' }))).toBeNull()
+    expect(checkPayload('purchase_return', ret({ reason: ' ' }))).toBe('The purchase return has no reason')
+    expect(checkPayload('purchase_return', ret({ reason: 'x'.repeat(81) }))).toBe('The reason is over 80 characters')
+    expect(checkPayload('purchase_return', ret({ supplierInvoiceNo: 'x'.repeat(51) }))).toBe('The supplier bill number is over 50 characters')
+    expect(checkPayload('purchase_return', ret({ supplierCNNo: 'x'.repeat(51) }))).toBe('The supplier credit note number is over 50 characters')
+    expect(checkPayload('purchase_return', ret({}, [line({ accNo: '' })]))).toBe('Line 1 has no account')
+  })
+
+  it('finds both again by master.ref', () => {
+    expect(findLive('purchase_order', [{ master: { docNo: 'PO-1', ref: 'CO-abc' } }], 'CO-abc', order(), [])).toBe('PO-1')
+    expect(findLive('purchase_return', [{ master: { docNo: 'PR-1', ref: 'CO-abc' } }], 'CO-abc', ret(), [])).toBe('PR-1')
+  })
+})
+
+const voidOf = (over: M = {}) => ({ target: { docType: 'invoice', docNo: 'I-000010' }, voidReason: 'Entered twice', docDate: '2026-12-12', ...over })
+
+describe('checkPayload (void)', () => {
+  it('accepts a void of each document type', () => {
+    for (const t of ['journal', 'receipt', 'payment', 'purchase_invoice', 'quotation', 'invoice', 'credit_note', 'knock_off', 'purchase_order', 'purchase_return']) {
+      expect(checkPayload('void', voidOf({ target: { docType: t, docNo: 'X-1' } }))).toBeNull()
+    }
+  })
+
+  it('refuses a void with no document, an unknown type or no reason', () => {
+    expect(checkPayload('void', voidOf({ target: undefined }))).toBe('The void has no document')
+    expect(checkPayload('void', voidOf({ target: { docType: 'customer', docNo: 'X' } }))).toBe('The void has no document')
+    expect(checkPayload('void', voidOf({ target: { docType: 'void', docNo: 'X' } }))).toBe('The void has no document')
+    expect(checkPayload('void', voidOf({ target: { docType: 'invoice', docNo: ' ' } }))).toBe('The void has no document')
+    expect(checkPayload('void', voidOf({ voidReason: ' ' }))).toBe('The void has no reason')
+    expect(checkPayload('void', voidOf({ voidReason: 5 }))).toBe('The void has no reason')
+    expect(checkPayload('void', voidOf({ voidReason: 'x'.repeat(300) }))).toBeNull()
+    expect(checkPayload('void', voidOf({ voidReason: 'x'.repeat(301) }))).toBe('The void reason is over 300 characters')
+  })
+})
+
+const record = (over: M = {}) => ({
+  accNo: '300-A001', companyName: 'Alpha Sdn Bhd', registerNo: '202001000001', address: '1 Jalan Satu', postCode: '50000',
+  phone1: '03-1234567', emailAddress: 'ap@alpha.test', attention: 'Ms Lim', currencyCode: 'MYR', creditTerm: '30 Days', isActive: true, ...over,
+})
+const party = (over: M = {}, mode: unknown = 'create') => ({ mode, record: record(over) })
+
+describe('checkPayload (customer and supplier)', () => {
+  it('accepts a full record and one with only what is required', () => {
+    expect(checkPayload('customer', party())).toBeNull()
+    expect(checkPayload('supplier', party({}, 'edit'))).toBeNull()
+    expect(checkPayload('customer', party({ registerNo: '', address: null, postCode: undefined, phone1: '', emailAddress: '', attention: '' }))).toBeNull()
+  })
+
+  it('refuses what AutoCount would refuse', () => {
+    expect(checkPayload('customer', party({}, 'new'))).toBe('The record does not say whether it is new')
+    expect(checkPayload('customer', { mode: 'create' })).toBe('The record has no code')
+    expect(checkPayload('customer', party({ accNo: ' ' }))).toBe('The record has no code')
+    expect(checkPayload('customer', party({ accNo: 'x'.repeat(13) }))).toBe('The code is over 12 characters')
+    expect(checkPayload('customer', party({ accNo: ' 300-A001234 ' }))).toBeNull()
+    expect(checkPayload('supplier', party({ companyName: '' }))).toBe('The record has no name')
+    expect(checkPayload('supplier', party({ companyName: 'x'.repeat(101) }))).toBe('The name is over 100 characters')
+    expect(checkPayload('supplier', party({ creditTerm: ' ' }))).toBe('The record has no credit term')
+    expect(checkPayload('supplier', party({ currencyCode: 'USD' }))).toBe('The record must be in MYR')
+    expect(checkPayload('supplier', party({ isActive: 'yes' }))).toBe('The record does not say whether it is active')
+  })
+
+  it('refuses optional text over its limit or not text', () => {
+    expect(checkPayload('customer', party({ registerNo: 'x'.repeat(26) }))).toBe('The registration number is over 25 characters')
+    expect(checkPayload('customer', party({ address: 'x'.repeat(201) }))).toBe('The address is over 200 characters')
+    expect(checkPayload('customer', party({ postCode: 'x'.repeat(11) }))).toBe('The postcode is over 10 characters')
+    expect(checkPayload('customer', party({ phone1: 'x'.repeat(26) }))).toBe('The phone is over 25 characters')
+    expect(checkPayload('customer', party({ emailAddress: 'x'.repeat(256) }))).toBe('The email is over 255 characters')
+    expect(checkPayload('customer', party({ attention: 'x'.repeat(41) }))).toBe('The attention is over 40 characters')
+    expect(checkPayload('customer', party({ phone1: 123 }))).toBe('The phone is not text')
+  })
+})
+
+describe('partyBody', () => {
+  it('sends the eleven record fields only, trimmed, the code in capitals and blank optional text as null', () => {
+    expect(partyBody({ ...record({ accNo: ' 300-a001 ', companyName: ' Alpha ', address: ' ', phone1: undefined }), taxRegisterNo: 'x', balance: 9 })).toEqual({
+      accNo: '300-A001', companyName: 'Alpha', registerNo: '202001000001', address: null, postCode: '50000', phone1: null,
+      emailAddress: 'ap@alpha.test', attention: 'Ms Lim', currencyCode: 'MYR', creditTerm: '30 Days', isActive: true,
+    })
+  })
+})
+
+describe('settledBy', () => {
+  it('reads AutoCount\'s knock-off details', () => {
+    expect(settledBy([{ knockOffDocNo: 'OR-1', knockOffDate: '2026-12-11T00:00:00', knockOffAmount: 40 }, { KnockOffDocNo: 'CN-1', KnockOffDate: '2026-12-12', KnockOffAmount: '10.50' }]))
+      .toEqual([{ docNo: 'OR-1', date: '2026-12-11', amount: 40 }, { docNo: 'CN-1', date: '2026-12-12', amount: 10.5 }])
+    expect(settledBy(null)).toEqual([])
+  })
+})
+
+describe('readPages', () => {
+  const full = Array.from({ length: 100 }, (_, i) => i)
+  it('stops on an empty page', async () => {
+    const pages = [full, [1, 2], []]
+    const seen: number[] = []
+    const out = await readPages(async (p) => { seen.push(p); return pages[p - 1] }, 20)
+    expect(seen).toEqual([1, 2, 3])
+    expect(out).toEqual({ rows: [...full, 1, 2], truncated: false })
+  })
+  it('stops after the last page and says when that page was full', async () => {
+    let calls = 0
+    const out = await readPages(async () => { calls++; return full }, 20)
+    expect(calls).toBe(20)
+    expect(out.truncated).toBe(true)
+    expect(out.rows).toHaveLength(2000)
+    expect((await readPages(async () => [1], 3)).truncated).toBe(false)
+  })
+})
+
+describe('agingRows', () => {
+  it('keeps live documents with something outstanding, from either side', () => {
+    const rows = [
+      { master: { docNo: 'I-1', docDate: '2026-11-01T00:00:00', dueDate: '2026-12-01T00:00:00', debtorCode: '300-A001', debtorName: 'Alpha', netTotal: 100, outstandingAmount: 40, cancelled: false } },
+      { master: { docNo: 'I-2', docDate: '2026-11-02', debtorCode: '300-A001', debtorName: 'Alpha', netTotal: 50, outstandingAmount: 0 } },
+      { master: { docNo: 'I-3', docDate: '2026-11-03', debtorCode: '300-A001', debtorName: 'Alpha', netTotal: 50, outstandingAmount: 50, cancelled: true } },
+      { Master: { DocNo: 'I-4', DocDate: '2026-11-04', DebtorCode: '300-B001', DebtorName: 'Beta', NetTotal: 20, OutstandingAmount: 20 } },
+    ]
+    expect(agingRows('customer', rows)).toEqual([
+      { partyCode: '300-A001', partyName: 'Alpha', docNo: 'I-1', docDate: '2026-11-01', dueDate: '2026-12-01', total: 100, outstanding: 40 },
+      { partyCode: '300-B001', partyName: 'Beta', docNo: 'I-4', docDate: '2026-11-04', dueDate: '', total: 20, outstanding: 20 },
+    ])
+    expect(agingRows('supplier', [{ master: { docNo: 'PI-1', docDate: '2026-11-01', creditorCode: '400-A', creditorName: 'Sup', netTotal: 9, outstandingAmount: 9 } }]))
+      .toEqual([{ partyCode: '400-A', partyName: 'Sup', docNo: 'PI-1', docDate: '2026-11-01', dueDate: '', total: 9, outstanding: 9 }])
+  })
+})
+
+describe('statusBody', () => {
+  it('knows the status codes', () => {
+    expect(STATUS_CODES).toEqual({ quotation: { pending: 0, success: 1, lost: 2 }, purchase_order: { pending: 0, closed: 1 } })
+  })
+  it('builds the status update and sends a lost reason only when lost', () => {
+    expect(statusBody('quotation', 'success', 'ignored')).toEqual({ body: { documentStatus: 1 } })
+    expect(statusBody('quotation', 'lost', ' Too dear ')).toEqual({ body: { documentStatus: 2, lostReason: 'Too dear' } })
+    expect(statusBody('purchase_order', 'closed')).toEqual({ body: { documentStatus: 1 } })
+    expect(statusBody('purchase_order', 'pending')).toEqual({ body: { documentStatus: 0 } })
+  })
+  it('refuses an unknown type or status, and a lost quotation without a reason', () => {
+    expect(statusBody('invoice', 'success')).toEqual({ error: 'docType must be quotation or purchase_order' })
+    expect(statusBody('purchase_order', 'lost')).toEqual({ error: 'status must be one of: pending, closed' })
+    expect(statusBody('quotation', 'toString')).toEqual({ error: 'status must be one of: pending, success, lost' })
+    expect(statusBody('quotation', 'lost', ' ')).toEqual({ error: 'A lost quotation needs a reason' })
+    expect(statusBody('quotation', 'lost', 'x'.repeat(101))).toEqual({ error: 'The lost reason is over 100 characters' })
   })
 })
