@@ -189,6 +189,16 @@ describe('Z report discounts', () => {
     expect(lines.some((l) => /^Item discounts \(1\)\s+-5\.00$/.test(l))).toBe(true)
     expect(lines.some((l) => /^Bill discounts \(1 bill\)\s+-10\.00$/.test(l))).toBe(true)
   })
+  it('a Rewards (n) row directly under Item discounts, only when rewardsCount > 0', () => {
+    const base = { catalogSen: 0, catalogBills: 0, itemSen: 500, itemCount: 1, billSen: 0, billCount: 0 }
+    const withR = renderZReportLines(payload({ ...shiftOne, discounts: { ...base, rewardsSen: 1400, rewardsCount: 1 } }), 48)
+    const i = withR.findIndex((l) => l.startsWith('Item discounts'))
+    expect(withR[i + 1]).toBe('Rewards (1)' + ' '.repeat(48 - 11 - 6) + '-14.00')
+    const zero = renderZReportLines(payload({ ...shiftOne, discounts: { ...base, rewardsSen: 0, rewardsCount: 0 } }), 48)
+    const old = renderZReportLines(payload({ ...shiftOne, discounts: base }), 48)
+    expect(zero.some((l) => l.startsWith('Rewards'))).toBe(false)
+    expect(zero).toEqual(old)
+  })
   it('a shift with none says so; a report frozen before discounts has no section', () => {
     const none = { ...shiftOne, discounts: { catalogSen: 0, catalogBills: 0, itemSen: 0, itemCount: 0, billSen: 0, billCount: 0 } }
     expect(renderZReportLines(payload(none), 48)).toContain('No discounts')

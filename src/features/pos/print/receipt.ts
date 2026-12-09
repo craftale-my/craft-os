@@ -80,7 +80,8 @@ export interface ReceiptPayload {
 
 export interface ReceiptMember {
   last4: string        // the member's number, last four digits
-  pointsEarned: number // this bill's earn row
+  pointsEarned: number // this bill's earn row (can be 0 when pointsUsed is present)
+  pointsUsed?: number  // points spent on a reward on this bill; omitted when 0
 }
 
 /** A short slip printed on the receipt printer when a paid bill is refunded. */
@@ -229,11 +230,18 @@ function bodyLines(r: BodyInput, cols: number): string[] {
   ]
 }
 
-/** "Member ••6789" and "Points earned 42" after the totals. The printer is ASCII-only, so the dots print as
- *  "**". Nothing without a member or under 1 point. */
+/** "Member ••6789", "Points used 150" and "Points earned 42" after the totals. The printer is ASCII-only, so the
+ *  dots print as "**". Nothing without a member, or when the bill neither earned nor used a point. */
 export function memberLines(m: ReceiptMember | null | undefined, cols: number): string[] {
-  if (!m || !(m.pointsEarned >= 1)) return []
-  return [...lr('Member', `**${m.last4}`, cols), ...lr('Points earned', String(m.pointsEarned), cols)]
+  if (!m) return []
+  const earned = m.pointsEarned >= 1
+  const used = (m.pointsUsed ?? 0) >= 1
+  if (!earned && !used) return []
+  return [
+    ...lr('Member', `**${m.last4}`, cols),
+    ...(used ? lr('Points used', String(m.pointsUsed), cols) : []),
+    ...(earned ? lr('Points earned', String(m.pointsEarned), cols) : []),
+  ]
 }
 
 /** Each payment (a part's labelled "Part 1 - Cash"; cash shows what was handed over), then Change. */
