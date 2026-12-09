@@ -1,7 +1,7 @@
 -- Craft Rewards (docs/superpowers/specs/2026-12-09-loyalty-rewards-design.md), part 1: rewards, the member's
 -- code, applying a reward to a bill, giving it back, and the guards around a rewarded bill.
--- Run on craft-os-dev after migration-2026-11-23-members-pos.sql. Safe to re-run. Self-check:
--- migration-2026-12-09-loyalty-rewards-verify.sql.
+-- Run on craft-os-dev after migration-2026-11-23-members-pos.sql, then -cron.sql, then -print.sql (all three, in that
+-- order). Safe to re-run. Self-check: migration-2026-12-09-loyalty-rewards-verify.sql.
 --   1 tables: member_rewards, member_reward_slots, member_redemptions, member_legacy_phones; new columns on
 --     order_items, member_points, members, member_settings; the ledger and item-discount checks; the seed
 --   2 helpers (not callable by clients): code hash, ledger writer with a redemption, the welcome bonus,
@@ -10,9 +10,9 @@
 --   4 guest RPCs (anon): member_rewards_list, member_redeem_start, member_redeem_cancel
 --   5 till RPCs: pos_bill_rewards, pos_reward_send; Edge Function only: member_redeem_code_set / _void
 --   6 triggers: guards on a rewarded line, bill and order (merge), returns on a voided line or open bill;
---     refunds_member_points and print_jobs_member_line re-created so a bill's net points count its earn and refund
---     rows only (a redeem row carries the bill id); print_jobs_member_line's final version is in
---     migration-2026-12-09-loyalty-rewards-print.sql (Task 3: receipt and Z report), which runs after this file
+--     refunds_member_points re-created so a bill's net points count its earn and refund rows only (a redeem row
+--     carries the bill id). print_jobs_member_line is NOT in this file: its one definition is in
+--     migration-2026-12-09-loyalty-rewards-print.sql, which runs after this file and -cron.sql
 --   7 (Task 2) bonus, birthday, expiry, back office: the welcome bonus by a trigger on member_tokens; the nightly
 --     member_expire_points (scheduled by migration-2026-12-09-loyalty-rewards-cron.sql); member_set_birthday (anon),
 --     member_birthday_set (owner); the rewards back office and reward settings; the returning list; member_me,
@@ -24,6 +24,10 @@ do $$ begin
   end if;
   if to_regprocedure('public.pos_no_parts(uuid)') is null then
     raise exception 'STOP: run migration-2026-11-17-pos-bill-parts.sql first';
+  end if;
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'menu_categories'
+                    and column_name = 'kind') then
+    raise exception 'STOP: menu_categories.kind is missing (the seed finds the drinks by it)';
   end if;
 end $$;
 
@@ -148,23 +152,46 @@ begin
   end if;
 end $$;
 
--- the seed (only when the table is empty): drinks = every active category of kind 'drink', cakes = DESSERT and French Tart
-do $$
+-- the seed: drinks = every active category of kind 'drink', cakes = DESSERT and French Tart. Each part on its own and
+-- idempotent: the birthday dessert whenever no reward of kind 'birthday' exists (it needs the cakes); the three points
+-- rewards only while the table holds no points reward (they need the drinks, and Drink + cake the cakes too). Whatever
+-- is skipped is named in a notice. A function (internal) so the verify can prove a re-run restores a missing row.
+create or replace function member_rewards_seed() returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_drinks uuid[] := (select array_agg(id) from menu_categories where kind = 'drink' and is_active);
   v_cakes  uuid[] := (select array_agg(id) from menu_categories where name in ('DESSERT', 'French Tart') and is_active);
   v_id uuid;
 begin
-  if exists (select 1 from member_rewards) or v_drinks is null or v_cakes is null then return; end if;
+  if v_drinks is null then
+    raise notice 'seed: no active category of kind ''drink'' (the drink rewards are not seeded)';
+  end if;
+  if v_cakes is null then
+    raise notice 'seed: no active category DESSERT or French Tart (the birthday dessert and Drink + cake are not seeded)';
+  elsif (select count(*) from menu_categories where name in ('DESSERT', 'French Tart') and is_active) < 2 then
+    raise notice 'seed: % is missing; the cake slots take only %',
+      (select string_agg(n, ', ') from unnest(array['DESSERT', 'French Tart']) n
+        where not exists (select 1 from menu_categories where name = n and is_active)),
+      (select string_agg(name, ', ') from menu_categories where name in ('DESSERT', 'French Tart') and is_active);
+  end if;
+
+  if not exists (select 1 from member_rewards where kind = 'birthday') and v_cakes is not null then
+    insert into member_rewards(name, kind, points_cost, sort_order) values ('Birthday dessert', 'birthday', 0, 0) returning id into v_id;
+    insert into member_reward_slots values (v_id, 1, 'Dessert', 1800, v_cakes);
+  end if;
+
+  if exists (select 1 from member_rewards where kind = 'points') or v_drinks is null then return; end if;
   insert into member_rewards(name, points_cost, sort_order) values ('RM 3 off a drink', 50, 1) returning id into v_id;
   insert into member_reward_slots values (v_id, 1, 'Drink', 300, v_drinks);
   insert into member_rewards(name, points_cost, sort_order) values ('Any drink', 150, 2) returning id into v_id;
   insert into member_reward_slots values (v_id, 1, 'Drink', 1800, v_drinks);
-  insert into member_rewards(name, points_cost, sort_order) values ('Drink + cake', 300, 3) returning id into v_id;
-  insert into member_reward_slots values (v_id, 1, 'Drink', 1800, v_drinks), (v_id, 2, 'Cake', 1800, v_cakes);
-  insert into member_rewards(name, kind, points_cost, sort_order) values ('Birthday dessert', 'birthday', 0, 0) returning id into v_id;
-  insert into member_reward_slots values (v_id, 1, 'Dessert', 1800, v_cakes);
+  if v_cakes is not null then
+    insert into member_rewards(name, points_cost, sort_order) values ('Drink + cake', 300, 3) returning id into v_id;
+    insert into member_reward_slots values (v_id, 1, 'Drink', 1800, v_drinks), (v_id, 2, 'Cake', 1800, v_cakes);
+  end if;
 end $$;
+revoke all on function member_rewards_seed() from public, anon, authenticated;
+select member_rewards_seed();
 
 -- ── 2 helpers ─────────────────────────────────────────────────────────────────
 -- A code is stored hashed with its member: six digits need not be unique across members.
@@ -292,6 +319,11 @@ begin
    where member_id = v_m.id and status = 'pending' and code_hash is not null
    order by created_at desc limit 1 for update;
   if not found or v_red.reward_id <> v_rw.id then
+    -- the right code for another reward: said only when the code itself is right (and still usable), no try counted
+    if found and v_red.attempts < 5 and v_red.code_expires_at > now()
+       and v_red.code_hash = member_code_hash(v_m.id, coalesce(p_code, '')) then
+      return v_no || jsonb_build_object('error', 'That code is for ' || v_red.reward_name || '. Pick that reward.');
+    end if;
     if exists (select 1 from member_redemptions where member_id = v_m.id and status = 'applied'
                   and code_hash = member_code_hash(v_m.id, p_code) and applied_at > now() - interval '10 minutes') then
       return v_no || jsonb_build_object('error', 'That code was already used.');
@@ -743,35 +775,8 @@ drop trigger if exists orders_reward_guard on orders;
 create trigger orders_reward_guard before update of bill_id on orders
   for each row execute function orders_reward_guard();
 
--- Re-created from its live text (migration-2026-11-23-members-pos.sql) with one change: the bill's net points count
--- its earn and refund rows only, so a bill that used a reward still prints what it earned. NOT the final version:
--- migration-2026-12-09-loyalty-rewards-print.sql (run after this file) re-creates it with pointsUsed (Task 3).
-create or replace function print_jobs_member_line() returns trigger
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-  v_phone  text;
-  v_points integer;
-begin
-  if new.kind <> 'receipt' or new.payload->>'kind' is distinct from 'receipt' or new.payload->>'billNo' is null then
-    return new;
-  end if;
-  begin
-    -- the member is the earn row's (the one the points went to), the number the bill's net points
-    select m.phone, (select coalesce(sum(x.points), 0) from member_points x where x.bill_id = b.id and x.kind in ('earn', 'refund'))
-      into v_phone, v_points
-      from bills b
-      join member_points e on e.bill_id = b.id and e.kind = 'earn'
-      join members m on m.id = e.member_id and m.deleted_at is null
-     where b.branch_id = new.branch_id and b.bill_no = new.payload->>'billNo' and b.status = 'paid';
-    if v_phone is not null and v_points >= 1 then
-      new.payload := new.payload || jsonb_build_object('member', jsonb_build_object('last4', right(v_phone, 4), 'pointsEarned', v_points));
-    end if;
-  exception when others then
-    raise warning 'print_jobs_member_line: % (receipt % printed without its member lines)', sqlerrm, new.payload->>'billNo';
-  end;
-  return new;
-end $$;
-revoke all on function print_jobs_member_line() from public, anon, authenticated;
+-- print_jobs_member_line (the receipt's member lines) is re-created only in migration-2026-12-09-loyalty-rewards-print.sql,
+-- which runs after this file: its net points count the earn and refund rows only, and it adds pointsUsed.
 
 -- Re-created from migration-2026-11-23-members.sql with one change: the bill's net (what it still holds) counts its
 -- earn and refund rows only. A redeem row now carries the bill id too, and a refund after payment never returns the
@@ -1053,13 +1058,18 @@ end $$;
 revoke all on function member_reward_settings_set(boolean, integer, integer, integer) from public, anon;
 grant execute on function member_reward_settings_set(boolean, integer, integer, integer) to authenticated;
 
--- Re-created from its live text, adding rewardsEnabled, welcomePoints, returningPoints, expiryMonths.
+-- Re-created from its live text, adding rewardsEnabled, welcomePoints, returningPoints, expiryMonths; smsSentToday
+-- counts today's WhatsApp reward codes too (the daily cap counts both: member_otp_request, member_redeem_code_set).
 create or replace function member_settings_json() returns jsonb
 language sql stable security definer set search_path = public, pg_temp as $$
   select jsonb_build_object('rate', s.rate, 'qrEnabled', s.qr_enabled, 'smsDailyCap', s.sms_daily_cap,
                             'smsSentToday', (select count(*) from member_otps o
                                               where o.created_at >= date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur')
-                                                                    at time zone 'Asia/Kuala_Lumpur'),
+                                                                    at time zone 'Asia/Kuala_Lumpur')
+                                          + (select count(*) from member_redemptions r
+                                              where r.source = 'whatsapp' and r.code_hash is not null
+                                                and r.created_at >= date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur')
+                                                                      at time zone 'Asia/Kuala_Lumpur'),
                             'rewardsEnabled', s.rewards_enabled, 'welcomePoints', s.welcome_points,
                             'returningPoints', s.returning_points, 'expiryMonths', s.expiry_months)
     from member_settings s where s.id
@@ -1113,7 +1123,8 @@ revoke all on function member_legacy_stats() from public, anon;
 grant execute on function member_legacy_stats() to authenticated;
 
 -- Re-created from its live text (migration-2026-11-23-members.sql): each entry gains reason (the new kinds pass
--- through as they are: bonus, redeem, redeem_return, expire), and rewardsEnabled is added. The reason is returned
+-- through as they are: bonus, redeem, redeem_return, expire), and rewardsEnabled and expiryMonths (the sheet's footer;
+-- a setting, nothing of the member's) are added. The reason is returned
 -- only for bonus (welcome / returning) and redeem / redeem_return (the reward's name): an owner's adjust note stays
 -- in the back office. A member signed in before rewards were switched on (welcome_at null) gets the welcome bonus
 -- here, under the same never-fail protection as the token trigger, and not in a read-only transaction.
@@ -1138,6 +1149,7 @@ begin
     'points', v_m.points,
     'rate', (select rate from member_settings where id),
     'rewardsEnabled', coalesce((select rewards_enabled from member_settings where id), false),
+    'expiryMonths', coalesce((select expiry_months from member_settings where id), 0),
     'entries', coalesce((
       select jsonb_agg(jsonb_build_object('at', x.created_at, 'branchName', x.branch_name,
                                           'points', x.points, 'kind', x.kind, 'reason', x.reason) order by x.created_at desc, x.id)
@@ -1185,6 +1197,92 @@ begin
 end $$;
 revoke all on function member_ledger(uuid) from public, anon;
 grant execute on function member_ledger(uuid) to authenticated;
+
+-- Re-created from its live text (pg_get_functiondef on dev, 2026-12-10) with one change: the daily cap counts today's
+-- WhatsApp reward codes too, as member_redeem_code_set counts (one cap for both kinds of code, both ways).
+create or replace function member_otp_request(p_phone text, p_ip text, p_code_hash text, p_dev_code text, p_table_token text)
+ returns text
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+declare
+  v_phone text := member_phone_normalise(p_phone);
+  v_set   member_settings;
+  v_ip    text := nullif(left(btrim(coalesce(p_ip, '')), 64), '');
+  v_dev   text := nullif(p_dev_code, '');
+  v_table uuid;
+begin
+  if v_phone is null then raise exception 'Invalid phone number'; end if;
+  if v_ip is null then raise exception 'Client IP required'; end if;
+  if p_code_hash is null or p_code_hash !~ '^[0-9a-f]{64}$' then raise exception 'Invalid code hash'; end if;
+  select * into v_set from member_settings where id;
+  if v_dev is not null and not coalesce(v_set.dev_codes_allowed, false) then
+    raise exception 'Dev codes are not allowed on this project';
+  end if;
+  if not coalesce(v_set.qr_enabled, false) then return 'disabled'; end if;
+  -- as qr_cart_table and member_link_table refuse: the code is asked from a live QR table
+  select id into v_table from dining_tables
+   where qr_token = p_table_token and p_table_token is not null and is_active and not qr_paused;
+  if v_table is null then return 'disabled'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('member_otp_request', 0));
+  delete from member_otps where created_at < now() - interval '2 days';
+  delete from member_verify_fails where at < now() - interval '2 days';
+  if (select count(*) from member_otps where phone = v_phone and created_at > now() - interval '15 minutes') >= 3
+     or (select count(*) from member_otps where phone = v_phone and created_at > now() - interval '24 hours') >= 10 then
+    return 'rate_number';
+  end if;
+  if (select count(*) from member_otps where ip = v_ip and created_at > now() - interval '1 hour') >= 30
+     or (select count(*) from member_otps where ip = v_ip and created_at > now() - interval '24 hours') >= 100 then
+    return 'rate_ip';
+  end if;
+  if (select count(*) from member_otps where table_id = v_table and created_at > now() - interval '24 hours') >= 20 then
+    return 'rate_table';
+  end if;
+  if (select count(*) from member_otps
+       where created_at >= date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur') at time zone 'Asia/Kuala_Lumpur')
+     + (select count(*) from member_redemptions where source = 'whatsapp' and code_hash is not null
+          and created_at >= date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur') at time zone 'Asia/Kuala_Lumpur')
+     >= v_set.sms_daily_cap then
+    return 'cap';
+  end if;
+  insert into member_otps(phone, code_hash, expires_at, ip, dev_code, table_id)
+  values (v_phone, p_code_hash, now() + interval '5 minutes', v_ip, v_dev, v_table);
+  return 'ok';
+end $function$;
+revoke all on function member_otp_request(text, text, text, text, text) from public, anon, authenticated;
+grant execute on function member_otp_request(text, text, text, text, text) to service_role;
+
+-- Re-created from its live text (pg_get_functiondef on dev, 2026-12-10). A delete still refuses nothing new (a bill
+-- holding a reward keeps its member: bills_reward_guard's sentence). Added: the number leaves the returning list
+-- (before the phone is cleared), the member's pending codes are cancelled, and the birthday is cleared.
+create or replace function member_delete(p_member_id uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
+as $function$
+declare
+  v_m members;
+begin
+  perform member_require_owner();
+  -- the member's open bills first (by id), then the member: the order checkout takes them in
+  perform 1 from bills where member_id = p_member_id and status = 'open' order by id for update;
+  select * into v_m from members where id = p_member_id and deleted_at is null for update;
+  if not found then raise exception 'Member not found'; end if;
+  delete from member_tokens where member_id = v_m.id;
+  delete from member_verify_fails where otp_id in (select id from member_otps where phone = v_m.phone);
+  delete from member_otps where phone = v_m.phone;
+  update bills set member_id = null, updated_at = now() where member_id = v_m.id and status = 'open';
+  -- Craft Rewards: the returning list, pending codes, birthday
+  delete from member_legacy_phones where phone = v_m.phone;
+  update member_redemptions set status = 'cancelled' where member_id = v_m.id and status = 'pending';
+  update members set phone = null, deleted_at = now(),
+         birthday_day = null, birthday_month = null, birthday_set_at = null
+   where id = v_m.id;
+end $function$;
+revoke all on function member_delete(uuid) from public, anon;
+grant execute on function member_delete(uuid) to authenticated;
 
 notify pgrst, 'reload schema';
 select 'loyalty-rewards applied' as result;

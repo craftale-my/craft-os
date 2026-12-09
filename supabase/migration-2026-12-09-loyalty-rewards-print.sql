@@ -7,10 +7,10 @@
 --     ('Reward: <reward name>'); every other label is unchanged
 --   2 pos_shift_report — discounts.rewardsSen / rewardsCount (the shift's bills' live rewarded lines); itemSen and
 --     itemCount no longer include them; sales.discountSen is unchanged (a reward is still a discount)
---   3 print_jobs_member_line — THE FINAL VERSION of this trigger function (it supersedes the one in
---     migration-2026-12-09-loyalty-rewards.sql, which must run first): payload.member gains pointsUsed (the bill's
---     redeem and redeem_return rows, omitted when 0), and a bill that used points but earned none (a reward paid it in
---     full) still prints its member lines, the member then taken from the bill
+--   3 print_jobs_member_line — its only Craft Rewards definition (migration-2026-12-09-loyalty-rewards.sql leaves it
+--     alone): the bill's net points count its earn and refund rows only (a redeem row carries the bill id);
+--     payload.member gains pointsUsed (the bill's redeem and redeem_return rows, omitted when 0), and a bill that used
+--     points but earned none (a reward paid it in full) still prints its member lines, the member then taken from the bill
 -- Grants are unchanged: none of the three is callable by public, anon or authenticated.
 do $$ begin
   if to_regclass('public.member_redemptions') is null
@@ -283,7 +283,7 @@ AS $function$
 $function$;
 revoke all on function pos_shift_report(uuid) from public, anon, authenticated;
 
--- ── 3 print_jobs_member_line (final version; its trigger on print_jobs is migration-2026-11-23-members-pos.sql's) ──
+-- ── 3 print_jobs_member_line (its one Craft Rewards definition; its trigger on print_jobs is migration-2026-11-23-members-pos.sql's) ──
 CREATE OR REPLACE FUNCTION public.print_jobs_member_line()
  RETURNS trigger
  LANGUAGE plpgsql

@@ -13,7 +13,9 @@
 -- Task 2: B1 welcome bonus; B2 returning bonus and the WhatsApp first confirmation; B3 setting the birthday; B4 birthday
 -- due and used; B5 the birthday needs a paying line; B6 expiry; B7 pending codes expire; B8 the rewards back office;
 -- B9 the returning list; B10 member_me, member_ledger and the settings JSON; B11 roles, security definer, the cron job.
--- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 36 ticked, so an error that a
+-- Final review fixes (run last): F1 the seed re-run restores a missing birthday reward; F2 one daily code cap both ways;
+-- F3 member_delete's clean-up. R4 also covers the right code typed for another reward.
+-- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 39 ticked, so an error that a
 -- client skips over can never reach the final "VERIFY OK".
 -- Outlet VERIFY RW: no service charge, not SST registered, 5 sen rounding. Drinks (kind 'drink'): Latte 14.00,
 -- Big 25.00; cakes: Cake 8.00; food: Toast 9.00. Rewards made here (the seeded ones are switched off for the run):
@@ -446,9 +448,18 @@ begin
                         'R4 only the newest code is pending');
   perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], v_old), 'That code is not right.', 'R4 older code');
   perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 older code wrote nothing');
-  -- a code for another reward
+  -- a code for another reward: the right code names its reward, no try counted; a wrong one, or the right one once
+  -- expired, says only "not right" (nothing to probe), no try counted either
   v_code := pg_temp.code('C', 'any');
-  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is not right.', 'R4 a code of another reward');
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is for VR Any drink. Pick that reward.',
+                      'R4 a code of another reward');
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], pg_temp.other(v_code)), 'That code is not right.',
+                      'R4 a wrong code while the newest is for another reward');
+  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 0,
+                        'R4 another reward counts no try');
+  perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 another reward wrote nothing');
+  update member_redemptions set code_expires_at = now() - interval '1 second' where member_id = pg_temp.id('C') and status = 'pending';
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is not right.', 'R4 another reward, expired');
   -- five wrong tries, then the right code
   v_code := pg_temp.code('C', 'any');
   for i in 1..4 loop
@@ -1558,6 +1569,7 @@ begin
   perform set_config('request.jwt.claims', '', true);
   v_me := member_me(pg_temp.tok('W'));
   perform pg_temp.check((v_me->>'rewardsEnabled')::boolean, 'B10 member_me rewardsEnabled: ' || v_me::text);
+  perform pg_temp.check(v_me->'expiryMonths' = '12'::jsonb, 'B10 member_me expiryMonths: ' || v_me::text);
   perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_me->'entries') e where e->>'kind' = 'bonus' and e->>'reason' = 'welcome'
                                    and (e->>'points')::integer = 30), 'B10 member_me bonus welcome: ' || v_me::text);
   perform pg_temp.check(not exists (select 1 from jsonb_array_elements(v_me->'entries') e where not e ? 'reason'), 'B10 every entry has reason');
@@ -1630,13 +1642,103 @@ begin
   perform pg_temp.done('B11');
 end $$;
 
+-- ── F1. The seed re-run: a missing birthday reward comes back; the points rewards are not seeded again ──
+-- (the last sections: the row made here would otherwise be the birthday reward of the R and B sections)
+do $$
+declare
+  v_points integer := (select count(*) from member_rewards where kind = 'points');
+  v_id uuid;
+begin
+  perform pg_temp.check(exists (select 1 from member_rewards where kind = 'birthday'), 'F1 a birthday reward before');
+  -- no reward of kind 'birthday' (the old row stays for its redemptions, as a points reward)
+  update member_rewards set kind = 'points', points_cost = 1 where kind = 'birthday';
+  v_points := v_points + 1;
+  perform member_rewards_seed();
+  v_id := (select id from member_rewards where kind = 'birthday');
+  perform pg_temp.check(v_id is not null and (select name = 'Birthday dessert' and points_cost = 0 from member_rewards where id = v_id),
+                        'F1 the re-run seeds the birthday reward');
+  perform pg_temp.check((select count(*) = 1 from member_reward_slots s where s.reward_id = v_id and s.slot_no = 1 and s.label = 'Dessert'
+                           and s.cap_sen = 1800
+                           and s.category_ids @> (select array_agg(id) from menu_categories where name in ('DESSERT', 'French Tart') and is_active)),
+                        'F1 its slot: DESSERT and French Tart up to 18.00');
+  perform pg_temp.check((select count(*) from member_rewards where kind = 'points') = v_points, 'F1 no points reward seeded again');
+  perform member_rewards_seed();
+  perform pg_temp.check((select count(*) from member_rewards where kind = 'birthday') = 1
+                        and (select count(*) from member_rewards where kind = 'points') = v_points, 'F1 a second re-run adds nothing');
+  perform pg_temp.check(not has_function_privilege('anon', 'member_rewards_seed()', 'execute')
+                        and not has_function_privilege('authenticated', 'member_rewards_seed()', 'execute')
+                        and (select prosecdef from pg_proc where oid = 'member_rewards_seed()'::regprocedure), 'F1 the seed is internal');
+  perform pg_temp.done('F1');
+end $$;
+
+-- ── F2. One daily cap, both ways: today's WhatsApp reward codes stop a sign-in code too; the back office counts both ──
+do $$
+declare
+  v_day  timestamptz := date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur') at time zone 'Asia/Kuala_Lumpur';
+  v_otps integer := (select count(*) from member_otps where created_at >= v_day);
+  v_wa   integer := (select count(*) from member_redemptions where source = 'whatsapp' and code_hash is not null and created_at >= v_day);
+  v_tok  text := (select qr_token from dining_tables where id = pg_temp.id('r1'));
+begin
+  perform pg_temp.check(v_wa >= 1 and v_tok is not null, 'F2 WhatsApp codes today (R13) and a QR table');
+  perform pg_temp.act(pg_temp.id('owner'));
+  perform pg_temp.check((member_settings_get()->>'smsSentToday')::integer = v_otps + v_wa, 'F2 Codes sent today counts both: '
+                        || (member_settings_get()->>'smsSentToday') || ' vs ' || (v_otps + v_wa));
+  update member_settings set sms_daily_cap = v_otps + v_wa where id;
+  perform pg_temp.check(member_otp_request('0129990191', '10.9.9.1', pg_temp.hash('f2'), null, v_tok) = 'cap',
+                        'F2 a sign-in code at the cap made of WhatsApp codes → cap');
+  perform pg_temp.check((select count(*) from member_otps where created_at >= v_day) = v_otps, 'F2 the cap stores no code');
+  update member_settings set sms_daily_cap = v_otps + v_wa + 1 where id;
+  perform pg_temp.check(member_otp_request('0129990191', '10.9.9.1', pg_temp.hash('f2'), null, v_tok) = 'ok', 'F2 below the cap → ok');
+  perform pg_temp.check((member_settings_get()->>'smsSentToday')::integer = v_otps + v_wa + 1, 'F2 the count moves with a sign-in code');
+  update member_settings set sms_daily_cap = 300 where id;
+  perform pg_temp.check(not has_function_privilege('anon', 'member_otp_request(text,text,text,text,text)', 'execute')
+                        and not has_function_privilege('authenticated', 'member_otp_request(text,text,text,text,text)', 'execute')
+                        and has_function_privilege('service_role', 'member_otp_request(text,text,text,text,text)', 'execute'),
+                        'F2 member_otp_request: service role only');
+  perform pg_temp.done('F2');
+end $$;
+
+-- ── F3. Deleting a member: the returning list, pending codes and birthday go; a bill holding a reward still refuses ──
+do $$
+declare
+  v_m uuid; v_b uuid; v_code text; v_res jsonb;
+begin
+  -- refused while an open bill holds a reward (nothing changes)
+  perform pg_temp.member('DX', '+60129990192', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'DX');
+  v_code := pg_temp.code('DX', 'any');
+  v_res := pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], v_code);
+  perform pg_temp.check((v_res->>'ok')::boolean, 'F3 a reward on an open bill: ' || v_res::text);
+  perform pg_temp.act(pg_temp.id('owner'));
+  perform pg_temp.expect_error(format('select member_delete(%L)', pg_temp.id('DX')), 'Remove the reward first.', 'F3 a bill holds a reward');
+  perform pg_temp.check((select deleted_at is null and phone is not null from members where id = pg_temp.id('DX')), 'F3 refused: kept');
+  -- the clean-up
+  v_m := pg_temp.member('DL', '+60129990193', 200);
+  insert into member_legacy_phones(phone) values ('+60129990193') on conflict do nothing;
+  update members set birthday_day = 3, birthday_month = 4, birthday_set_at = now() where id = v_m;
+  perform pg_temp.code('DL', 'any');
+  perform pg_temp.check((select count(*) from member_redemptions where member_id = v_m and status = 'pending') = 1, 'F3 a pending code before');
+  perform member_delete(v_m);
+  perform pg_temp.check((select deleted_at is not null and phone is null and birthday_day is null and birthday_month is null
+                                and birthday_set_at is null from members where id = v_m), 'F3 deleted: phone and birthday cleared');
+  perform pg_temp.check(not exists (select 1 from member_redemptions where member_id = v_m and status = 'pending')
+                        and exists (select 1 from member_redemptions where member_id = v_m and status = 'cancelled'), 'F3 the pending code cancelled');
+  perform pg_temp.check(not exists (select 1 from member_legacy_phones where phone = '+60129990193'), 'F3 off the returning list');
+  perform pg_temp.check((select prosecdef from pg_proc where oid = 'member_delete(uuid)'::regprocedure)
+                        and not has_function_privilege('anon', 'member_delete(uuid)', 'execute')
+                        and has_function_privilege('authenticated', 'member_delete(uuid)', 'execute'), 'F3 member_delete grants');
+  perform pg_temp.done('F3');
+end $$;
+
 -- every section ran (an error a client skipped over would leave one out)
 do $$
 declare
   v_n integer := (select count(*) from pg_temp.sections);
 begin
-  if v_n <> 36 then
-    raise exception 'FAIL: % of 36 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
+  if v_n <> 39 then
+    raise exception 'FAIL: % of 39 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
   end if;
 end $$;
 
