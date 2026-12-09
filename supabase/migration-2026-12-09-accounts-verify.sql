@@ -210,9 +210,9 @@ do $$ begin
   end if;
 end $$;
 select pg_temp.expect_error($q$select ac_save_draft('aaaaaaa8-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'journal', '{"master":{},"details":[]}', '2026-12-09', null, 1, 'x')$q$,
-  'The journal has no date.', '8 journal without a date');
+  'The document has no date.', '8 journal without a date');
 select pg_temp.expect_error($q$select ac_save_draft('aaaaaaa8-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'journal', '{"master":{"docDate":"not-a-date"},"details":[]}', '2026-12-09', null, 1, 'x')$q$,
-  'The journal has no date.', '8 journal with a bad date');
+  'The document has no date.', '8 journal with a bad date');
 
 -- ---- 9. a stale push is reclaimed after 15 minutes with needs_lookup; a stale finish is refused ----
 select ac_save_draft('aaaaaaa5-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'journal', '{"master":{"docDate":"2026-12-09","description":"verify five"},"details":[{"accNo":"904-0000","dr":5},{"accNo":"410-0000","cr":5}]}', '2026-12-09', null, 5, 'verify five');
