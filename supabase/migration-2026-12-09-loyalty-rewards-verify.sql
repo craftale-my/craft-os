@@ -1191,6 +1191,12 @@ begin
   update members set last_visit_at = now() - interval '11 months', joined_at = now() - interval '20 months' where id = v_recent;
   v_never := pg_temp.member('X3', '+60129990110', 40);
   update members set last_visit_at = null, joined_at = now() - interval '13 months' where id = v_never;
+  -- rewards switched off: nobody expires (pending codes still do, B7)
+  update member_settings set rewards_enabled = false where id;
+  perform pg_temp.check(member_expire_points() = 0, 'B6 switched off returns 0');
+  perform pg_temp.check(not exists (select 1 from member_points where kind = 'expire' and member_id in (v_old, v_recent, v_never))
+                        and pg_temp.bal('X1') = 64 and pg_temp.bal('X3') = 40, 'B6 switched off: a 13-month-old member keeps the points');
+  update member_settings set rewards_enabled = true where id;
   -- 0 = never
   update member_settings set expiry_months = 0 where id;
   perform pg_temp.check(member_expire_points() = 0, 'B6 expiry_months 0 returns 0');
@@ -1226,6 +1232,12 @@ begin
   perform pg_temp.check((select status from member_redemptions where id = v_old) = 'expired', 'B7 a code past its time → expired');
   perform pg_temp.check((select status from member_redemptions where id = v_wa) = 'expired', 'B7 a WhatsApp row never given a code → expired');
   perform pg_temp.check((select status from member_redemptions where id = v_new) = 'pending', 'B7 a live code stays pending');
+  -- switched off: stale codes still expire
+  update member_settings set rewards_enabled = false where id;
+  update member_redemptions set code_expires_at = now() - interval '1 second' where id = v_new;
+  perform pg_temp.check(member_expire_points() = 0, 'B7 switched off returns 0');
+  perform pg_temp.check((select status from member_redemptions where id = v_new) = 'expired', 'B7 switched off: a stale code still expires');
+  update member_settings set rewards_enabled = true where id;
   perform pg_temp.check(pg_temp.bal('X4') = 400, 'B7 no points move');
   perform pg_temp.done('B7');
 end $$;
@@ -1361,6 +1373,12 @@ begin
   perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_me->'entries') e where e->>'kind' = 'bonus' and e->>'reason' = 'welcome'
                                    and (e->>'points')::integer = 30), 'B10 member_me bonus welcome: ' || v_me::text);
   perform pg_temp.check(not exists (select 1 from jsonb_array_elements(v_me->'entries') e where not e ? 'reason'), 'B10 every entry has reason');
+  -- an owner's adjust note stays in the back office: member_me returns its reason null
+  perform member_points_add(pg_temp.id('W'), 'adjust', 5, null, null, null, 'owner note: verify', pg_temp.id('owner'));
+  v_me := member_me(pg_temp.tok('W'));
+  perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_me->'entries') e where e->>'kind' = 'adjust' and (e->>'points')::integer = 5
+                                   and e->'reason' = 'null'::jsonb),
+                        'B10 member_me adjust reason null: ' || v_me::text);
   v_me := member_me(pg_temp.tok('A'));
   perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_me->'entries') e where e->>'kind' = 'redeem' and e->>'reason' = 'VR Any drink'),
                         'B10 member_me redeem with the reward''s name: ' || v_me::text);

@@ -818,7 +818,7 @@ create trigger member_tokens_welcome after insert on member_tokens
   for each row execute function member_tokens_welcome();
 
 -- The nightly job (pg_cron, -cron.sql): pending codes past their time become 'expired' (a WhatsApp row that never got
--- a code: 2 minutes); then a member with points whose last earning visit (or joining, if none) is more than
+-- a code: 2 minutes), whether rewards are on or off; then, only while rewards are on, a member with points whose last earning visit (or joining, if none) is more than
 -- expiry_months old gets one 'expire' row to zero. expiry_months 0 = never. Returns how many members expired.
 create or replace function member_expire_points() returns integer
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -826,6 +826,8 @@ declare v_months integer; v_n integer := 0; r record;
 begin
   update member_redemptions set status = 'expired'
    where status = 'pending' and coalesce(code_expires_at, created_at + interval '2 minutes') < now();
+  -- points expire only while the programme is on (it is not announced to guests until the owner switches it on)
+  if not coalesce((select rewards_enabled from member_settings where id), false) then return 0; end if;
   select expiry_months into v_months from member_settings where id;
   if coalesce(v_months, 0) = 0 then return 0; end if;
   for r in select id, points from members
@@ -1074,7 +1076,9 @@ revoke all on function member_legacy_stats() from public, anon;
 grant execute on function member_legacy_stats() to authenticated;
 
 -- Re-created from its live text (migration-2026-11-23-members.sql): each entry gains reason (the new kinds pass
--- through as they are: bonus, redeem, redeem_return, expire), and rewardsEnabled is added.
+-- through as they are: bonus, redeem, redeem_return, expire), and rewardsEnabled is added. The reason is returned
+-- only for bonus (welcome / returning) and redeem / redeem_return (the reward's name): an owner's adjust note stays
+-- in the back office.
 create or replace function member_me(p_token text) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -1090,7 +1094,9 @@ begin
     'entries', coalesce((
       select jsonb_agg(jsonb_build_object('at', x.created_at, 'branchName', x.branch_name,
                                           'points', x.points, 'kind', x.kind, 'reason', x.reason) order by x.created_at desc, x.id)
-        from (select mp.id, mp.created_at, mp.points, mp.kind, mp.reason, br.name as branch_name
+        from (select mp.id, mp.created_at, mp.points, mp.kind,
+                     case when mp.kind in ('bonus', 'redeem', 'redeem_return') then mp.reason end as reason,
+                     br.name as branch_name
                 from member_points mp
                 left join bills b on b.id = mp.bill_id
                 left join branches br on br.id = b.branch_id
