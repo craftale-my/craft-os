@@ -1,7 +1,8 @@
 // Purchase invoices and orders and returns, quotations, invoices and credit notes: one form model for the six.
 // supabase/functions/autocount/documents.ts repeats the checks on the server; that copy is the one that counts.
 
-import { asObj, asRows, textOf, numberOf, type Obj } from './liveDoc'
+import { asObj, asRows, dayOf, textOf, numberOf, type Obj } from './liveDoc'
+import { liveAmount } from './journal'
 
 export type TradeKind = 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'purchase_order' | 'purchase_return'
 
@@ -236,4 +237,33 @@ function livePayload(source: 'quotation' | 'purchase_order', doc: unknown): Reco
 export function liveToTrade(source: 'quotation' | 'purchase_order', doc: unknown, today: string): TradeFormState {
   const p = livePayload(source, doc)
   return source === 'quotation' ? quotationToInvoice(p, today) : orderToBill(p, today)
+}
+
+/** The form's state for a document of this kind as AutoCount holds it, for a change: every field the form owns. */
+export function liveToTradeForm(kind: TradeKind, doc: unknown, today: string): TradeFormState {
+  const w = TRADE_WORDS[kind]
+  const d = asObj(doc)
+  const m = asObj(d.master)
+  const creditor = w.partyKind === 'creditor'
+  const lines = asRows(d.details).map(l => {
+    const qty = numberOf(l, 'qty')
+    return {
+      accNo: w.hasAccount ? textOf(l, 'accNo') : '', description: textOf(l, 'description'),
+      qty: qty === null ? '' : String(qty), unitPrice: liveAmount(numberOf(l, 'unitPrice')),
+      taxCode: textOf(l, 'taxCode'), deptNo: textOf(l, 'deptNo'),
+    }
+  })
+  const flag = Object.keys(m).find(k => k.toLowerCase() === 'submiteinvoice')
+  return {
+    docDate: dayOf(textOf(m, 'docDate')) || today,
+    partyCode: textOf(m, creditor ? 'creditorCode' : 'debtorCode'), partyName: textOf(m, creditor ? 'creditorName' : 'debtorName'),
+    creditTerm: textOf(m, 'creditTerm'), location: textOf(m, creditor ? 'purchaseLocation' : 'salesLocation', 'location'),
+    description: textOf(m, 'description'), note: textOf(m, 'note'),
+    supplierInvoiceNo: kind === 'purchase_invoice' || kind === 'purchase_return' ? textOf(m, 'supplierInvoiceNo') : '',
+    supplierCNNo: kind === 'purchase_return' ? textOf(m, 'supplierCNNo') : '',
+    ourInvoiceNo: kind === 'credit_note' ? textOf(m, 'ourInvoiceNo') : '',
+    reason: kind === 'credit_note' || kind === 'purchase_return' ? textOf(m, 'reason') : '',
+    submitEInvoice: w.eInvoice && flag !== undefined && m[flag] === true,
+    lines: lines.length ? lines : [emptyTradeLine()],
+  }
 }

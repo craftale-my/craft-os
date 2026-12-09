@@ -2,6 +2,7 @@
 // Pure, and tolerant: AutoCount's field names are read without regard to case and what is missing stays empty.
 import type { LedgerDocType, LiveDocument } from './types'
 import { asObj, asRows, centsOf, dayOf, numberOf, textOf, type Obj } from './liveDoc'
+import { isChangeable } from './docs'
 
 export type ViewLayout = 'trade' | 'journal' | 'cash' | 'knockoff'
 
@@ -103,6 +104,8 @@ export type StatusButton = 'won' | 'lost' | 'reopen' | 'close'
 
 export interface ViewActions {
   canVoid: boolean
+  /** A change (Edit) can be entered: a live document of one of the nine changeable types. */
+  canChange: boolean
   /** Quotation and purchase order status marks that fit the current status. */
   status: StatusButton[]
   /** Where "Copy to ..." goes and what it says, or null. */
@@ -114,18 +117,18 @@ export function viewActions(vm: ViewModel): ViewActions {
   const pending = status === 'pending'
   const no = encodeURIComponent(vm.docNo)
   // A voided document can be neither re-marked nor copied: it no longer exists as a live document.
-  if (vm.cancelled) return { canVoid: false, status: [], copy: null }
+  if (vm.cancelled) return { canVoid: false, canChange: false, status: [], copy: null }
   if (vm.docType === 'quotation') {
     const decided = ['lost', 'success', 'won', 'closed'].some(w => status.includes(w))
-    return { canVoid: true, status: pending ? ['won', 'lost'] : decided ? ['reopen'] : [], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` } }
+    return { canVoid: true, canChange: true, status: pending ? ['won', 'lost'] : decided ? ['reopen'] : [], copy: { label: 'Copy to invoice', to: `/accounts/invoices/new?fromDoc=quotation:${no}` } }
   }
   if (vm.docType === 'purchase_order') {
     return {
-      canVoid: true, status: pending || status === 'open' || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
+      canVoid: true, canChange: true, status: pending || status === 'open' || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
       copy: { label: 'Copy to purchase invoice', to: `/accounts/bills/new?fromDoc=purchase_order:${no}` },
     }
   }
-  return { canVoid: true, status: [], copy: null }
+  return { canVoid: true, canChange: isChangeable(vm.docType), status: [], copy: null }
 }
 
 /** Past due: owing something, with a due date before today. Dates are YYYY-MM-DD, so text order is date order. */

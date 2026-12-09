@@ -4,12 +4,14 @@ import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
 import { fetchDraft, fetchMaster, saveDraft, submitDraft } from './accountsApi'
+import { asRecord, changeProblems, changeSaveInput, type ChangeMode } from './change'
+import { TYPE_LABEL, viewPath } from './docs'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
 import { DiscardButton } from './DiscardButton'
 import {
-  emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, toPayload,
+  emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, liveToJournal, toPayload,
   type JournalFormState, type JournalLine,
 } from './journal'
 import type { AcDraft, MasterRow } from './types'
@@ -17,12 +19,15 @@ import type { AcDraft, MasterRow } from './types'
 const INPUT = 'w-full rounded-lg border border-border-mid bg-white px-3 h-10 text-sm text-brown-dark disabled:bg-cream disabled:text-brown-muted'
 const LABEL = 'block text-xs font-medium text-brown-muted mb-1'
 
-export default function JournalFormPage() {
-  const { id } = useParams()
+// `change` puts the form in change mode: it edits a posted journal entry and saves an `amend` draft (see change.ts).
+export default function JournalFormPage({ change }: { change?: ChangeMode }) {
+  const routeId = useParams().id
+  const id = change ? undefined : routeId
   const navigate = useNavigate()
   const { staff } = useAuth()
   const today = useMemo(() => businessDateMYT(new Date()), [])
-  const [draftId] = useState(() => id ?? crypto.randomUUID())
+  const [draftId] = useState(() => change?.draft?.id ?? id ?? crypto.randomUUID())
+  const [loaded, setLoaded] = useState<Record<string, unknown> | null>(null)
   const [draft, setDraft] = useState<AcDraft | null>(null)
   const [form, setForm] = useState<JournalFormState>(() => emptyJournal(today))
   const [accounts, setAccounts] = useState<MasterRow[]>([])
@@ -47,6 +52,12 @@ export default function JournalFormPage() {
         setJournalTypes(jt)
         setDepartments(dept)
         setTaxCodes(tax)
+        if (change) {
+          setDraft(change.draft)
+          setForm(change.draft ? fromPayload(asRecord(change.draft.payload.record), today) : liveToJournal(change.live, today))
+          setLoaded(change.before ?? toPayload(liveToJournal(change.live, today)))
+          return
+        }
         if (id && !existing) setError('This document does not exist.')
         if (existing) { setDraft(existing); setForm(fromPayload(existing.payload, today)) }
       } catch (e) {
@@ -56,8 +67,9 @@ export default function JournalFormPage() {
       }
     })()
     return () => { alive = false }
-  }, [id, today])
+  }, [id, today, change])
 
+  const list = change ? '/accounts/changes' : '/accounts/journal'
   const editable = draft ? canEdit(draft, staff?.id) : !id
   const totals = journalTotals(form.lines)
   const setLine = (i: number, patch: Partial<JournalLine>) =>
@@ -66,7 +78,8 @@ export default function JournalFormPage() {
   const save = async (thenSubmit: boolean) => {
     setError(null)
     if (thenSubmit) {
-      const found = journalProblems(form)
+      const own = journalProblems(form)
+      const found = change ? changeProblems(own, toPayload(form), loaded ?? {}) : own
       setProblems(found)
       if (found.length) return
     } else {
@@ -74,12 +87,14 @@ export default function JournalFormPage() {
     }
     setBusy(true)
     try {
-      await saveDraft({
-        id: draftId, docType: 'journal', payload: toPayload(form), docDate: form.docDate || today,
-        partyCode: null, total: totals.dr / 100, description: form.description.trim(),
-      })
+      await saveDraft(change
+        ? changeSaveInput(draftId, { mode: change, today, record: toPayload(form), before: loaded ?? {}, total: totals.dr / 100, partyCode: null })
+        : {
+          id: draftId, docType: 'journal', payload: toPayload(form), docDate: form.docDate || today,
+          partyCode: null, total: totals.dr / 100, description: form.description.trim(),
+        })
       if (thenSubmit) await submitDraft(draftId)
-      navigate('/accounts/journal')
+      navigate(list)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -93,9 +108,14 @@ export default function JournalFormPage() {
     <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader
         eyebrow="Accounts"
-        title={id ? 'Journal entry' : 'New journal entry'}
-        subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
-        actions={<>{draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}<ViewLink draft={draft} /><ButtonLink to="/accounts/journal" variant="ghost">Back</ButtonLink></>}
+        title={change ? `Change ${TYPE_LABEL.journal} ${change.target.docNo}` : id ? 'Journal entry' : 'New journal entry'}
+        subtitle={change ? 'Nothing changes in AutoCount until someone else approves it'
+          : draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
+        actions={<>
+          {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} changed={!!draft.amended_at} />}
+          {change ? <ButtonLink to={viewPath('journal', change.target.docNo)} variant="secondary">View document</ButtonLink> : <ViewLink draft={draft} />}
+          <ButtonLink to={list} variant="ghost">Back</ButtonLink>
+        </>}
       />
 
       {draft?.status === 'rejected' && draft.reject_reason && (
@@ -188,11 +208,11 @@ export default function JournalFormPage() {
       )}
 
       {!editable && (
-        <div className="flex justify-end"><DiscardButton draft={draft} backTo="/accounts/journal" disabled={busy} /></div>
+        <div className="flex justify-end"><DiscardButton draft={draft} backTo={list} disabled={busy} /></div>
       )}
       {editable && (
         <div className="flex gap-3 justify-end">
-          <DiscardButton draft={draft} backTo="/accounts/journal" disabled={busy} />
+          <DiscardButton draft={draft} backTo={list} disabled={busy} />
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
           <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
         </div>

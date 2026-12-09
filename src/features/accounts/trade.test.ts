@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, liveToTrade, orderToBill, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
+  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, liveToTrade, liveToTradeForm, orderToBill, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
   type TradeFormState, type TradeKind, type TradeLine,
 } from './trade'
 
@@ -280,5 +280,39 @@ describe('orderToBill and liveToTrade', () => {
     const f = liveToTrade('purchase_order', { master: { creditorCode: '400-T001', creditorName: 'Supplier One', purchaseLocation: 'HQ', creditTerm: 'C.O.D.', description: 'Beans' }, details: [{ description: 'Beans', qty: 10, unitPrice: 4.5 }] }, '2026-12-10')
     expect(f).toMatchObject({ partyCode: '400-T001', partyName: 'Supplier One', location: 'HQ', description: 'Beans', lines: [{ description: 'Beans', qty: '10', unitPrice: '4.50' }] })
     expect(liveToTrade('quotation', null, '2026-12-10')).toEqual(emptyTrade('2026-12-10'))
+  })
+})
+
+describe('liveToTradeForm', () => {
+  const invoice = {
+    master: {
+      docNo: 'I-000004', docDate: '2026-12-01T00:00:00', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: '30 DAYS', description: 'Coffee',
+      note: 'Thanks', ref: 'CO-3', salesLocation: 'HQ', inclusiveTax: false, cancelled: false, netTotal: 25, submitEInvoice: true,
+    },
+    details: [{ accNo: '500-0000', description: 'Service', qty: 2, unitPrice: 12.5, taxCode: 'SV-8', deptNo: 'KITCHEN', discount: '' }],
+  }
+  it('reads every field the form owns, accounts and departments included', () => {
+    expect(liveToTradeForm('invoice', invoice, '2026-12-10')).toEqual({
+      docDate: '2026-12-01', partyCode: '300-T001', partyName: 'Customer One', creditTerm: '30 DAYS', location: 'HQ', description: 'Coffee', note: 'Thanks',
+      supplierInvoiceNo: '', supplierCNNo: '', ourInvoiceNo: '', reason: '', submitEInvoice: true,
+      lines: [{ accNo: '500-0000', description: 'Service', qty: '2', unitPrice: '12.50', taxCode: 'SV-8', deptNo: 'KITCHEN' }],
+    })
+  })
+  it('saves back to the payload a new invoice carries', () => {
+    const p = toTradePayload('invoice', liveToTradeForm('invoice', invoice, '2026-12-10')) as { master: Record<string, unknown>; details: Record<string, unknown>[] }
+    expect(p.master).toMatchObject({ docDate: '2026-12-01', debtorCode: '300-T001', salesLocation: 'HQ', creditTerm: '30 DAYS', inclusiveTax: false, submitEInvoice: true })
+    expect(p.details).toEqual([{ accNo: '500-0000', description: 'Service', qty: 2, unitPrice: 12.5, taxCode: 'SV-8', deptNo: 'KITCHEN' }])
+  })
+  it('reads the supplier side and the kind-specific fields', () => {
+    const f = liveToTradeForm('purchase_return', {
+      master: { creditorCode: '400-T001', creditorName: 'Supplier One', purchaseLocation: 'HQ', reason: 'Damaged', supplierInvoiceNo: 'B-1', supplierCNNo: 'CN-2' },
+      details: [{ accNo: '610-0000', description: 'Beans', qty: 1.5, unitPrice: 10 }],
+    }, '2026-12-10')
+    expect(f).toMatchObject({ partyCode: '400-T001', partyName: 'Supplier One', location: 'HQ', reason: 'Damaged', supplierInvoiceNo: 'B-1', supplierCNNo: 'CN-2' })
+    expect(f.lines[0]).toMatchObject({ qty: '1.5', unitPrice: '10.00' })
+  })
+  it('drops the account on a type that has none, and keeps a price with more than two decimals', () => {
+    const f = liveToTradeForm('quotation', { master: { debtorCode: '300-T001' }, details: [{ accNo: 'X', description: 'Setup', qty: 1, unitPrice: 55.125 }] }, '2026-12-10')
+    expect(f.lines[0]).toMatchObject({ accNo: '', unitPrice: '55.125' })
   })
 })

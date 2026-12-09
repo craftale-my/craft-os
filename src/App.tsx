@@ -64,9 +64,10 @@ import JournalFormPage from './features/accounts/JournalForm'
 import ApprovalsPage from './features/accounts/Approvals'
 import CashFormPage from './features/accounts/CashForm'
 import KnockOffFormPage from './features/accounts/KnockOffForm'
-import { AllDocumentsPage, KnockOffListPage, PaymentListPage, ReceiptListPage, VoidListPage } from './features/accounts/CashList'
+import { AllDocumentsPage, ChangeListPage, KnockOffListPage, PaymentListPage, ReceiptListPage, VoidListPage } from './features/accounts/CashList'
 import DocumentViewPage from './features/accounts/DocumentView'
 import VoidFormPage from './features/accounts/VoidForm'
+import ChangeFormPage from './features/accounts/ChangeFormPage'
 import PrintDocumentPage from './features/accounts/PrintDocument'
 import AccountsSettingsPage from './features/accounts/AccountsSettings'
 import TradeFormPage from './features/accounts/TradeForm'
@@ -410,6 +411,9 @@ function AppRoutes() {
       <Route path="/accounts/knockoffs/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/view/:docType/:docNo" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><DocumentViewPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/changes" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><ChangeListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/changes/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><ChangeFormPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/changes/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><ChangeFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/voids" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><VoidListPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/voids/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><VoidFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/voids/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><VoidFormPage /></AppLayout></ProtectedRoute>} />

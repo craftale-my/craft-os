@@ -4,15 +4,16 @@ import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
 import { fetchDocument, fetchDraft, fetchMaster, saveDraft, submitDraft } from './accountsApi'
+import { asRecord, changeProblems, changeSaveInput, type ChangeMode } from './change'
 import { Attachments } from './Attachments'
-import { TYPE_LABEL, listPath } from './docs'
+import { TYPE_LABEL, listPath, viewPath } from './docs'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
 import { DiscardButton } from './DiscardButton'
 import { formatCents } from './journal'
 import {
-  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, liveToTrade, orderToBill, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
+  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, liveToTrade, liveToTradeForm, orderToBill, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
   type TradeFormState, type TradeKind, type TradeLine,
 } from './trade'
 import type { AcDraft, MasterRow } from './types'
@@ -45,28 +46,33 @@ function liveSource(kind: TradeKind, raw: string | null): { type: 'quotation' | 
 
 // The routes of all the types render this one component, so without a key React would carry one document's state,
 // its id included, into the next (a quotation's into the invoice copied from it).
-export default function TradeFormPage({ kind }: { kind: TradeKind }) {
+// `change` puts the form in change mode: it edits a posted document and saves an `amend` draft (see change.ts).
+export default function TradeFormPage({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
   const { id } = useParams()
   const [params] = useSearchParams()
-  return <TradeForm key={`${kind}/${id ?? 'new'}/${params.get('from') ?? ''}/${params.get('fromDoc') ?? ''}/${params.get('party') ?? ''}`} kind={kind} />
+  return <TradeForm key={`${kind}/${id ?? 'new'}/${params.get('from') ?? ''}/${params.get('fromDoc') ?? ''}/${params.get('party') ?? ''}`} kind={kind} change={change} />
 }
 
-function TradeForm({ kind }: { kind: TradeKind }) {
-  const { id } = useParams()
+function TradeForm({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
+  const routeId = useParams().id
+  // In change mode the route's id is the saved change's, which ChangeFormPage has already loaded.
+  const id = change ? undefined : routeId
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const { staff } = useAuth()
   const w = TRADE_WORDS[kind]
-  const list = listPath(kind) ?? '/accounts'
+  const list = change ? '/accounts/changes' : listPath(kind) ?? '/accounts'
   const copyFrom = COPY_FROM[kind]
-  const from = !id && copyFrom ? params.get('from') : null
-  const liveRaw = !id ? params.get('fromDoc') : null
+  const from = !id && !change && copyFrom ? params.get('from') : null
+  const liveRaw = !id && !change ? params.get('fromDoc') : null
   // From a customer's or supplier's page: a new document starts with that account picked.
-  const partyParam = !id ? params.get('party')?.trim() ?? '' : ''
+  const partyParam = !id && !change ? params.get('party')?.trim() ?? '' : ''
   const today = useMemo(() => businessDateMYT(new Date()), [])
-  const [draftId] = useState(() => (id ?? crypto.randomUUID()).toLowerCase())
+  const [draftId] = useState(() => (change?.draft?.id ?? id ?? crypto.randomUUID()).toLowerCase())
   const [draft, setDraft] = useState<AcDraft | null>(null)
   const [form, setForm] = useState<TradeFormState>(() => emptyTrade(today))
+  // What the form loaded from the live document: a change is compared with it, and saved with it for the approver.
+  const [loaded, setLoaded] = useState<Record<string, unknown> | null>(null)
   const [parties, setParties] = useState<MasterRow[]>([])
   const [accounts, setAccounts] = useState<MasterRow[]>([])
   const [terms, setTerms] = useState<MasterRow[]>([])
@@ -98,6 +104,12 @@ function TradeForm({ kind }: { kind: TradeKind }) {
         ])
         if (!alive) return
         setParties(party); setAccounts(acc); setTerms(term); setLocations(loc); setTaxCodes(tax); setDepartments(dept)
+        if (change) {
+          const start = change.draft ? fromTradePayload(kind, asRecord(change.draft.payload.record), today) : liveToTradeForm(kind, change.live, today)
+          setDraft(change.draft); setForm(start)
+          setLoaded(change.before ?? toTradePayload(kind, liveToTradeForm(kind, change.live, today)))
+          return
+        }
         if (id) {
           if (!existing || existing.doc_type !== kind) { setMissing(true); setError('This document does not exist.') }
           else {
@@ -128,7 +140,7 @@ function TradeForm({ kind }: { kind: TradeKind }) {
       }
     })()
     return () => { alive = false }
-  }, [id, from, liveRaw, partyParam, copyFrom, kind, today, w.partyKind, w.hasAccount])
+  }, [id, from, liveRaw, partyParam, copyFrom, kind, today, w.partyKind, w.hasAccount, change])
 
   const editable = draft ? canEdit(draft, staff?.id) : !id && !missing
   const total = tradeTotal(form)
@@ -149,15 +161,18 @@ function TradeForm({ kind }: { kind: TradeKind }) {
   // A code that is not in the active list is kept as typed; Submit refuses it (tradeProblems), Save draft does not.
   const stored = (): TradeFormState => ({ ...form, partyCode: form.partyCode.trim() })
 
-  const persist = async (f: TradeFormState) => saveDraft({
-    id: draftId, docType: kind, payload: toTradePayload(kind, f), docDate: f.docDate || today,
-    partyCode: f.partyCode || null, total: total / 100, description: f.description.trim(),
-  })
+  const persist = async (f: TradeFormState) => (change
+    ? saveDraft(changeSaveInput(draftId, { mode: change, today, record: toTradePayload(kind, f), before: loaded ?? {}, total: total / 100, partyCode: f.partyCode || null }))
+    : saveDraft({
+      id: draftId, docType: kind, payload: toTradePayload(kind, f), docDate: f.docDate || today,
+      partyCode: f.partyCode || null, total: total / 100, description: f.description.trim(),
+    }))
 
   const save = async (thenSubmit: boolean) => {
     setError(null)
     const f = stored()
-    const found = thenSubmit ? tradeProblems(kind, f, parties.map(p => p.code)) : []
+    const own = thenSubmit ? tradeProblems(kind, f, change ? undefined : parties.map(p => p.code)) : []
+    const found = thenSubmit && change ? changeProblems(own, toTradePayload(kind, f), loaded ?? {}) : own
     setProblems(found)
     if (found.length) return
     setBusy(true)
@@ -189,13 +204,14 @@ function TradeForm({ kind }: { kind: TradeKind }) {
   const header = (
     <PageHeader
       eyebrow="Accounts"
-      title={id ? TYPE_LABEL[kind] : `New ${w.one}`}
-      subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
+      title={change ? `Change ${TYPE_LABEL[kind]} ${change.target.docNo}` : id ? TYPE_LABEL[kind] : `New ${w.one}`}
+      subtitle={change ? 'Nothing changes in AutoCount until someone else approves it'
+        : draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
       actions={<>
-        {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}
-        <ViewLink draft={draft} />
-        {draft && kind === 'quotation' && <ButtonLink to={`/accounts/invoices/new?from=${draft.id}`} variant="secondary">Copy to invoice</ButtonLink>}
-        {draft && kind === 'purchase_order' && <ButtonLink to={`/accounts/bills/new?from=${draft.id}`} variant="secondary">Copy to purchase invoice</ButtonLink>}
+        {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} changed={!!draft.amended_at} />}
+        {change ? <ButtonLink to={viewPath(kind, change.target.docNo)} variant="secondary">View document</ButtonLink> : <ViewLink draft={draft} />}
+        {!change && draft && kind === 'quotation' && <ButtonLink to={`/accounts/invoices/new?from=${draft.id}`} variant="secondary">Copy to invoice</ButtonLink>}
+        {!change && draft && kind === 'purchase_order' && <ButtonLink to={`/accounts/bills/new?from=${draft.id}`} variant="secondary">Copy to purchase invoice</ButtonLink>}
         <ButtonLink to={list} variant="ghost">Back</ButtonLink>
       </>}
     />
@@ -234,9 +250,9 @@ function TradeForm({ kind }: { kind: TradeKind }) {
           </div>
           <div>
             <label className={LABEL} htmlFor="tf-party">{w.party}</label>
-            <input id="tf-party" list="tf-parties" className={INPUT} disabled={!editable} value={form.partyCode} onChange={e => pickParty(e.target.value)} />
+            <input id="tf-party" list="tf-parties" className={INPUT} disabled={!editable || !!change} value={form.partyCode} onChange={e => pickParty(e.target.value)} />
             <datalist id="tf-parties">{parties.map(p => <option key={p.code} value={p.code}>{p.name}</option>)}</datalist>
-            {kind === 'quotation' && editable && <p className="text-[11px] text-brown-muted mt-0.5">Leave empty for someone who is not a customer yet.</p>}
+            {kind === 'quotation' && editable && !change && <p className="text-[11px] text-brown-muted mt-0.5">Leave empty for someone who is not a customer yet.</p>}
           </div>
           <div>
             <label className={LABEL} htmlFor="tf-name">{`${w.party} name`}</label>
@@ -358,7 +374,7 @@ function TradeForm({ kind }: { kind: TradeKind }) {
         </table>
       </Card>
 
-      <Attachments draftId={draftId} editable={editable} beforeUpload={saveForUpload} onBusy={setUploading} />
+      {!change && <Attachments draftId={draftId} editable={editable} beforeUpload={saveForUpload} onBusy={setUploading} />}
 
       <div>
         {problems.length > 0 && (

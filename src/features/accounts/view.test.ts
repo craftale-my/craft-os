@@ -63,7 +63,7 @@ describe('viewActions', () => {
 
   it('offers won and lost on a pending quotation, reopen otherwise, and copies it to an invoice', () => {
     expect(viewActions(vm('quotation', { status: 'Pending' }))).toEqual({
-      canVoid: true, status: ['won', 'lost'], copy: { label: 'Copy to invoice', to: '/accounts/invoices/new?fromDoc=quotation:X%2F1' },
+      canVoid: true, canChange: true, status: ['won', 'lost'], copy: { label: 'Copy to invoice', to: '/accounts/invoices/new?fromDoc=quotation:X%2F1' },
     })
     expect(viewActions(vm('quotation', { status: 'Success' })).status).toEqual(['reopen'])
     expect(viewActions(vm('quotation', { status: 'Lost' })).status).toEqual(['reopen'])
@@ -78,8 +78,10 @@ describe('viewActions', () => {
   })
 
   it('offers only a void on other types, and nothing on a voided document', () => {
-    expect(viewActions(vm('invoice', {}))).toEqual({ canVoid: true, status: [], copy: null })
-    expect(viewActions(vm('quotation', { status: 'Pending', cancelled: true }))).toEqual({ canVoid: false, status: [], copy: null })
+    expect(viewActions(vm('invoice', {}))).toEqual({ canVoid: true, canChange: true, status: [], copy: null })
+    expect(viewActions(vm('quotation', { status: 'Pending', cancelled: true }))).toEqual({ canVoid: false, canChange: false, status: [], copy: null })
+    expect(viewActions(vm('knock_off', {})).canChange).toBe(false)
+    expect(viewActions(vm('journal', {})).canChange).toBe(true)
   })
 })
 

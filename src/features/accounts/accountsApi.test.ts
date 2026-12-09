@@ -16,11 +16,13 @@ const answer = (data: unknown) => sb.invoke.mockResolvedValue({ data, error: nul
 
 describe('Plan 4 API calls', () => {
   it('fetches a document and what settled it, or null when AutoCount could not say', async () => {
-    answer({ document: { master: { docNo: 'I-1' }, details: [] }, settledBy: [{ docNo: 'OR-1', date: '2026-12-01', amount: 10 }] })
-    expect(await fetchDocument('invoice', 'I-1')).toEqual({ document: { master: { docNo: 'I-1' }, details: [] }, settledBy: [{ docNo: 'OR-1', date: '2026-12-01', amount: 10 }] })
+    answer({ document: { master: { docNo: 'I-1' }, details: [] }, settledBy: [{ docNo: 'OR-1', date: '2026-12-01', amount: 10 }], basis: 'abc123' })
+    expect(await fetchDocument('invoice', 'I-1')).toEqual({ document: { master: { docNo: 'I-1' }, details: [] }, settledBy: [{ docNo: 'OR-1', date: '2026-12-01', amount: 10 }], basis: 'abc123' })
     expect(sb.invoke).toHaveBeenCalledWith('autocount', { body: { action: 'get_document', docType: 'invoice', docNo: 'I-1' } })
     answer({ document: { master: {} }, settledBy: null })
-    expect((await fetchDocument('invoice', 'I-1')).settledBy).toBeNull()
+    const r = await fetchDocument('invoice', 'I-1')
+    expect(r.settledBy).toBeNull()
+    expect(r.basis).toBe('')
   })
 
   it('throws the function\'s reason when it refuses', async () => {

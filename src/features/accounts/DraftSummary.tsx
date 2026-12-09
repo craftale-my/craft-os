@@ -1,5 +1,6 @@
 import { Attachments } from './Attachments'
 import { Link } from 'react-router-dom'
+import { changeDiff } from './change'
 import { TYPE_LABEL, isLedgerType, viewPath } from './docs'
 import { formatCents } from './journal'
 import { TRADE_WORDS, type TradeKind } from './trade'
@@ -52,6 +53,42 @@ export function DraftSummary({ d }: { d: AcDraft }) {
         <p className="text-sm font-medium text-brown-dark">{`${label} ${text(target.docNo)}`}</p>
         {reason ? <p className="text-sm text-brown-dark whitespace-pre-line mt-1">{`Reason: ${reason}`}</p> : <p className="text-sm text-bad mt-1">reason missing</p>}
         {isLedgerType(type) && <Link className="text-sm text-brown-dark underline underline-offset-2 mt-1 inline-block" to={viewPath(type, text(target.docNo))}>View document</Link>}
+      </div>
+    )
+  }
+
+  if (d.doc_type === 'amend') {
+    const target = (d.payload.target ?? {}) as Row
+    const type = text(target.docType)
+    const diff = changeDiff(type, d.payload.before, d.payload.record)
+    return (
+      <div className="mt-3">
+        <p className="text-sm font-medium text-brown-dark">{`Change ${text(target.docNo)}`}</p>
+        {isLedgerType(type) && <Link className="text-sm text-brown-dark underline underline-offset-2 mt-1 inline-block" to={viewPath(type, text(target.docNo))}>View document</Link>}
+        {diff.fields.length === 0 && !diff.lines && <p className="text-sm text-bad mt-1">nothing differs from the document</p>}
+        {diff.fields.length > 0 && (
+          <ul className="text-sm text-brown-dark mt-2 space-y-0.5">
+            {diff.fields.map(f => <li key={f.label}>{`${f.label}: ${f.from} → ${f.to}`}</li>)}
+          </ul>
+        )}
+        {diff.lines && (
+          <div className="grid gap-4 sm:grid-cols-2 mt-3">
+            {([['Before', diff.lines.before], ['After', diff.lines.after]] as const).map(([title, rows]) => (
+              <div key={title}>
+                <p className="text-xs font-medium text-brown-muted mb-1">{title}</p>
+                <table className="w-full text-xs">
+                  <thead><tr className="text-left text-brown-muted">{diff.lines!.head.map(h => <th key={h} className="py-1 pr-2 font-normal">{h}</th>)}</tr></thead>
+                  <tbody>
+                    {rows.map((r, i) => (
+                      <tr key={i} className="border-t border-border-mid/60">{r.map((c, n) => <td key={n} className="py-1 pr-2 align-top">{c}</td>)}</tr>
+                    ))}
+                    {rows.length === 0 && <tr className="border-t border-border-mid/60"><td className="py-1 text-brown-muted" colSpan={diff.lines!.head.length}>No lines</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     )
   }

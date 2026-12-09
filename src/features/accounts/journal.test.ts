@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, toCents, toPayload,
+  emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, liveToJournal, toCents, toPayload,
   type JournalFormState,
 } from './journal'
 
@@ -131,5 +131,37 @@ describe('toPayload / fromPayload', () => {
     expect(p.master.currencyCode && p.master.journalType).toBeTruthy()   // required by the master model
     expect(p.details.every(l => !!l.accNo)).toBe(true)                    // required by the detail model
     expect(String(p.master.description).length).toBeLessThanOrEqual(80)
+  })
+})
+
+describe('liveToJournal', () => {
+  const live = {
+    master: { docNo: 'GJ-000004', docDate: '2026-12-01T00:00:00', journalType: 'GENERAL', description: 'December accrual', note: ' keep ', docNo2: 'CO-1' },
+    details: [
+      { accNo: '904-0000', description: 'Salaries', dr: 1250.5, cr: 0, taxCode: 'SV-8', deptNo: 'KITCHEN', ref: '' },
+      { accNo: '410-0000', description: 'Accruals', dr: 0, cr: 1250.5, taxCode: '', deptNo: '' },
+    ],
+  }
+  it('reads a live entry into the form, lines in order, amounts as typed', () => {
+    expect(liveToJournal(live, '2026-12-10')).toEqual({
+      docDate: '2026-12-01', journalType: 'GENERAL', description: 'December accrual', note: 'keep',
+      lines: [
+        { accNo: '904-0000', description: 'Salaries', dr: '1250.50', cr: '', taxCode: 'SV-8', deptNo: 'KITCHEN' },
+        { accNo: '410-0000', description: 'Accruals', dr: '', cr: '1250.50', taxCode: '', deptNo: '' },
+      ],
+    })
+  })
+  it('saves back to the same payload a new entry carries', () => {
+    const p = toPayload(liveToJournal(live, '2026-12-10')) as { master: Record<string, unknown>; details: Record<string, unknown>[] }
+    expect(p.master).toMatchObject({ docDate: '2026-12-01', journalType: 'GENERAL', description: 'December accrual', note: 'keep' })
+    expect(p.details.map(l => [l.accNo, l.dr, l.cr])).toEqual([['904-0000', 1250.5, 0], ['410-0000', 0, 1250.5]])
+  })
+  it('keeps an amount with more than two decimals as it is, so the checks flag it', () => {
+    expect(liveToJournal({ details: [{ accNo: 'A', dr: 10.125, cr: 0 }] }, '2026-12-10').lines[0].dr).toBe('10.125')
+  })
+  it('falls back to today and two blank lines for an empty answer', () => {
+    const f = liveToJournal(null, '2026-12-10')
+    expect(f.docDate).toBe('2026-12-10')
+    expect(f.lines).toHaveLength(2)
   })
 })

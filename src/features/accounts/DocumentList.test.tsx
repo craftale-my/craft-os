@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({ fetchDrafts: vi.fn(), callAutocount: vi.fn() }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
 
-import { AllDocumentsPage, ReceiptListPage, VoidListPage } from './CashList'
+import { AllDocumentsPage, ChangeListPage, ReceiptListPage, VoidListPage } from './CashList'
 import { InvoiceListPage } from './TradeList'
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks() })
@@ -68,5 +68,20 @@ describe('document lists', () => {
     expect(api.fetchDrafts).toHaveBeenCalledWith({ docType: 'void', limit: 500 })
     expect(screen.queryByText('In AutoCount')).toBeNull()
     expect(api.callAutocount).not.toHaveBeenCalled()
+  })
+
+  it('lists change drafts only, each opening on the changes pages, with the Changed tag on a changed original', async () => {
+    api.fetchDrafts.mockResolvedValue([row({ id: 'c1', doc_type: 'amend', description: 'Change I-000004' })])
+    render(<MemoryRouter><ChangeListPage /></MemoryRouter>)
+    expect((await screen.findByText('Change I-000004')).closest('a')?.getAttribute('href')).toBe('/accounts/changes/c1')
+    expect(api.fetchDrafts).toHaveBeenCalledWith({ docType: 'amend', limit: 500 })
+    expect(api.callAutocount).not.toHaveBeenCalled()
+  })
+
+  it('tags a posted original that has been changed', async () => {
+    api.fetchDrafts.mockResolvedValue([row({ id: 'i1', doc_type: 'invoice', status: 'posted', description: 'Coffee', amended_at: '2026-12-10T01:00:00Z' })])
+    api.callAutocount.mockResolvedValue({ ok: true, data: { rows: [], more: false } })
+    render(<MemoryRouter><InvoiceListPage /></MemoryRouter>)
+    expect(await screen.findByText('Changed')).toBeTruthy()
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, mergeSettle, toCashPayload,
+  cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, liveToCash, mergeSettle, toCashPayload,
   type CashFormState, type MethodInfo,
 } from './cashbook'
 
@@ -164,5 +164,30 @@ describe('mergeSettle', () => {
     const gone = merged.find(s => s.docNo === 'I-000001')
     expect(gone).toMatchObject({ outstanding: 0, gone: true, amount: '100' })
     expect(cashProblems('receipt', form({ settle: merged }), METHODS)).toContain('I-000001: 100.00 is more than the 0.00 still open')
+  })
+})
+
+describe('liveToCash', () => {
+  const live = {
+    master: { docNo: 'OR-000007', docType: 'OR', docDate: '2026-12-05T00:00:00', dealWith: 'Customer One', description: 'Payment received', note: '', docNo2: 'CO-9' },
+    details: [{ accNo: '300-T001', description: 'Payment', amount: 130, taxCode: '', deptNo: '' }],
+    paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 130, chequeNo: 'CHQ1', bankCharge: 0 }],
+  }
+  it('reads a live receipt, naming the party by the first line whose account is on the active list', () => {
+    expect(liveToCash(live, '2026-12-10', ['300-T001'])).toEqual({
+      docDate: '2026-12-05', partyCode: '300-T001', dealWith: 'Customer One', description: 'Payment received', note: '',
+      lines: [{ accNo: '300-T001', description: 'Payment', amount: '130.00', taxCode: '', deptNo: '' }],
+      methods: [{ paymentMethod: 'BANK', chequeNo: 'CHQ1', amount: '130.00' }], settle: [],
+    })
+    expect(liveToCash(live, '2026-12-10', ['999']).partyCode).toBe('')
+    expect(liveToCash(live, '2026-12-10').partyCode).toBe('')
+  })
+  it('saves back to the payload a new receipt carries, with no settle list', () => {
+    const p = toCashPayload(liveToCash(live, '2026-12-10', ['300-T001']), METHODS)
+    expect(p).toMatchObject({
+      partyCode: '300-T001', master: { docDate: '2026-12-05', journalType: 'BANK', dealWith: 'Customer One', description: 'Payment received' },
+      details: [{ accNo: '300-T001', amount: 130 }], paymentDetails: [{ paymentMethod: 'BANK', chequeNo: 'CHQ1', paymentAmt: 130 }],
+    })
+    expect('settle' in p).toBe(false)
   })
 })

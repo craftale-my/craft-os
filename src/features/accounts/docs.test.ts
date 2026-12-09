@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TYPE_LABEL, canDiscard, draftPath, isLedgerType, listPath, printPath, viewPath } from './docs'
+import { CHANGEABLE, TYPE_LABEL, canDiscard, changePath, draftPath, isChangeable, isLedgerType, listPath, printPath, viewPath } from './docs'
 
 describe('draftPath', () => {
   it('opens each document type on its own page', () => {
@@ -62,5 +62,22 @@ describe('canDiscard', () => {
     expect(canDiscard(null, 'me', true)).toBe(false)
     expect(canDiscard(d('draft'), null, false)).toBe(false)
     expect(canDiscard(d('draft'), undefined, false)).toBe(false)
+  })
+})
+
+describe('change paths', () => {
+  it('opens a change draft on the changes pages, and a change is not a ledger document', () => {
+    expect(draftPath({ id: 'x', doc_type: 'amend' })).toBe('/accounts/changes/x')
+    expect(listPath('amend')).toBe('/accounts/changes')
+    expect(isLedgerType('amend')).toBe(false)
+    expect(TYPE_LABEL.amend).toBe('Change')
+  })
+  it('allows a change to the nine types, not to a knock-off', () => {
+    expect(CHANGEABLE).toHaveLength(9)
+    expect(isChangeable('invoice')).toBe(true)
+    expect(isChangeable('journal')).toBe(true)
+    expect(isChangeable('knock_off')).toBe(false)
+    expect(isChangeable('void')).toBe(false)
+    expect(changePath('invoice', 'I/1')).toBe('/accounts/changes/new?type=invoice&no=I%2F1')
   })
 })

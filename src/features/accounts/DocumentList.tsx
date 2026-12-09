@@ -105,7 +105,7 @@ export function DocumentList({ docType, title, subtitle, newPath, newLabel, noun
                     : (d.description || '(no description)')}
                 </td>
                 <td className="p-3 text-right">{formatCents(Math.round(d.total * 100))}</td>
-                <td className="p-3"><DraftStatusBadge status={d.status} voided={!!d.voided_at} /></td>
+                <td className="p-3"><DraftStatusBadge status={d.status} voided={!!d.voided_at} changed={!!d.amended_at} /></td>
                 <td className="p-3 font-mono text-xs">{d.autocount_doc_no ?? ''}</td>
               </tr>
             ))}
@@ -174,6 +174,6 @@ export default function JournalListPage() {
   return (
     <DocumentList docType="journal" title="Journal" subtitle="Journal entries in Craft OS and in AutoCount"
       newPath="/accounts/journal/new" newLabel="New journal entry" noun="journal entries"
-      footnote="Shows up to 100 entries per month. Open an entry to void it; to change one, void it and enter a new one." />
+      footnote="Shows up to 100 entries per month. Open an entry to change or void it." />
   )
 }

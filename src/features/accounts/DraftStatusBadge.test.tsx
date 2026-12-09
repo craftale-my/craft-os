@@ -17,4 +17,12 @@ describe('DraftStatusBadge', () => {
     expect(screen.getByText('Posted')).toBeTruthy()
     expect(screen.getByText('Void')).toBeTruthy()
   })
+
+  it('adds a quiet Changed tag when a change has posted, unless the document is void', () => {
+    const { unmount } = render(<DraftStatusBadge status="posted" changed />)
+    expect(screen.getByText('Changed')).toBeTruthy()
+    unmount()
+    render(<DraftStatusBadge status="posted" changed voided />)
+    expect(screen.queryByText('Changed')).toBeNull()
+  })
 })

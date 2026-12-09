@@ -1,6 +1,7 @@
 // Receipts (OR) and payment vouchers (PV): what the accountant types, the checks before Submit, and the payload.
 // supabase/functions/autocount/documents.ts repeats the checks on the server; that copy is the one that counts.
-import { formatCents, toCents } from './journal'
+import { formatCents, liveAmount, toCents } from './journal'
+import { asObj, asRows, dayOf, numberOf, textOf } from './liveDoc'
 
 export type CashKind = 'receipt' | 'payment'
 
@@ -169,4 +170,25 @@ export function mergeSettle(kind: CashKind, current: SettleLine[], open: { docNo
     .map(o => ({ docNo: o.docNo, docType: o.docType, docDate: o.docDate, outstanding: o.outstanding, amount: saved.get(o.docNo)?.amount ?? '' }))
   const gone = current.filter(s => s.amount.trim() && !fresh.some(x => x.docNo === s.docNo)).map(s => ({ ...s, outstanding: 0, gone: true }))
   return [...fresh, ...gone]
+}
+
+/**
+ * The form's state for a receipt or payment as AutoCount holds it, for a change. AutoCount keeps no customer or
+ * supplier code on the document, so the party is the first line's account when `partyCodes` (the active list) has it.
+ */
+export function liveToCash(doc: unknown, today: string, partyCodes: readonly string[] = []): CashFormState {
+  const d = asObj(doc)
+  const m = asObj(d.master)
+  const lines = asRows(d.details).map(l => ({
+    accNo: textOf(l, 'accNo'), description: textOf(l, 'description'), amount: liveAmount(numberOf(l, 'amount')),
+    taxCode: textOf(l, 'taxCode'), deptNo: textOf(l, 'deptNo'),
+  }))
+  const methods = asRows(d.paymentDetails).map(x => ({
+    paymentMethod: textOf(x, 'paymentMethod'), chequeNo: textOf(x, 'chequeNo'), amount: liveAmount(numberOf(x, 'paymentAmt')),
+  }))
+  return {
+    docDate: dayOf(textOf(m, 'docDate')) || today, partyCode: lines.find(l => partyCodes.includes(l.accNo))?.accNo ?? '',
+    dealWith: textOf(m, 'dealWith'), description: textOf(m, 'description'), note: textOf(m, 'note'),
+    lines: lines.length ? lines : [emptyCashLine()], methods: methods.length ? methods : [emptyCashMethod()], settle: [],
+  }
 }

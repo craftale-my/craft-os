@@ -1,5 +1,6 @@
 // The journal form: what the accountant types, the checks before Submit, and AutoCount's input model.
 // supabase/functions/autocount/documents.ts repeats the checks on the server; that copy is the one that counts.
+import { asObj, asRows, dayOf, numberOf, textOf } from './liveDoc'
 
 export interface JournalLine {
   accNo: string
@@ -107,4 +108,26 @@ export function fromPayload(p: unknown, today: string): JournalFormState {
     docDate: str(m.docDate).slice(0, 10) || today, journalType: str(m.journalType),
     description: str(m.description), note: str(m.note), lines,
   }
+}
+
+/** The form's state for a journal entry as AutoCount holds it, for a change. */
+export function liveToJournal(doc: unknown, today: string): JournalFormState {
+  const d = asObj(doc)
+  const m = asObj(d.master)
+  const lines = asRows(d.details).map(l => ({
+    accNo: textOf(l, 'accNo'), description: textOf(l, 'description'),
+    dr: liveAmount(numberOf(l, 'dr', 'debit')), cr: liveAmount(numberOf(l, 'cr', 'credit')),
+    taxCode: textOf(l, 'taxCode'), deptNo: textOf(l, 'deptNo'),
+  }))
+  while (lines.length < 2) lines.push(emptyLine())
+  return {
+    docDate: dayOf(textOf(m, 'docDate')) || today, journalType: textOf(m, 'journalType'),
+    description: textOf(m, 'description'), note: textOf(m, 'note'), lines,
+  }
+}
+
+/** A live amount as the form types it: two decimals, or whatever it holds when it has more (the checks then flag it). */
+export function liveAmount(n: number | null): string {
+  if (n === null || !(n > 0)) return ''
+  return Math.abs(n * 100 - Math.round(n * 100)) < 1e-6 ? n.toFixed(2) : String(n)
 }

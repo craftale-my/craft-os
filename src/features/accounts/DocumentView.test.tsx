@@ -173,4 +173,28 @@ describe('DocumentViewPage route', () => {
     await screen.findByRole('heading', { name: /Invoice/ })
     expect(api.fetchDocument).toHaveBeenCalledWith('invoice', 'IV/001')
   })
+
+  it('offers Edit to a live document, left of Void, and not to a void one or a knock-off', async () => {
+    show('/accounts/view/invoice/I-000001')
+    const edit = await screen.findByRole('link', { name: 'Edit' })
+    expect(edit.getAttribute('href')).toBe('/accounts/changes/new?type=invoice&no=I-000001')
+    const links = screen.getAllByRole('link').map(a => a.textContent)
+    expect(links.indexOf('Edit')).toBeLessThan(links.indexOf('Void'))
+    cleanup()
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, master: { ...INVOICE.document.master, cancelled: true } } })
+    show('/accounts/view/invoice/I-000001')
+    await screen.findByRole('heading', { name: 'Invoice I-000001' })
+    expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
+    cleanup()
+    api.fetchDocument.mockResolvedValue({ document: { master: { docNo: 'KO-1', accNo: '300-T001' }, details: [] }, settledBy: [] })
+    show('/accounts/view/knock_off/KO-1')
+    await screen.findByRole('heading', { name: 'Knock-off KO-1' })
+    expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
+  })
+
+  it('tags a document whose Craft OS draft has been changed since', async () => {
+    api.fetchDraftByDocNo.mockResolvedValue({ id: 'd1', doc_type: 'invoice', created_by: 'u1', amended_at: '2026-12-10T01:00:00Z' })
+    show('/accounts/view/invoice/I-000001')
+    expect(await screen.findByText('Changed')).toBeTruthy()
+  })
 })

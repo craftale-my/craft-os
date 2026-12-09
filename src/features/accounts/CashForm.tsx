@@ -4,8 +4,10 @@ import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
 import { fetchDraft, fetchMaster, fetchOpenItems, fetchPaymentMethods, saveDraft, submitDraft } from './accountsApi'
+import { asRecord, changeProblems, changeSaveInput, withoutSettle, type ChangeMode } from './change'
+import { TYPE_LABEL, viewPath } from './docs'
 import {
-  CASH_WORDS, cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, mergeSettle, toCashPayload,
+  CASH_WORDS, cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, liveToCash, mergeSettle, toCashPayload,
   type CashFormState, type CashKind, type CashLine, type CashMethod, type MethodInfo,
 } from './cashbook'
 import { DraftStatusBadge } from './DraftStatusBadge'
@@ -19,15 +21,18 @@ const INPUT = 'w-full rounded-lg border border-border-mid bg-white px-3 h-10 tex
 const LABEL = 'block text-xs font-medium text-brown-muted mb-1'
 const LIST: Record<CashKind, string> = { receipt: '/accounts/receipts', payment: '/accounts/payments' }
 
-export default function CashFormPage({ kind }: { kind: CashKind }) {
-  const { id } = useParams()
+// `change` puts the form in change mode: it edits a posted receipt or payment and saves an `amend` draft (see change.ts).
+export default function CashFormPage({ kind, change }: { kind: CashKind; change?: ChangeMode }) {
+  const routeId = useParams().id
+  const id = change ? undefined : routeId
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const { staff } = useAuth()
   const w = CASH_WORDS[kind]
   const today = useMemo(() => businessDateMYT(new Date()), [])
-  const partyParam = params.get('party')?.trim() ?? ''
-  const [draftId] = useState(() => id ?? crypto.randomUUID())
+  const partyParam = change ? '' : params.get('party')?.trim() ?? ''
+  const [draftId] = useState(() => change?.draft?.id ?? id ?? crypto.randomUUID())
+  const [loaded, setLoaded] = useState<Record<string, unknown> | null>(null)
   const [draft, setDraft] = useState<AcDraft | null>(null)
   const [form, setForm] = useState<CashFormState>(() => emptyCash(today))
   const [parties, setParties] = useState<MasterRow[]>([])
@@ -52,6 +57,15 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
         ])
         if (!alive) return
         setParties(party); setAccounts(acc); setMethods(pm)
+        if (change) {
+          const codes = party.map(p => p.code)
+          const start = change.draft ? fromCashPayload(asRecord(change.draft.payload.record), today) : liveToCash(change.live, today, codes)
+          setDraft(change.draft); setForm(start)
+          // The stored `before` is what the form built from the live document when it first opened.
+          const liveForm = liveToCash(change.live, today, codes)
+          setLoaded(change.before ?? withoutSettle(toCashPayload(liveForm, pm)))
+          return
+        }
         if (id && (!existing || existing.doc_type !== kind)) setError('This document does not exist.')
         else if (existing) { setDraft(existing); setForm(fromCashPayload(existing.payload, today)) }
         else if (!id && partyParam) {
@@ -66,15 +80,16 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
       }
     })()
     return () => { alive = false }
-  }, [id, kind, today, partyParam])
+  }, [id, kind, today, partyParam, change])
 
+  const list = change ? '/accounts/changes' : LIST[kind]
   const editable = draft ? canEdit(draft, staff?.id) : !id
   const party = form.partyCode.trim()
   const knownParty = parties.some(p => p.code === party)
 
   // The party's open invoices or bills, live from AutoCount, whenever an editable form names a known party.
   useEffect(() => {
-    if (!editable || loading || !knownParty || !form.docDate) return
+    if (change || !editable || loading || !knownParty || !form.docDate) return
     let alive = true
     setOpenError(null); setOpening(true)
     fetchOpenItems(party, form.docDate)
@@ -82,7 +97,7 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
       .catch(e => { if (alive) setOpenError(e instanceof Error ? e.message : String(e)) })
       .finally(() => { if (alive) setOpening(false) })
     return () => { alive = false }
-  }, [editable, loading, knownParty, party, form.docDate, kind])
+  }, [change, editable, loading, knownParty, party, form.docDate, kind])
 
   const totals = cashTotals(form)
   const setLine = (i: number, patch: Partial<CashLine>) => setForm(f => ({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, ...patch } : l)) }))
@@ -103,19 +118,22 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
 
   const save = async (thenSubmit: boolean) => {
     setError(null)
-    const found = thenSubmit ? cashProblems(kind, form, methods) : []
+    // Text typed in the party box that is not a customer or supplier account is not stored as one.
+    const stored = { ...form, partyCode: knownParty ? party : '' }
+    const own = thenSubmit ? cashProblems(kind, form, methods) : []
+    const found = thenSubmit && change ? changeProblems(own, withoutSettle(toCashPayload(stored, methods)), loaded ?? {}) : own
     setProblems(found)
     if (found.length) return
     setBusy(true)
     try {
-      // Text typed in the party box that is not a customer or supplier account is not stored as one.
-      const stored = { ...form, partyCode: knownParty ? party : '' }
-      await saveDraft({
-        id: draftId, docType: kind, payload: toCashPayload(stored, methods), docDate: form.docDate || today,
-        partyCode: stored.partyCode || null, total: totals.lines / 100, description: form.description.trim(),
-      })
+      await saveDraft(change
+        ? changeSaveInput(draftId, { mode: change, today, record: withoutSettle(toCashPayload(stored, methods)), before: loaded ?? {}, total: totals.lines / 100, partyCode: stored.partyCode || null })
+        : {
+          id: draftId, docType: kind, payload: toCashPayload(stored, methods), docDate: form.docDate || today,
+          partyCode: stored.partyCode || null, total: totals.lines / 100, description: form.description.trim(),
+        })
       if (thenSubmit) await submitDraft(draftId)
-      navigate(LIST[kind])
+      navigate(list)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -129,9 +147,14 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
     <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader
         eyebrow="Accounts"
-        title={id ? (kind === 'receipt' ? 'Receipt' : 'Payment') : (kind === 'receipt' ? 'New receipt' : 'New payment')}
-        subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
-        actions={<>{draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}<ViewLink draft={draft} /><ButtonLink to={LIST[kind]} variant="ghost">Back</ButtonLink></>}
+        title={change ? `Change ${TYPE_LABEL[kind]} ${change.target.docNo}` : id ? (kind === 'receipt' ? 'Receipt' : 'Payment') : (kind === 'receipt' ? 'New receipt' : 'New payment')}
+        subtitle={change ? 'Nothing changes in AutoCount until someone else approves it'
+          : draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
+        actions={<>
+          {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} changed={!!draft.amended_at} />}
+          {change ? <ButtonLink to={viewPath(kind, change.target.docNo)} variant="secondary">View document</ButtonLink> : <ViewLink draft={draft} />}
+          <ButtonLink to={list} variant="ghost">Back</ButtonLink>
+        </>}
       />
 
       {draft?.status === 'rejected' && draft.reject_reason && (
@@ -150,12 +173,12 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
           </div>
           <div>
             <label className={LABEL} htmlFor="cf-party">{`${w.party} (optional)`}</label>
-            <input id="cf-party" list="cf-parties" className={INPUT} disabled={!editable} value={form.partyCode} onChange={e => pickParty(e.target.value)} />
+            <input id="cf-party" list="cf-parties" className={INPUT} disabled={!editable || !!change} value={form.partyCode} onChange={e => pickParty(e.target.value)} />
             <datalist id="cf-parties">{parties.map(p => <option key={p.code} value={p.code}>{p.name}</option>)}</datalist>
           </div>
           <div>
             <label className={LABEL} htmlFor="cf-deal">{w.from}</label>
-            <input id="cf-deal" className={INPUT} maxLength={100} disabled={!editable} value={form.dealWith} onChange={e => setForm(f => ({ ...f, dealWith: e.target.value }))} />
+            <input id="cf-deal" className={INPUT} maxLength={100} disabled={!editable || !!change} value={form.dealWith} onChange={e => setForm(f => ({ ...f, dealWith: e.target.value }))} />
           </div>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 mt-4">
@@ -232,7 +255,7 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
         </table>
       </Card>
 
-      {(form.settle.length > 0 || openError || opening || (editable && knownParty)) && (
+      {!change && (form.settle.length > 0 || openError || opening || (editable && knownParty)) && (
         <Card padded={false} className="mb-4 overflow-x-auto">
           <div className="p-3 border-b border-border-mid">
             <h2 className="text-sm font-medium text-brown-dark">{w.settles}</h2>
@@ -272,11 +295,11 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
       )}
 
       {!editable && (
-        <div className="flex justify-end"><DiscardButton draft={draft} backTo={LIST[kind]} disabled={busy} /></div>
+        <div className="flex justify-end"><DiscardButton draft={draft} backTo={list} disabled={busy} /></div>
       )}
       {editable && (
         <div className="flex gap-3 justify-end">
-          <DiscardButton draft={draft} backTo={LIST[kind]} disabled={busy} />
+          <DiscardButton draft={draft} backTo={list} disabled={busy} />
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
           <Button disabled={busy || methods.length === 0} onClick={() => save(true)}>Submit for approval</Button>
         </div>

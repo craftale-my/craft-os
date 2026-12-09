@@ -4,7 +4,7 @@ import type { OpenItem } from './knockoff'
 import type { AcDraft, AgingRow, DocType, DocumentResult, DraftStatus, LedgerDocType, MasterKind, MasterRow } from './types'
 
 const DRAFT_COLUMNS = 'id, push_ref, doc_type, status, payload, doc_date, party_code, total, description, created_by, created_at, ' +
-  'updated_at, submitted_at, approved_by, approved_at, reject_reason, fail_kind, autocount_doc_no, last_error, parent_id, voided_at'
+  'updated_at, submitted_at, approved_by, approved_at, reject_reason, fail_kind, autocount_doc_no, last_error, parent_id, voided_at, amended_at'
 
 export async function fetchDrafts(opts: { docType?: DocType; statuses?: DraftStatus[]; limit?: number } = {}): Promise<AcDraft[]> {
   let q = supabase.from('ac_drafts').select(DRAFT_COLUMNS).order('updated_at', { ascending: false }).limit(opts.limit ?? 200)
@@ -83,8 +83,8 @@ const need = <T>(r: CallResult<T>): T => {
 
 /** A document live from AutoCount, with the knock-offs that settled it (null when AutoCount could not say). */
 export async function fetchDocument(docType: LedgerDocType, docNo: string): Promise<DocumentResult> {
-  const r = need(await callAutocount<{ document?: DocumentResult['document']; settledBy?: DocumentResult['settledBy'] }>({ action: 'get_document', docType, docNo }))
-  return { document: r.document ?? {}, settledBy: Array.isArray(r.settledBy) ? r.settledBy : null }
+  const r = need(await callAutocount<{ document?: DocumentResult['document']; settledBy?: DocumentResult['settledBy']; basis?: string }>({ action: 'get_document', docType, docNo }))
+  return { document: r.document ?? {}, settledBy: Array.isArray(r.settledBy) ? r.settledBy : null, basis: typeof r.basis === 'string' ? r.basis : '' }
 }
 
 export type PartySide = 'customer' | 'supplier'

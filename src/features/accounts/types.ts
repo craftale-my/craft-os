@@ -1,9 +1,9 @@
 export type DocType =
   | 'receipt' | 'payment' | 'journal' | 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'knock_off'
-  | 'purchase_order' | 'purchase_return' | 'void' | 'customer' | 'supplier'
+  | 'purchase_order' | 'purchase_return' | 'void' | 'amend' | 'customer' | 'supplier'
 
 /** The types that exist as documents in AutoCount, so they can be opened, voided and printed. */
-export type LedgerDocType = Exclude<DocType, 'void' | 'customer' | 'supplier'>
+export type LedgerDocType = Exclude<DocType, 'void' | 'amend' | 'customer' | 'supplier'>
 
 export type DraftStatus = 'draft' | 'submitted' | 'approved' | 'pushing' | 'posted' | 'failed' | 'unknown' | 'needs_review' | 'rejected'
 
@@ -31,6 +31,8 @@ export interface AcDraft {
   parent_id: string | null
   /** Set once an approved void of this document has posted. */
   voided_at: string | null
+  /** Set once an approved change to this document has posted. */
+  amended_at?: string | null
 }
 
 export type MasterKind =
@@ -78,6 +80,8 @@ export interface DocumentResult {
   document: LiveDocument
   /** The knock-offs that settled it; null when AutoCount could not say. */
   settledBy: { docNo: string; date: string; amount: number }[] | null
+  /** Fingerprint of the live document; a change carries it so a stale one is refused. */
+  basis: string
 }
 
 export interface AgingRow {

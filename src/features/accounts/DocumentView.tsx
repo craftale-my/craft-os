@@ -4,7 +4,7 @@ import { Badge, Button, ButtonLink, Card, PageHeader } from '../../shared/compon
 import { buttonClasses } from '../../shared/components/ui/Button'
 import { fetchDocument, fetchDraftByDocNo, fetchStaffNames, setDocStatus, type DocStatus } from './accountsApi'
 import { Attachments } from './Attachments'
-import { TYPE_LABEL, draftPath, isLedgerType, listPath, printPath, viewPath } from './docs'
+import { TYPE_LABEL, changePath, draftPath, isLedgerType, listPath, printPath, viewPath } from './docs'
 import { formatCents } from './journal'
 import { PARTY_WORDS } from './party'
 import type { AcDraft, DocumentResult, LedgerDocType } from './types'
@@ -144,6 +144,7 @@ function DocumentView({ docType, docNo }: { docType: LedgerDocType; docNo: strin
     <PageHeader eyebrow="Accounts" title={`${TYPE_LABEL[docType]} ${docNo}`} subtitle="As AutoCount holds it"
       actions={<>
         {vm && isPrintable(docType) && <a href={printPath(docType, docNo)} target="_blank" rel="noopener noreferrer" className={buttonClasses('secondary')}>Print</a>}
+        {act?.canChange && <ButtonLink to={changePath(docType, docNo)} variant="secondary">Edit</ButtonLink>}
         {act?.canVoid && <ButtonLink to={`/accounts/voids/new?type=${docType}&no=${encodeURIComponent(docNo)}`} variant="secondary">{voidWord}</ButtonLink>}
         {act?.copy && <ButtonLink to={act.copy.to} variant="secondary">{act.copy.label}</ButtonLink>}
         <ButtonLink to={back} variant="ghost">Back</ButtonLink>
@@ -171,6 +172,7 @@ function DocumentView({ docType, docNo }: { docType: LedgerDocType; docNo: strin
           {vm.cancelled
             ? <><Badge tone="danger">Void</Badge>{vm.voidReason && <span className="text-sm text-brown-dark">{vm.voidReason}</span>}</>
             : vm.status && <Badge tone={/full payment/i.test(vm.status) ? 'success' : 'neutral'}>{vm.status}</Badge>}
+          {!vm.cancelled && draft?.amended_at && <Badge tone="neutral">Changed</Badge>}
         </div>
         <div className="grid gap-4 sm:grid-cols-3">
           {vm.docDate && <Field label="Date">{vm.docDate}</Field>}

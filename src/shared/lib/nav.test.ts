@@ -99,9 +99,9 @@ describe('visibleNav', () => {
       const g = visibleNav(can).find(e => e.id === 'accounts')
       return g && isGroup(g) ? g.children.map(c => c.id) : []
     }
-    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-voids'])
+    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-changes', 'acc-voids'])
     expect(pages(canWith('accounts_approve'))).toEqual(['acc-approvals', 'acc-settings'])
-    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-voids', 'acc-approvals', 'acc-settings'])
+    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-changes', 'acc-voids', 'acc-approvals', 'acc-settings'])
   })
 
   it('highlights the deepest Accounts page', () => {

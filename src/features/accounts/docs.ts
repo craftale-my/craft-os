@@ -3,18 +3,18 @@ import type { AcDraft, DocType, LedgerDocType } from './types'
 export const TYPE_LABEL: Record<DocType, string> = {
   journal: 'Journal entry', receipt: 'Receipt', payment: 'Payment', purchase_invoice: 'Purchase invoice',
   quotation: 'Quotation', invoice: 'Invoice', credit_note: 'Credit note', knock_off: 'Knock-off',
-  purchase_order: 'Purchase order', purchase_return: 'Purchase return', void: 'Void', customer: 'Customer', supplier: 'Supplier',
+  purchase_order: 'Purchase order', purchase_return: 'Purchase return', void: 'Void', amend: 'Change', customer: 'Customer', supplier: 'Supplier',
 }
 
 const BASE: Record<DocType, string> = {
   journal: '/accounts/journal', receipt: '/accounts/receipts', payment: '/accounts/payments', knock_off: '/accounts/knockoffs',
   purchase_invoice: '/accounts/bills', quotation: '/accounts/quotations', invoice: '/accounts/invoices', credit_note: '/accounts/credit-notes',
-  purchase_order: '/accounts/purchase-orders', purchase_return: '/accounts/purchase-returns', void: '/accounts/voids',
+  purchase_order: '/accounts/purchase-orders', purchase_return: '/accounts/purchase-returns', void: '/accounts/voids', amend: '/accounts/changes',
   // A customer's own page is /accounts/customers/<code>; its change drafts live one level down.
   customer: '/accounts/customers/drafts', supplier: '/accounts/suppliers/drafts',
 }
 
-const NOT_LEDGER: readonly DocType[] = ['void', 'customer', 'supplier']
+const NOT_LEDGER: readonly DocType[] = ['void', 'amend', 'customer', 'supplier']
 export const isLedgerType = (t: string): t is LedgerDocType => Object.prototype.hasOwnProperty.call(BASE, t) && !NOT_LEDGER.includes(t as DocType)
 
 /** The list page of a document type, or null when it has none. */
@@ -38,3 +38,12 @@ export const canDiscard = (
   if (!!userId && draft.created_by === userId) return true
   return draft.status === 'failed' && canApprove
 }
+
+/** The posted documents a change can be entered for. */
+export const CHANGEABLE: readonly LedgerDocType[] = [
+  'journal', 'receipt', 'payment', 'purchase_invoice', 'quotation', 'invoice', 'credit_note', 'purchase_order', 'purchase_return',
+]
+export const isChangeable = (t: string): t is LedgerDocType => (CHANGEABLE as readonly string[]).includes(t)
+
+/** Where a change to a posted document starts. */
+export const changePath = (t: LedgerDocType, docNo: string) => `/accounts/changes/new?type=${t}&no=${encodeURIComponent(docNo)}`

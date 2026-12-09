@@ -191,4 +191,31 @@ describe('DraftSummary', () => {
     expect(screen.getByText('Change supplier')).toBeTruthy()
     expect(screen.getByText('No')).toBeTruthy()
   })
+
+  it('shows a change as Change <number>, a link to the document, and only what differs', () => {
+    const rec = (desc: string, qty: number) => ({
+      master: { docDate: '2026-12-01', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: '30 DAYS', salesLocation: 'HQ', description: desc, note: '' },
+      details: [{ accNo: '500-0000', description: 'Service', qty, unitPrice: 10, taxCode: '', deptNo: '' }],
+    })
+    render(<DraftSummary d={d({ doc_type: 'amend', payload: { target: { docType: 'invoice', docNo: 'I-000004' }, basis: 'x', record: rec('Coffee, changed', 3), before: rec('Coffee', 2) } })} />)
+    expect(screen.getByText('Change I-000004')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'View document' }).getAttribute('href')).toBe('/accounts/view/invoice/I-000004')
+    expect(screen.getByText('Description: Coffee → Coffee, changed')).toBeTruthy()
+    expect(screen.getByText('Total before tax: 20.00 → 30.00')).toBeTruthy()
+    expect(screen.queryByText(/^Date:/)).toBeNull()
+    expect(screen.getByText('Before')).toBeTruthy()
+    expect(screen.getByText('After')).toBeTruthy()
+    expect(screen.getByText('2 × 10.00')).toBeTruthy()
+    expect(screen.getByText('3 × 10.00')).toBeTruthy()
+  })
+
+  it('shows no line tables when only a header field changed, and says so when nothing differs', () => {
+    const rec = (note: string) => ({ master: { docDate: '2026-12-01', journalType: 'GENERAL', note }, details: [{ accNo: 'A', dr: 5, cr: 0 }, { accNo: 'B', dr: 0, cr: 5 }] })
+    const { unmount } = render(<DraftSummary d={d({ doc_type: 'amend', payload: { target: { docType: 'journal', docNo: 'GJ-1' }, record: rec('new'), before: rec('') } })} />)
+    expect(screen.getByText('Note: (none) → new')).toBeTruthy()
+    expect(screen.queryByText('Before')).toBeNull()
+    unmount()
+    render(<DraftSummary d={d({ doc_type: 'amend', payload: { target: { docType: 'journal', docNo: 'GJ-1' }, record: rec(''), before: rec('') } })} />)
+    expect(screen.getByText('nothing differs from the document').className).toMatch(/text-bad/)
+  })
 })
