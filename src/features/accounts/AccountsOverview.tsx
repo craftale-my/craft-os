@@ -26,7 +26,7 @@ export default function AccountsOverviewPage() {
   ]
 
   return (
-    <div>
+    <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader eyebrow="Accounts" title="Overview" subtitle="Documents entered here are approved, then posted to AutoCount"
         actions={<ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>} />
       {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}

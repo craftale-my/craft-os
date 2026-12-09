@@ -85,10 +85,10 @@ export default function JournalFormPage() {
     }
   }
 
-  if (loading) return <p className="text-sm text-brown-muted">Loading…</p>
+  if (loading) return <p className="p-6 text-sm text-brown-muted">Loading…</p>
 
   return (
-    <div>
+    <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader
         eyebrow="Accounts"
         title={id ? 'Journal entry' : 'New journal entry'}

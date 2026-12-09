@@ -65,7 +65,7 @@ export default function ApprovalsPage() {
   }
 
   return (
-    <div>
+    <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader eyebrow="Accounts" title="Approvals" subtitle="Nothing reaches AutoCount until someone other than its author approves it" />
       {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
       {note && <Card className="mb-4" tone="white"><p className="text-sm text-brown-dark">{note}</p></Card>}

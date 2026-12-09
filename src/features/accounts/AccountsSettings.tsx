@@ -77,7 +77,7 @@ export default function AccountsSettingsPage() {
   }
 
   return (
-    <div>
+    <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader eyebrow="Accounts" title="Accounts Settings" subtitle="The link to AutoCount Cloud Accounting" />
       <Card className="mb-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">

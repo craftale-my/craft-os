@@ -45,7 +45,7 @@ export default function JournalListPage() {
   const rows = filterDrafts(drafts, show, staff?.id, today)
 
   return (
-    <div>
+    <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader eyebrow="Accounts" title="Journal" subtitle="Journal entries in Craft OS and in AutoCount"
         actions={<ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>} />
       {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
