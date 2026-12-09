@@ -80,15 +80,17 @@ what members spend. The 30% is an assumption; the owner can read real figures on
 - **Merge, move, split:** a bill holding a reward cannot be merged into another bill or split, and its
   rewarded line cannot be moved; remove the reward first. Other bills can still be merged into it.
 - **Welcome bonus:** 30 points the first time a member confirms a WhatsApp code (sign-in, or a redeem code
-  sent by the cashier). A member staff added by number gets it at that moment, not before. If the number
+  sent by the cashier). A member already signed in when Rewards is switched on gets it the next time
+  their member sheet reads the balance. A member staff added by number gets it at that moment, not before. If the number
   is on the returning list (`member_legacy_phones`, loaded by the owner from a Feedme member export) the
   bonus is 50. Once per member.
 - **Birthday:** the member enters day and month once in their member sheet; only the owner can change it
   afterwards. The dessert is offered through the whole birthday month (Malaysia time), once per calendar
   year, on a bill that has at least one other live line with something to pay. A birthday entered during
   its own month starts the next year.
-- **Expiry:** each night, a member whose last earning visit (or joining date, if none) is more than 12
-  months old and who has points gets one `expire` row that brings the balance to zero.
+- **Expiry:** each night, while Rewards is on, a member whose newest credit (points earned, a bonus, a
+  positive adjustment or a returned reward; the joining date if there is none) is more than 12 months old
+  and who has points gets one `expire` row that brings the balance to zero.
 - **Switch:** `Rewards` is off on a new project until the owner turns it on. Off hides the rewards list,
   the bill action and the bonuses; earning carries on.
 
@@ -115,7 +117,7 @@ All UI copy in English.
   it the sheet returns to the balance on its next read.
 - New ledger words in the sheet: `Welcome bonus +30`, `Any drink −150`, `Reward returned +150`,
   `Points expired −64`.
-- Footer line: `Points stay as long as you visit once every 12 months.`
+- Footer line: `Points stay as long as you earn once every 12 months.`
 
 ### Staff (POS)
 
