@@ -5,12 +5,13 @@
 --   1 tables: member_rewards, member_reward_slots, member_redemptions, member_legacy_phones; new columns on
 --     order_items, member_points, members, member_settings; the ledger and item-discount checks; the seed
 --   2 helpers (not callable by clients): code hash, ledger writer with a redemption, welcome stub (Task 2),
---     what a line can take from a slot, the birthday test
+--     what a line can take from a slot, whether a line leaves something to pay, the birthday test
 --   3 pos_reward_apply (the till), member_reward_return (the one way back), pos_reward_remove
 --   4 guest RPCs (anon): member_rewards_list, member_redeem_start, member_redeem_cancel
 --   5 till RPCs: pos_bill_rewards, pos_reward_send; Edge Function only: member_redeem_code_set / _void
---   6 triggers: guards on a rewarded line and bill, returns on a voided line or bill; refunds_member_points
---     re-created so the bill's net counts its earn and refund rows only (a redeem row carries the bill id)
+--   6 triggers: guards on a rewarded line, bill and order (merge), returns on a voided line or open bill;
+--     refunds_member_points and print_jobs_member_line re-created so a bill's net points count its earn and refund
+--     rows only (a redeem row carries the bill id)
 -- Every DELETE / UPDATE has a WHERE: Supabase's API role runs pg-safeupdate.
 do $$ begin
   if to_regclass('public.member_points') is null then
@@ -198,6 +199,21 @@ language sql stable security definer set search_path = public, pg_temp as $$
 $$;
 revoke all on function member_slot_off(order_items, member_reward_slots) from public, anon, authenticated;
 
+-- "Any purchase" (spec §4) = a line that leaves something to pay: live, holding no reward, priced above 0, not fully
+-- taken by a catalog discount (Staff Meal), and with no item discount or one that leaves part of the line (a percent
+-- below 100%, an amount below the line after its catalog discount). A bill discount is not looked at.
+create or replace function member_line_pays(p_item order_items) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select p_item.voided_at is null and p_item.reward_redemption_id is null and p_item.unit_price_sen > 0
+     and coalesce(p_item.catalog_discount_bp, 0) < 10000
+     and (p_item.discount_kind is null
+          or (p_item.discount_kind = 'percent' and p_item.discount_value < 10000)
+          or (p_item.discount_kind = 'amount' and p_item.discount_value <
+                p_item.unit_price_sen * p_item.qty
+                - round(p_item.unit_price_sen * p_item.qty * coalesce(p_item.catalog_discount_bp, 0) / 10000.0)))
+$$;
+revoke all on function member_line_pays(order_items) from public, anon, authenticated;
+
 -- The birthday dessert is due through the birthday month (Malaysia time), except in the year the birthday was
 -- entered during its own month. Whether it was used this year is asked separately.
 create or replace function member_birthday_due(p_member members) returns boolean
@@ -297,9 +313,13 @@ begin
     if v_off <= 0 then return v_no || jsonb_build_object('error', 'That item cannot take this reward.'); end if;
     v_offs := v_offs || v_off;
   end loop;
-  if v_rw.kind = 'birthday' and not exists (
-       select 1 from order_items oi where oi.bill_id = v_bill.id and oi.voided_at is null
-          and oi.id <> all (p_item_ids) and oi.unit_price_sen > 0) then
+  -- the birthday dessert needs another line with something to pay: when it is applied, and when a points reward
+  -- joins a bill that already holds it
+  if (v_rw.kind = 'birthday'
+      or exists (select 1 from member_redemptions r join member_rewards w on w.id = r.reward_id
+                  where r.bill_id = v_bill.id and r.status = 'applied' and w.kind = 'birthday'))
+     and not exists (select 1 from order_items oi where oi.bill_id = v_bill.id
+                        and oi.id <> all (p_item_ids) and member_line_pays(oi)) then
     return v_no || jsonb_build_object('error', 'The birthday dessert comes with any purchase.');
   end if;
 
@@ -669,12 +689,12 @@ drop trigger if exists bills_reward_guard_upd on bills;
 create trigger bills_reward_guard_upd before update of member_id, status on bills
   for each row execute function bills_reward_guard();
 
--- a voided bill gives its rewards back
+-- a voided open bill gives its rewards back
 create or replace function bills_reward_void() returns trigger
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare r record;
 begin
-  if new.status = 'voided' and old.status <> 'voided' then
+  if new.status = 'voided' and old.status = 'open' then
     for r in select id from member_redemptions where bill_id = new.id and status = 'applied' order by id loop
       perform member_reward_return(r.id, new.closed_by);
     end loop;
@@ -684,6 +704,51 @@ end $$;
 revoke all on function bills_reward_void() from public, anon, authenticated;
 drop trigger if exists bills_reward_void on bills;
 create trigger bills_reward_void after update of status on bills for each row execute function bills_reward_void();
+
+-- merge_bills moves the bill's orders before its lines: a bill that holds a reward is refused here, with the
+-- merge sentence (only merge_bills moves orders between bills)
+create or replace function orders_reward_guard() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.bill_id is distinct from old.bill_id
+     and exists (select 1 from member_redemptions where bill_id = old.bill_id and status = 'applied') then
+    raise exception 'Remove the reward before merging';
+  end if;
+  return new;
+end $$;
+revoke all on function orders_reward_guard() from public, anon, authenticated;
+drop trigger if exists orders_reward_guard on orders;
+create trigger orders_reward_guard before update of bill_id on orders
+  for each row execute function orders_reward_guard();
+
+-- Re-created from its live text (migration-2026-11-23-members-pos.sql) with one change: the bill's net points count
+-- its earn and refund rows only, so a bill that used a reward still prints what it earned. Task 3 extends it.
+create or replace function print_jobs_member_line() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_phone  text;
+  v_points integer;
+begin
+  if new.kind <> 'receipt' or new.payload->>'kind' is distinct from 'receipt' or new.payload->>'billNo' is null then
+    return new;
+  end if;
+  begin
+    -- the member is the earn row's (the one the points went to), the number the bill's net points
+    select m.phone, (select coalesce(sum(x.points), 0) from member_points x where x.bill_id = b.id and x.kind in ('earn', 'refund'))
+      into v_phone, v_points
+      from bills b
+      join member_points e on e.bill_id = b.id and e.kind = 'earn'
+      join members m on m.id = e.member_id and m.deleted_at is null
+     where b.branch_id = new.branch_id and b.bill_no = new.payload->>'billNo' and b.status = 'paid';
+    if v_phone is not null and v_points >= 1 then
+      new.payload := new.payload || jsonb_build_object('member', jsonb_build_object('last4', right(v_phone, 4), 'pointsEarned', v_points));
+    end if;
+  exception when others then
+    raise warning 'print_jobs_member_line: % (receipt % printed without its member lines)', sqlerrm, new.payload->>'billNo';
+  end;
+  return new;
+end $$;
+revoke all on function print_jobs_member_line() from public, anon, authenticated;
 
 -- Re-created from migration-2026-11-23-members.sql with one change: the bill's net (what it still holds) counts its
 -- earn and refund rows only. A redeem row now carries the bill id too, and a refund after payment never returns the

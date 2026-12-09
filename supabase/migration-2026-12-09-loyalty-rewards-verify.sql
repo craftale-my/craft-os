@@ -3,8 +3,9 @@
 -- Sections (one DO block each, ids in the temp table fixture): FIXTURE; R1 apply; R2 cap below the price; R3 quantity 2;
 -- R4 refused codes and balance; R5 refused lines; R6 one reward per bill; R7 remove; R8 void line / bill; R9 two slots;
 -- R10 refund after payment; R11 guards; R12 part payments; R13 WhatsApp codes from the till; R14 the switch;
--- R15 roles; R16 security definer + search_path; R17 the bill vectors unchanged; R18 the guest functions.
--- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 19 ticked, so an error that a
+-- R15 roles; R16 security definer + search_path; R17 the bill vectors unchanged; R18 the guest functions;
+-- R19 the birthday dessert and "any purchase".
+-- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 20 ticked, so an error that a
 -- client skips over can never reach the final "VERIFY OK".
 -- Outlet VERIFY RW: no service charge, not SST registered, 5 sen rounding. Drinks (kind 'drink'): Latte 14.00,
 -- Big 25.00; cakes: Cake 8.00; food: Toast 9.00. Rewards made here (the seeded ones are switched off for the run):
@@ -144,6 +145,7 @@ begin
     perform pg_temp.put('r' || i, v_t);
   end loop;
   insert into branch_pos_settings(branch_id) values (v_a);
+  insert into print_routes(branch_id, name, kind, address) values (v_a, 'RWReceipt', 'agent', '127.0.0.1:9100');
   insert into menu_categories(name, sort_order, kind) values ('VERIFY RW DRINKS', 913, 'drink') returning id into v_drink;
   insert into menu_categories(name, sort_order) values ('VERIFY RW CAKES', 914) returning id into v_cake;
   insert into menu_categories(name, sort_order, kind) values ('VERIFY RW FOOD', 915, 'food') returning id into v_food;
@@ -166,6 +168,7 @@ begin
   insert into member_rewards(name, points_cost, sort_order) values ('VR Drink + cake', 300, 92) returning id into v_p;
   insert into member_reward_slots values (v_p, 1, 'Drink', 1800, array[v_drink]), (v_p, 2, 'Cake', 1800, array[v_cake]);
   perform pg_temp.put('combo', v_p);
+  perform pg_temp.put('cakes', v_cake);
   update staff set branch_id = v_a where id = v_owner;
   perform pg_temp.act(v_owner);
   insert into auth.users (id) values (v_cash), (v_sup), (v_dev);
@@ -513,7 +516,31 @@ begin
                         and (select status from member_redemptions where id = v_red) = 'applied', 'R10 no redeem_return after a refund');
   perform pg_temp.check((select points from member_points where bill_id = v_b and kind = 'refund') = -8
                         and pg_temp.bal('H') = 50 and pg_temp.sum_ok('H'), 'R10 the refund takes back what the bill earned, nothing of the reward');
+  perform pg_temp.put('bill10', v_b);
   perform pg_temp.done('R10');
+end $$;
+
+-- R10 (receipt): a paid bill that earned 8 and used a reward prints pointsEarned 8 (a fresh bill, no refund)
+do $$
+declare
+  v_b uuid; v_p jsonb;
+begin
+  perform pg_temp.member('H2', '+60129990017', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte', 'cake']);
+  perform pg_temp.attach(v_b, 'H2');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], pg_temp.code('H2', 'any'))->>'ok')::boolean, 'R10 receipt apply');
+  perform pg_temp.pay_bill(v_b);
+  insert into print_jobs(branch_id, route, kind, payload)
+  values (pg_temp.id('branch'), 'RWReceipt', 'receipt', jsonb_build_object('kind', 'receipt', 'billNo', (select bill_no from bills where id = v_b)));
+  v_p := (select payload from print_jobs where branch_id = pg_temp.id('branch') and kind = 'receipt' order by seq desc limit 1);
+  perform pg_temp.check((v_p->'member'->>'pointsEarned')::integer = 8 and v_p->'member'->>'last4' = '0017',
+                        'R10 the receipt prints what the bill earned: ' || coalesce(v_p::text, 'null'));
+  -- a paid bill set to voided by hand gives nothing back (only an open bill returns)
+  update bills set status = 'voided' where id = v_b;
+  perform pg_temp.check(not exists (select 1 from member_points where bill_id = v_b and kind = 'redeem_return')
+                        and pg_temp.bal('H2') = 58, 'R10 a paid bill voided returns nothing');
+  perform pg_temp.done('R10b');
 end $$;
 
 -- ── R11. Guards ──
@@ -554,7 +581,7 @@ begin
   perform pg_temp.expect_error(format('select pos_bill_clear_member(%L)', v_b), 'Remove the reward first.', 'R11 pos_bill_clear_member');
   perform pg_temp.expect_error(format('select pos_bill_set_member(%L, %L)', v_b, '0129990099'), 'Remove the reward first.', 'R11 pos_bill_set_member');
   perform pg_temp.expect_error(format('select merge_bills(%L, %L)', v_b, v_o),
-    'This item has a reward. Remove the reward first.', 'R11 merge_bills moves the rewarded line first');
+    'Remove the reward before merging', 'R11 merge_bills');
   perform pg_temp.expect_error(format('select checkout_items(%L, %L, %L, %L)', v_b,
                                       jsonb_build_array(jsonb_build_object('itemId', v_t, 'qty', 1)), pg_temp.pay('card', 900), gen_random_uuid()),
     'Remove the reward before splitting', 'R11 checkout_items');
@@ -590,7 +617,8 @@ end $$;
 -- ── R13. Codes sent to WhatsApp from the till ──
 do $$
 declare
-  v_b uuid; v_res jsonb; v_ids uuid[] := '{}'; i integer; v_k uuid;
+  v_b uuid; v_res jsonb; v_ids uuid[] := '{}'; i integer; v_k uuid; v_otps integer; v_wa integer;
+  v_day timestamptz := date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur') at time zone 'Asia/Kuala_Lumpur';
 begin
   perform pg_temp.member('J', '+60129990012', 200);
   perform pg_temp.member('K', '+60129990013', 200);
@@ -628,10 +656,22 @@ begin
   v_k := (pos_reward_send(v_b, pg_temp.id('any'))->>'redemptionId')::uuid;
   perform member_redeem_code_void(v_k);
   perform pg_temp.check((select status from member_redemptions where id = v_k) = 'cancelled', 'R13 void cancels');
-  update member_settings set sms_daily_cap = 0 where id;
   v_k := (pos_reward_send(v_b, pg_temp.id('any'))->>'redemptionId')::uuid;
-  perform pg_temp.check(member_redeem_code_set(v_k, '111111', false)->>'status' = 'cap', 'R13 the daily cap');
+  -- the daily cap counts today's sign-in codes and WhatsApp redemption codes, not the row being set:
+  -- cap = sign-in codes + 1 → refused (J's WhatsApp code counts); cap = both + 1 → this one ok; the next → cap
+  v_otps := (select count(*) from member_otps where created_at >= v_day);
+  v_wa := (select count(*) from member_redemptions where source = 'whatsapp' and code_hash is not null and created_at >= v_day);
+  perform pg_temp.check(v_wa >= 1, 'R13 a WhatsApp code today');
+  update member_settings set sms_daily_cap = v_otps + 1 where id;
+  perform pg_temp.check(member_redeem_code_set(v_k, '111111', false)->>'status' = 'cap', 'R13 WhatsApp codes count toward the cap');
   perform pg_temp.check((select code_hash is null from member_redemptions where id = v_k), 'R13 the cap stores no code');
+  update member_settings set sms_daily_cap = v_otps + v_wa + 1 where id;
+  perform pg_temp.check(member_redeem_code_set(v_k, '111111', false)->>'status' = 'ok', 'R13 the row being set does not count itself');
+  perform pg_temp.member('K2', '+60129990018', 200);
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'K2');
+  v_k := (pos_reward_send(v_b, pg_temp.id('any'))->>'redemptionId')::uuid;
+  perform pg_temp.check(member_redeem_code_set(v_k, '111111', false)->>'status' = 'cap', 'R13 the next one → cap');
   update member_settings set sms_daily_cap = 300 where id;
   -- no dev code where dev codes are not allowed
   update member_settings set dev_codes_allowed = false where id;
@@ -683,7 +723,8 @@ declare
   v_svc   constant text[] := array['member_redeem_code_set(uuid,text,boolean)', 'member_redeem_code_void(uuid)'];
   v_int   constant text[] := array['member_code_hash(uuid,text)', 'member_points_add_r(uuid,text,integer,uuid,text,uuid,uuid)',
                                    'member_reward_return(uuid,uuid)', 'member_welcome(uuid)',
-                                   'member_slot_off(order_items,member_reward_slots)', 'member_birthday_due(members)', 'order_items_reward_guard()',
+                                   'member_slot_off(order_items,member_reward_slots)', 'member_birthday_due(members)', 'member_line_pays(order_items)', 'order_items_reward_guard()',
+                                   'orders_reward_guard()', 'print_jobs_member_line()',
                                    'order_items_reward_void()', 'bills_reward_guard()', 'bills_reward_void()'];
 begin
   foreach t in array array['member_rewards', 'member_reward_slots', 'member_redemptions', 'member_legacy_phones'] loop
@@ -758,22 +799,26 @@ begin
                                 'member_reward_return', 'pos_reward_remove', 'member_redeem_start', 'member_redeem_cancel',
                                 'member_rewards_list', 'pos_bill_rewards', 'pos_reward_send', 'member_redeem_code_set',
                                 'member_redeem_code_void', 'order_items_reward_guard', 'order_items_reward_void',
-                                'bills_reward_guard', 'bills_reward_void', 'refunds_member_points', 'member_birthday_due') loop
+                                'bills_reward_guard', 'bills_reward_void', 'refunds_member_points', 'member_birthday_due',
+                                'member_line_pays', 'orders_reward_guard', 'print_jobs_member_line') loop
     v_n := v_n + 1;
     perform pg_temp.check(r.prosecdef, 'R16 security definer: ' || r.f);
     perform pg_temp.check(r.has_path, 'R16 search_path set: ' || r.f);
   end loop;
-  perform pg_temp.check(v_n = 20, 'R16 the functions counted: ' || v_n);
+  perform pg_temp.check(v_n = 23, 'R16 the functions counted: ' || v_n);
   perform pg_temp.check((select count(*) from pg_trigger where not tgisinternal and tgname in
-                          ('order_items_reward_guard', 'order_items_reward_void', 'bills_reward_guard_ins', 'bills_reward_guard_upd', 'bills_reward_void')) = 5,
-                        'R16 the five triggers');
+                          ('order_items_reward_guard', 'order_items_reward_void', 'bills_reward_guard_ins', 'bills_reward_guard_upd', 'bills_reward_void',
+                           'orders_reward_guard')) = 6,
+                        'R16 the six triggers');
   -- the seed (switched off for this run by the FIXTURE)
   perform pg_temp.check(exists (select 1 from member_rewards where name = 'RM 3 off a drink' and points_cost = 50)
                         and exists (select 1 from member_rewards where name = 'Any drink' and points_cost = 150)
                         and exists (select 1 from member_rewards w join member_reward_slots s on s.reward_id = w.id
                                      where w.name = 'Drink + cake' and w.points_cost = 300 and s.slot_no = 2)
                         and exists (select 1 from member_rewards where kind = 'birthday' and points_cost = 0), 'R16 the seeded rewards');
-  perform pg_temp.check((select not rewards_enabled from member_settings where id) is not null, 'R16 settings have the switch');
+  perform pg_temp.check((select column_default = 'false' and is_nullable = 'NO' from information_schema.columns
+                          where table_schema = 'public' and table_name = 'member_settings' and column_name = 'rewards_enabled'),
+                        'R16 the switch starts off on a new project');
   perform pg_temp.done('R16');
 end $$;
 
@@ -887,13 +932,101 @@ begin
   perform pg_temp.done('R18');
 end $$;
 
+-- ── R19. The birthday dessert through pos_reward_apply; "any purchase" = another line with something to pay ──
+do $$
+declare
+  v_bday uuid := (select id from member_rewards where kind = 'birthday');
+  v_month integer := extract(month from now() at time zone 'Asia/Kuala_Lumpur');
+  v_year integer := extract(year from now() at time zone 'Asia/Kuala_Lumpur');
+  v_b uuid; v_c uuid; v_l uuid; v_t uuid; v_code text; v_res jsonb; v_red uuid; v_k uuid;
+begin
+  perform pg_temp.put('bday', v_bday);
+  update member_rewards set is_active = true where id = v_bday;
+  update member_reward_slots set category_ids = array[pg_temp.id('cakes')] where reward_id = v_bday;
+  perform pg_temp.member('P', '+60129990019', 400);
+  update members set birthday_day = 1, birthday_month = v_month, birthday_set_at = now() - interval '2 years' where id = pg_temp.id('P');
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['cake', 'latte', 'toast']);
+  perform pg_temp.attach(v_b, 'P');
+  v_c := pg_temp.item(v_b, 'cake'); v_l := pg_temp.item(v_b, 'latte'); v_t := pg_temp.item(v_b, 'toast');
+  v_code := pg_temp.code('P', 'bday');
+  -- the wrong month
+  update members set birthday_month = v_month % 12 + 1 where id = pg_temp.id('P');
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[v_c], v_code), 'The birthday dessert is not due.', 'R19 wrong month');
+  -- set during its own month this year
+  update members set birthday_month = v_month, birthday_set_at = now() where id = pg_temp.id('P');
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[v_c], v_code), 'The birthday dessert is not due.', 'R19 set in its own month');
+  update members set birthday_set_at = now() - interval '2 years' where id = pg_temp.id('P');
+  -- no other line with something to pay: toast voided, latte 100% off, then the latte's whole amount off
+  update order_items set voided_at = now(), void_reason = 'verify' where id = v_t;
+  update order_items set discount_kind = 'percent', discount_value = 10000, discount_reason = 'verify',
+                         discount_approved_by = pg_temp.id('sup'), discount_by = pg_temp.id('cashier'), discount_at = now()
+   where id = v_l;
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[v_c], v_code), 'The birthday dessert comes with any purchase.', 'R19 a 100% line');
+  update order_items set discount_kind = 'amount', discount_value = 1400 where id = v_l;
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[v_c], v_code), 'The birthday dessert comes with any purchase.', 'R19 a line taken whole');
+  update order_items set catalog_discount_bp = 10000, discount_kind = null, discount_value = null, discount_reason = null,
+                         discount_approved_by = null, discount_by = null, discount_at = null
+   where id = v_l;
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[v_c], v_code), 'The birthday dessert comes with any purchase.', 'R19 a 100% Staff Meal line');
+  perform pg_temp.check(pg_temp.clean(v_b), 'R19 the refusals wrote nothing');
+  -- a paying line: a 13.00 amount off leaves 1.00 → applied, 0 points, no ledger row, the year set
+  update order_items set catalog_discount_bp = 0, discount_kind = 'amount', discount_value = 1300, discount_reason = 'verify',
+                         discount_approved_by = pg_temp.id('sup'), discount_by = pg_temp.id('cashier'), discount_at = now()
+   where id = v_l;
+  v_res := pg_temp.apply(v_b, 'bday', array[v_c], v_code);
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 400), 'R19 birthday applied: ' || v_res::text);
+  v_red := (select reward_redemption_id from order_items where id = v_c);
+  perform pg_temp.check((select discount_value from order_items where id = v_c) = 800
+                        and (select status = 'applied' and birthday_year = v_year and points_cost = 0 from member_redemptions where id = v_red)
+                        and not exists (select 1 from member_points where redemption_id = v_red)
+                        and pg_temp.bal('P') = 400, 'R19 0 points moved, no ledger row, birthday_year set');
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[v_c], '000000'), 'This bill already has the birthday dessert.', 'R19 twice on a bill');
+  -- a second use this year, on another bill (a WhatsApp code: the sheet will not start one)
+  perform pg_temp.check(member_redeem_start(pg_temp.tok('P'), v_bday) = jsonb_build_object('ok', false, 'reason', 'not_due'), 'R19 the sheet: used');
+  v_b := pg_temp.bill(null, array['cake', 'toast']);
+  perform pg_temp.attach(v_b, 'P');
+  v_k := (pos_reward_send(v_b, v_bday)->>'redemptionId')::uuid;
+  perform pg_temp.check(member_redeem_code_set(v_k, '333333', false)->>'status' = 'ok', 'R19 code set');
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[pg_temp.item(v_b, 'cake')], '333333'),
+                      'The birthday dessert was already used this year.', 'R19 second use this year');
+  -- remove gives it back (nothing in the ledger); a re-apply is not blocked by the once-a-year index
+  v_b := (select bill_id from member_redemptions where id = v_red);
+  v_res := pos_reward_remove(v_b, v_red);
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 400) and (select status from member_redemptions where id = v_red) = 'returned'
+                        and not exists (select 1 from member_points where redemption_id = v_red), 'R19 remove: ' || v_res::text);
+  v_res := pg_temp.apply(v_b, 'bday', array[v_c], pg_temp.code('P', 'bday'));
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 400), 'R19 re-apply after remove: ' || v_res::text);
+  -- the reverse order. A points reward first, then the dessert: no paying line left → refused
+  perform pg_temp.member('Q', '+60129990020', 400);
+  update members set birthday_day = 2, birthday_month = v_month, birthday_set_at = now() - interval '2 years' where id = pg_temp.id('Q');
+  v_b := pg_temp.bill('r2', array['latte', 'cake']);
+  perform pg_temp.attach(v_b, 'Q');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], pg_temp.code('Q', 'any'))->>'ok')::boolean, 'R19 Q any drink');
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[pg_temp.item(v_b, 'cake')], pg_temp.code('Q', 'bday')),
+                      'The birthday dessert comes with any purchase.', 'R19 dessert after a reward that leaves nothing to pay');
+  -- the dessert first, then a points reward on the only paying line → refused; with another paying line → ok
+  v_b := pg_temp.bill('r1', array['latte', 'cake']);
+  perform pg_temp.attach(v_b, 'Q');
+  perform pg_temp.check((pg_temp.apply(v_b, 'bday', array[pg_temp.item(v_b, 'cake')], pg_temp.code('Q', 'bday'))->>'ok')::boolean, 'R19 Q dessert');
+  v_code := pg_temp.code('Q', 'any');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], v_code),
+                      'The birthday dessert comes with any purchase.', 'R19 a reward that leaves the dessert alone');
+  perform pg_temp.check(pg_temp.bill('r1', array['toast']) = v_b, 'R19 a second order on the table''s bill');
+  v_res := pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], v_code);
+  perform pg_temp.check((v_res->>'ok')::boolean and (select count(*) from member_redemptions where bill_id = v_b and status = 'applied') = 2,
+                        'R19 dessert + a reward with the toast to pay: ' || v_res::text);
+  update member_rewards set is_active = false where id = v_bday;
+  perform pg_temp.done('R19');
+end $$;
+
 -- every section ran (an error a client skipped over would leave one out)
 do $$
 declare
   v_n integer := (select count(*) from pg_temp.sections);
 begin
-  if v_n <> 19 then
-    raise exception 'FAIL: % of 19 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
+  if v_n <> 21 then
+    raise exception 'FAIL: % of 21 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
   end if;
 end $$;
 
