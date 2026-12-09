@@ -4,7 +4,7 @@
 -- migration-2026-12-09-loyalty-rewards-verify.sql.
 --   1 tables: member_rewards, member_reward_slots, member_redemptions, member_legacy_phones; new columns on
 --     order_items, member_points, members, member_settings; the ledger and item-discount checks; the seed
---   2 helpers (not callable by clients): code hash, ledger writer with a redemption, welcome stub (Task 2),
+--   2 helpers (not callable by clients): code hash, ledger writer with a redemption, the welcome bonus,
 --     what a line can take from a slot, whether a line leaves something to pay, the birthday test
 --   3 pos_reward_apply (the till), member_reward_return (the one way back), pos_reward_remove
 --   4 guest RPCs (anon): member_rewards_list, member_redeem_start, member_redeem_cancel
@@ -12,6 +12,10 @@
 --   6 triggers: guards on a rewarded line, bill and order (merge), returns on a voided line or open bill;
 --     refunds_member_points and print_jobs_member_line re-created so a bill's net points count its earn and refund
 --     rows only (a redeem row carries the bill id)
+--   7 (Task 2) bonus, birthday, expiry, back office: the welcome bonus by a trigger on member_tokens; the nightly
+--     member_expire_points (scheduled by migration-2026-12-09-loyalty-rewards-cron.sql); member_set_birthday (anon),
+--     member_birthday_set (owner); the rewards back office and reward settings; the returning list; member_me,
+--     member_ledger, member_settings_json and member_public_settings re-created from their live text
 -- Every DELETE / UPDATE has a WHERE: Supabase's API role runs pg-safeupdate.
 do $$ begin
   if to_regclass('public.member_points') is null then
@@ -182,10 +186,27 @@ begin
 end $$;
 revoke all on function member_points_add_r(uuid, text, integer, uuid, text, uuid, uuid) from public, anon, authenticated;
 
--- Task 2 replaces the body; apply calls it for a WhatsApp code
+-- The welcome bonus: once per member, at the first confirmation (a sign-in token, or a WhatsApp code applied at the
+-- till), when rewards are on. 'returning' points for a number on the returning list, else 'welcome' points; a 0 amount
+-- writes no row but still marks the member welcomed.
 create or replace function member_welcome(p_member_id uuid) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$ begin return; end $$;
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_m members; v_s member_settings; v_legacy boolean; v_pts integer;
+begin
+  select * into v_s from member_settings where id;
+  if not coalesce(v_s.rewards_enabled, false) then return; end if;
+  select * into v_m from members where id = p_member_id and deleted_at is null for update;
+  if not found or v_m.welcome_at is not null then return; end if;
+  v_legacy := exists (select 1 from member_legacy_phones where phone = v_m.phone);
+  v_pts := case when v_legacy then v_s.returning_points else v_s.welcome_points end;
+  update members set welcome_at = now() where id = v_m.id;
+  if v_pts > 0 then
+    perform member_points_add_r(v_m.id, 'bonus', v_pts, null,
+                                case when v_legacy then 'returning' else 'welcome' end, null, null);
+  end if;
+end $$;
 revoke all on function member_welcome(uuid) from public, anon, authenticated;
+
 
 -- what one unit of a line can take from a slot: 0 = not eligible
 create or replace function member_slot_off(p_item order_items, p_slot member_reward_slots) returns integer
@@ -778,6 +799,339 @@ begin
   return null;
 end $$;
 revoke all on function refunds_member_points() from public, anon, authenticated;
+
+-- ── bonus, birthday, expiry, back office ──────────────────────────────────────
+-- A token is written only by member_otp_verify (a confirmed sign-in). The sign-in never fails because of the bonus.
+create or replace function member_tokens_welcome() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  begin
+    perform member_welcome(new.member_id);
+  exception when others then
+    raise warning 'member_tokens_welcome: % (sign-in went through without the bonus)', sqlerrm;
+  end;
+  return null;
+end $$;
+revoke all on function member_tokens_welcome() from public, anon, authenticated;
+drop trigger if exists member_tokens_welcome on member_tokens;
+create trigger member_tokens_welcome after insert on member_tokens
+  for each row execute function member_tokens_welcome();
+
+-- The nightly job (pg_cron, -cron.sql): pending codes past their time become 'expired' (a WhatsApp row that never got
+-- a code: 2 minutes); then a member with points whose last earning visit (or joining, if none) is more than
+-- expiry_months old gets one 'expire' row to zero. expiry_months 0 = never. Returns how many members expired.
+create or replace function member_expire_points() returns integer
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_months integer; v_n integer := 0; r record;
+begin
+  update member_redemptions set status = 'expired'
+   where status = 'pending' and coalesce(code_expires_at, created_at + interval '2 minutes') < now();
+  select expiry_months into v_months from member_settings where id;
+  if coalesce(v_months, 0) = 0 then return 0; end if;
+  for r in select id, points from members
+            where deleted_at is null and points > 0
+              and coalesce(last_visit_at, joined_at) < now() - make_interval(months => v_months)
+            for update skip locked loop
+    perform member_points_add_r(r.id, 'expire', -r.points, null, null, null, null);
+    v_n := v_n + 1;
+  end loop;
+  return v_n;
+end $$;
+revoke all on function member_expire_points() from public, anon, authenticated;
+grant execute on function member_expire_points() to service_role;
+
+-- The member sheet's birthday, once: {ok: true} | {ok: false, reason: 'already_set' | 'invalid'}; null for a dead
+-- token. Any real day of a leap year is a date (29 Feb included).
+create or replace function member_set_birthday(p_token text, p_day integer, p_month integer) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_m members;
+  v_n integer;
+begin
+  v_m := member_by_token(p_token);
+  if v_m.id is null then return null; end if;
+  begin
+    if make_date(2024, p_month, p_day) is null then return jsonb_build_object('ok', false, 'reason', 'invalid'); end if;
+  exception when others then
+    return jsonb_build_object('ok', false, 'reason', 'invalid');
+  end;
+  update members set birthday_day = p_day, birthday_month = p_month, birthday_set_at = now()
+   where id = v_m.id and birthday_set_at is null;
+  get diagnostics v_n = row_count;
+  if v_n = 0 then return jsonb_build_object('ok', false, 'reason', 'already_set'); end if;
+  return jsonb_build_object('ok', true);
+end $$;
+revoke all on function member_set_birthday(text, integer, integer) from public;
+grant execute on function member_set_birthday(text, integer, integer) to anon, authenticated;
+
+-- The owner changes a member's birthday (both null clears it, and the member may set it again). A change counts as
+-- set a year ago, so the dessert is due this year in that month.
+create or replace function member_birthday_set(p_member_id uuid, p_day integer, p_month integer) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_ok boolean;
+begin
+  perform member_require_owner();
+  if not exists (select 1 from members where id = p_member_id and deleted_at is null) then
+    raise exception 'Member not found';
+  end if;
+  if p_day is null and p_month is null then
+    update members set birthday_day = null, birthday_month = null, birthday_set_at = null where id = p_member_id;
+    return;
+  end if;
+  begin
+    v_ok := make_date(2024, p_month, p_day) is not null;
+  exception when others then
+    v_ok := false;
+  end;
+  if not coalesce(v_ok, false) then raise exception 'That birthday is not a real date.'; end if;
+  update members set birthday_day = p_day, birthday_month = p_month, birthday_set_at = now() - interval '1 year'
+   where id = p_member_id;
+end $$;
+revoke all on function member_birthday_set(uuid, integer, integer) from public, anon;
+grant execute on function member_birthday_set(uuid, integer, integer) to authenticated;
+
+-- The rewards in the back office's shape: [{id, name, kind, pointsCost, sortOrder, isActive, slots: [{slotNo, label,
+-- capSen, categoryIds}]}], every reward (p_id null) or one. Internal.
+create or replace function member_rewards_json(p_id uuid) returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', w.id, 'name', w.name, 'kind', w.kind, 'pointsCost', w.points_cost, 'sortOrder', w.sort_order,
+           'isActive', w.is_active,
+           'slots', coalesce((select jsonb_agg(jsonb_build_object('slotNo', s.slot_no, 'label', s.label, 'capSen', s.cap_sen,
+                                                                  'categoryIds', to_jsonb(s.category_ids)) order by s.slot_no)
+                                from member_reward_slots s where s.reward_id = w.id), '[]'::jsonb))
+         order by w.sort_order, w.points_cost, w.id), '[]'::jsonb)
+    from member_rewards w
+   where p_id is null or w.id = p_id
+$$;
+revoke all on function member_rewards_json(uuid) from public, anon, authenticated;
+
+-- The back office's rewards list (active and inactive).
+create or replace function member_rewards_admin_list() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  perform member_require_back_office();
+  return member_rewards_json(null);
+end $$;
+revoke all on function member_rewards_admin_list() from public, anon;
+grant execute on function member_rewards_admin_list() to authenticated;
+
+-- The owner saves one reward (the admin list's shape); id null inserts a points reward. The birthday reward is edited
+-- and switched on or off here, never added (its points stay 0); no reward is deleted. The slots are replaced.
+-- Returns the saved reward.
+create or replace function member_rewards_save(p_reward jsonb) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_id    uuid := nullif(p_reward->>'id', '')::uuid;
+  v_old   member_rewards;
+  v_kind  text;
+  v_name  text := btrim(coalesce(p_reward->>'name', ''));
+  v_cost  integer;
+  v_sort  integer;
+  v_on    boolean;
+  v_slots jsonb := coalesce(p_reward->'slots', '[]'::jsonb);
+  v_nos   integer[];
+  s       jsonb;
+  v_cats  uuid[];
+begin
+  perform member_require_owner();
+  if v_id is not null then
+    select * into v_old from member_rewards where id = v_id for update;
+    if not found then raise exception 'Reward not found'; end if;
+    v_kind := v_old.kind;
+    if coalesce(p_reward->>'kind', v_kind) <> v_kind then raise exception 'The kind of a reward cannot change.'; end if;
+  else
+    v_kind := coalesce(p_reward->>'kind', 'points');
+    if v_kind = 'birthday' then raise exception 'The birthday reward cannot be added.'; end if;
+    if v_kind <> 'points' then raise exception 'Unknown reward kind'; end if;
+  end if;
+  if length(v_name) not between 1 and 40 then raise exception 'A reward needs a name of 1 to 40 characters.'; end if;
+  if v_kind = 'birthday' then
+    v_cost := 0;
+  else
+    v_cost := (p_reward->>'pointsCost')::integer;
+    if coalesce(v_cost, 0) <= 0 then raise exception 'Points must be more than 0.'; end if;
+  end if;
+  v_sort := coalesce((p_reward->>'sortOrder')::integer, v_old.sort_order, 0);
+  v_on := coalesce((p_reward->>'isActive')::boolean, v_old.is_active, true);
+  if jsonb_typeof(v_slots) <> 'array' then raise exception 'A reward has one or two parts, numbered 1 and 2.'; end if;
+  v_nos := array(select (x->>'slotNo')::integer from jsonb_array_elements(v_slots) x order by 1);
+  if v_nos is distinct from array[1] and v_nos is distinct from array[1, 2] then
+    raise exception 'A reward has one or two parts, numbered 1 and 2.';
+  end if;
+  for s in select x from jsonb_array_elements(v_slots) x loop
+    if length(btrim(coalesce(s->>'label', ''))) not between 1 and 30 then
+      raise exception 'Each part needs a label of 1 to 30 characters.';
+    end if;
+    if coalesce((s->>'capSen')::integer, 0) <= 0 then raise exception 'Up to RM must be more than 0.'; end if;
+    v_cats := array(select distinct c::uuid from jsonb_array_elements_text(coalesce(s->'categoryIds', '[]'::jsonb)) c);
+    if cardinality(v_cats) = 0 then raise exception 'Choose at least one category for each part.'; end if;
+    if exists (select 1 from unnest(v_cats) c where not exists (select 1 from menu_categories mc where mc.id = c)) then
+      raise exception 'A category was not found.';
+    end if;
+  end loop;
+
+  if v_id is null then
+    insert into member_rewards(name, kind, points_cost, sort_order, is_active)
+    values (v_name, 'points', v_cost, v_sort, v_on) returning id into v_id;
+  else
+    update member_rewards set name = v_name, points_cost = v_cost, sort_order = v_sort, is_active = v_on where id = v_id;
+    delete from member_reward_slots where reward_id = v_id;
+  end if;
+  insert into member_reward_slots(reward_id, slot_no, label, cap_sen, category_ids)
+  select v_id, (x->>'slotNo')::integer, btrim(x->>'label'), (x->>'capSen')::integer,
+         array(select distinct c::uuid from jsonb_array_elements_text(x->'categoryIds') c)
+    from jsonb_array_elements(v_slots) x;
+  return member_rewards_json(v_id)->0;
+end $$;
+revoke all on function member_rewards_save(jsonb) from public, anon;
+grant execute on function member_rewards_save(jsonb) to authenticated;
+
+-- The owner's reward settings (null keeps a value). Returns member_settings_json().
+create or replace function member_reward_settings_set(p_rewards_enabled boolean, p_welcome_points integer,
+                                                      p_returning_points integer, p_expiry_months integer) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  perform member_require_owner();
+  if p_welcome_points is not null and p_welcome_points not between 0 and 10000 then
+    raise exception 'Welcome points must be between 0 and 10000.';
+  end if;
+  if p_returning_points is not null and p_returning_points not between 0 and 10000 then
+    raise exception 'Returning member points must be between 0 and 10000.';
+  end if;
+  if p_expiry_months is not null and p_expiry_months not between 0 and 120 then
+    raise exception 'Points expire after 0 to 120 months.';
+  end if;
+  update member_settings
+     set rewards_enabled = coalesce(p_rewards_enabled, rewards_enabled),
+         welcome_points = coalesce(p_welcome_points, welcome_points),
+         returning_points = coalesce(p_returning_points, returning_points),
+         expiry_months = coalesce(p_expiry_months, expiry_months),
+         updated_at = now(), updated_by = auth.uid()
+   where id;
+  return member_settings_json();
+end $$;
+revoke all on function member_reward_settings_set(boolean, integer, integer, integer) from public, anon;
+grant execute on function member_reward_settings_set(boolean, integer, integer, integer) to authenticated;
+
+-- Re-created from its live text, adding rewardsEnabled, welcomePoints, returningPoints, expiryMonths.
+create or replace function member_settings_json() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select jsonb_build_object('rate', s.rate, 'qrEnabled', s.qr_enabled, 'smsDailyCap', s.sms_daily_cap,
+                            'smsSentToday', (select count(*) from member_otps o
+                                              where o.created_at >= date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur')
+                                                                    at time zone 'Asia/Kuala_Lumpur'),
+                            'rewardsEnabled', s.rewards_enabled, 'welcomePoints', s.welcome_points,
+                            'returningPoints', s.returning_points, 'expiryMonths', s.expiry_months)
+    from member_settings s where s.id
+$$;
+revoke all on function member_settings_json() from public, anon, authenticated;
+
+-- Re-created from its live text, adding welcomePoints and rewardsEnabled (the QR page's join card).
+create or replace function member_public_settings() returns jsonb
+language sql stable security definer set search_path = public, pg_temp as $$
+  select jsonb_build_object('qrEnabled', s.qr_enabled, 'rate', s.rate, 'welcomePoints', s.welcome_points,
+                            'rewardsEnabled', s.rewards_enabled)
+    from member_settings s where s.id
+$$;
+revoke all on function member_public_settings() from public;
+grant execute on function member_public_settings() to anon, authenticated;
+
+-- The returning list, loaded by the owner (a Feedme member export): each number through member_phone_normalise;
+-- blank entries are skipped. {accepted (distinct valid numbers in this call), refused, total (the whole list),
+-- joined (listed numbers that are live members)}.
+create or replace function member_legacy_import(p_phones text[]) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_accepted integer;
+  v_refused  integer;
+begin
+  perform member_require_owner();
+  if coalesce(cardinality(p_phones), 0) > 5000 then raise exception 'At most 5,000 numbers at a time.'; end if;
+  with x as (select member_phone_normalise(r) as phone from unnest(coalesce(p_phones, '{}')) r where nullif(btrim(r), '') is not null),
+       ins as (insert into member_legacy_phones(phone) select distinct phone from x where phone is not null
+               on conflict do nothing returning 1)
+  select count(distinct phone), count(*) filter (where phone is null) into v_accepted, v_refused from x;
+  return jsonb_build_object('accepted', v_accepted, 'refused', v_refused,
+    'total', (select count(*) from member_legacy_phones),
+    'joined', (select count(*) from member_legacy_phones l
+                where exists (select 1 from members m where m.phone = l.phone and m.deleted_at is null)));
+end $$;
+revoke all on function member_legacy_import(text[]) from public, anon;
+grant execute on function member_legacy_import(text[]) to authenticated;
+
+-- The returning list in the back office: {total, joined}.
+create or replace function member_legacy_stats() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  perform member_require_back_office();
+  return jsonb_build_object(
+    'total', (select count(*) from member_legacy_phones),
+    'joined', (select count(*) from member_legacy_phones l
+                where exists (select 1 from members m where m.phone = l.phone and m.deleted_at is null)));
+end $$;
+revoke all on function member_legacy_stats() from public, anon;
+grant execute on function member_legacy_stats() to authenticated;
+
+-- Re-created from its live text (migration-2026-11-23-members.sql): each entry gains reason (the new kinds pass
+-- through as they are: bonus, redeem, redeem_return, expire), and rewardsEnabled is added.
+create or replace function member_me(p_token text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_m members;
+begin
+  v_m := member_by_token(p_token);
+  if v_m.id is null then return null; end if;
+  return jsonb_build_object(
+    'phoneMasked', member_phone_mask(v_m.phone),
+    'points', v_m.points,
+    'rate', (select rate from member_settings where id),
+    'rewardsEnabled', coalesce((select rewards_enabled from member_settings where id), false),
+    'entries', coalesce((
+      select jsonb_agg(jsonb_build_object('at', x.created_at, 'branchName', x.branch_name,
+                                          'points', x.points, 'kind', x.kind, 'reason', x.reason) order by x.created_at desc, x.id)
+        from (select mp.id, mp.created_at, mp.points, mp.kind, mp.reason, br.name as branch_name
+                from member_points mp
+                left join bills b on b.id = mp.bill_id
+                left join branches br on br.id = b.branch_id
+               where mp.member_id = v_m.id
+               order by mp.created_at desc, mp.id limit 5) x), '[]'::jsonb));
+end $$;
+revoke all on function member_me(text) from public;
+grant execute on function member_me(text) to anon, authenticated;
+
+-- Re-created from its live text: a redeem / redeem_return row's reason is its redemption's reward_name, and the
+-- member gains birthdayDay, birthdayMonth.
+create or replace function member_ledger(p_member_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+  v_m members;
+begin
+  perform member_require_back_office();
+  select * into v_m from members where id = p_member_id;
+  if not found then return null; end if;
+  return jsonb_build_object(
+    'member', jsonb_build_object('id', v_m.id, 'phone', v_m.phone, 'points', v_m.points, 'joinedAt', v_m.joined_at,
+                                 'lastVisitAt', v_m.last_visit_at, 'deletedAt', v_m.deleted_at,
+                                 'birthdayDay', v_m.birthday_day, 'birthdayMonth', v_m.birthday_month),
+    'entries', coalesce((
+      select jsonb_agg(jsonb_build_object('id', x.id, 'at', x.created_at, 'kind', x.kind, 'points', x.points,
+                                          'billId', x.bill_id, 'billNo', x.bill_no, 'branchName', x.branch_name,
+                                          'reason', x.reason, 'staffName', x.staff_name)
+                       order by x.created_at desc, x.id)
+        from (select mp.id, mp.created_at, mp.kind, mp.points, mp.bill_id,
+                     case when mp.kind in ('redeem', 'redeem_return') then coalesce(r.reward_name, mp.reason) else mp.reason end as reason,
+                     b.bill_no, br.name as branch_name, s.name as staff_name
+                from member_points mp
+                left join member_redemptions r on r.id = mp.redemption_id
+                left join bills b on b.id = mp.bill_id
+                left join branches br on br.id = b.branch_id
+                left join staff s on s.id = mp.staff_id
+               where mp.member_id = v_m.id
+               order by mp.created_at desc, mp.id limit 500) x), '[]'::jsonb));
+end $$;
+revoke all on function member_ledger(uuid) from public, anon;
+grant execute on function member_ledger(uuid) to authenticated;
 
 notify pgrst, 'reload schema';
 select 'loyalty-rewards applied' as result;

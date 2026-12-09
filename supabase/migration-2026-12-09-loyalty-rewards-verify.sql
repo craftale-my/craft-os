@@ -5,7 +5,10 @@
 -- R10 refund after payment; R11 guards; R12 part payments; R13 WhatsApp codes from the till; R14 the switch;
 -- R15 roles; R16 security definer + search_path; R17 the bill vectors unchanged; R18 the guest functions;
 -- R19 the birthday dessert and "any purchase".
--- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 20 ticked, so an error that a
+-- Task 2: B1 welcome bonus; B2 returning bonus and the WhatsApp first confirmation; B3 setting the birthday; B4 birthday
+-- due and used; B5 the birthday needs a paying line; B6 expiry; B7 pending codes expire; B8 the rewards back office;
+-- B9 the returning list; B10 member_me, member_ledger and the settings JSON; B11 roles, security definer, the cron job.
+-- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 32 ticked, so an error that a
 -- client skips over can never reach the final "VERIFY OK".
 -- Outlet VERIFY RW: no service charge, not SST registered, 5 sen rounding. Drinks (kind 'drink'): Latte 14.00,
 -- Big 25.00; cakes: Cake 8.00; food: Toast 9.00. Rewards made here (the seeded ones are switched off for the run):
@@ -136,7 +139,9 @@ begin
   -- the role defaults decide (owner: every outlet and access_settings; staff: neither)
   update system_role_permissions set permissions = permissions - 'pos_login' - 'all_branches' - 'access_settings' - 'pos_supervise'
    where true;
-  update member_settings set rate = 1, qr_enabled = true, sms_daily_cap = 300, dev_codes_allowed = true, rewards_enabled = true where id;
+  -- welcome and returning points 0: the R sections' members get no bonus from their token (B1 and B2 set them)
+  update member_settings set rate = 1, qr_enabled = true, sms_daily_cap = 300, dev_codes_allowed = true, rewards_enabled = true,
+                             welcome_points = 0, returning_points = 0, expiry_months = 12 where id;
   update member_rewards set is_active = false where is_active;   -- the seeded rewards stay out of the run
   insert into branches(name, address) values ('VERIFY RW', 'r') returning id into v_a;
   perform pg_temp.put('branch', v_a);
@@ -1020,13 +1025,412 @@ begin
   perform pg_temp.done('R19');
 end $$;
 
+-- ── B1. Welcome bonus: the first token (a confirmed sign-in) gives 30, once; switched off gives nothing ──
+do $$
+declare
+  v_m uuid; v_o uuid;
+begin
+  update member_settings set welcome_points = 30, returning_points = 50 where id;
+  insert into members(phone) values ('+60129990101') returning id into v_m;
+  perform pg_temp.put('W', v_m);
+  insert into member_tokens(member_id, token_hash, expires_at) values (v_m, pg_temp.hash(pg_temp.tok('W')), now() + interval '1 day');
+  perform pg_temp.check((select count(*) from member_points where member_id = v_m) = 1
+                        and (select kind = 'bonus' and points = 30 and reason = 'welcome' and bill_id is null
+                               from member_points where member_id = v_m),
+                        'B1 one bonus row +30 welcome');
+  perform pg_temp.check((select welcome_at = now() and points = 30 from members where id = v_m) and pg_temp.sum_ok('W'),
+                        'B1 welcome_at set, balance 30');
+  insert into member_tokens(member_id, token_hash, expires_at) values (v_m, pg_temp.hash('tok-W2-verify-0001'), now() + interval '1 day');
+  perform pg_temp.check((select count(*) from member_points where member_id = v_m) = 1 and pg_temp.bal('W') = 30, 'B1 a second token: no second row');
+  -- switched off: nothing, and the bonus waits
+  update member_settings set rewards_enabled = false where id;
+  insert into members(phone) values ('+60129990102') returning id into v_o;
+  insert into member_tokens(member_id, token_hash, expires_at) values (v_o, pg_temp.hash('tok-W3-verify-0001'), now() + interval '1 day');
+  perform pg_temp.check(not exists (select 1 from member_points where member_id = v_o)
+                        and (select welcome_at is null and points = 0 from members where id = v_o), 'B1 switched off: no row, welcome_at null');
+  update member_settings set rewards_enabled = true where id;
+  -- welcome points 0: welcome_at is set, no row
+  update member_settings set welcome_points = 0 where id;
+  insert into member_tokens(member_id, token_hash, expires_at) values (v_o, pg_temp.hash('tok-W4-verify-0001'), now() + interval '1 day');
+  perform pg_temp.check(not exists (select 1 from member_points where member_id = v_o)
+                        and (select welcome_at is not null from members where id = v_o), 'B1 welcome points 0: welcome_at set, no row');
+  update member_settings set welcome_points = 30 where id;
+  perform pg_temp.done('B1');
+end $$;
+
+-- ── B2. Returning bonus for a listed number; a WhatsApp code is a first confirmation, before the balance check ──
+do $$
+declare
+  v_m uuid; v_b uuid; v_k uuid; v_res jsonb;
+begin
+  insert into member_legacy_phones(phone) values ('+60129990103') on conflict do nothing;
+  insert into members(phone) values ('+60129990103') returning id into v_m;
+  insert into member_tokens(member_id, token_hash, expires_at) values (v_m, pg_temp.hash('tok-RT-verify-0001'), now() + interval '1 day');
+  perform pg_temp.check((select count(*) from member_points where member_id = v_m) = 1
+                        and (select kind = 'bonus' and points = 50 and reason = 'returning' from member_points where member_id = v_m)
+                        and (select points from members where id = v_m) = 50, 'B2 returning +50');
+  -- a member added at the till by number, 130 points, never confirmed: a WhatsApp code adds 30 first, then 150 is used
+  insert into members(phone) values ('+60129990104') returning id into v_m;
+  perform pg_temp.put('WA', v_m);
+  perform member_points_add(v_m, 'adjust', 130, null, null, null, 'verify', pg_temp.id('owner'));
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'WA');
+  v_k := (pos_reward_send(v_b, pg_temp.id('any'))->>'redemptionId')::uuid;
+  perform pg_temp.check(member_redeem_code_set(v_k, '444444', false)->>'status' = 'ok', 'B2 code set');
+  v_res := pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], '444444');
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 10), 'B2 apply after the welcome: ' || v_res::text);
+  perform pg_temp.check((select count(*) from member_points where member_id = v_m and kind = 'bonus' and reason = 'welcome' and points = 30) = 1
+                        and (select welcome_at is not null from members where id = v_m) and pg_temp.sum_ok('WA'), 'B2 the welcome row came with the code');
+  update member_settings set welcome_points = 0, returning_points = 0 where id;   -- later members start at their own balance
+  perform pg_temp.done('B2');
+end $$;
+
+-- ── B3. The member sets the birthday once; the owner can change or clear it ──
+do $$
+declare
+  v_m uuid;
+begin
+  perform set_config('request.jwt.claims', '', true);
+  v_m := pg_temp.member('BD', '+60129990105', 0);
+  perform pg_temp.check(member_set_birthday(pg_temp.tok('BD'), 31, 2) = jsonb_build_object('ok', false, 'reason', 'invalid'), 'B3 31 Feb invalid');
+  perform pg_temp.check(member_set_birthday(pg_temp.tok('BD'), 0, 5) = jsonb_build_object('ok', false, 'reason', 'invalid'), 'B3 day 0 invalid');
+  perform pg_temp.check(member_set_birthday(pg_temp.tok('BD'), 5, 13) = jsonb_build_object('ok', false, 'reason', 'invalid'), 'B3 month 13 invalid');
+  perform pg_temp.check(member_set_birthday(pg_temp.tok('BD'), null, 5) = jsonb_build_object('ok', false, 'reason', 'invalid'), 'B3 null invalid');
+  perform pg_temp.check((select birthday_set_at is null from members where id = v_m), 'B3 invalid stores nothing');
+  perform pg_temp.check(member_set_birthday(pg_temp.tok('BD'), 29, 2) = jsonb_build_object('ok', true), 'B3 29 Feb ok');
+  perform pg_temp.check((select birthday_day = 29 and birthday_month = 2 and birthday_set_at = now() from members where id = v_m), 'B3 stored');
+  perform pg_temp.check(member_set_birthday(pg_temp.tok('BD'), 1, 3) = jsonb_build_object('ok', false, 'reason', 'already_set'), 'B3 already_set');
+  perform pg_temp.check((select birthday_day = 29 and birthday_month = 2 from members where id = v_m), 'B3 already_set changes nothing');
+  perform pg_temp.check(member_set_birthday('no-such-token-0000', 1, 3) is null, 'B3 a dead token → null');
+  -- the owner
+  perform pg_temp.act(pg_temp.id('owner'));
+  perform member_birthday_set(v_m, 15, 7);
+  perform pg_temp.check((select birthday_day = 15 and birthday_month = 7 and birthday_set_at = now() - interval '1 year' from members where id = v_m),
+                        'B3 the owner changes it, usable this year');
+  perform pg_temp.expect_error(format('select member_birthday_set(%L, 31, 4)', v_m), 'That birthday is not a real date.', 'B3 owner 31 Apr');
+  perform pg_temp.expect_error(format('select member_birthday_set(%L, 1, null)', v_m), 'That birthday is not a real date.', 'B3 owner half a date');
+  perform pg_temp.expect_error(format('select member_birthday_set(%L, 1, 1)', gen_random_uuid()), 'Member not found', 'B3 owner unknown member');
+  perform member_birthday_set(v_m, null, null);
+  perform pg_temp.check((select birthday_day is null and birthday_month is null and birthday_set_at is null from members where id = v_m),
+                        'B3 the owner clears it');
+  perform pg_temp.check(member_set_birthday(pg_temp.tok('BD'), 1, 3) = jsonb_build_object('ok', true), 'B3 after a clear the member sets it again');
+  -- a cashier is not the owner
+  perform pg_temp.act(pg_temp.id('cashier'));
+  perform pg_temp.expect_error(format('select member_birthday_set(%L, 1, 1)', v_m), 'Only the owner can do this.', 'B3 a cashier');
+  perform pg_temp.done('B3');
+end $$;
+
+-- ── B4. Birthday due: in the birthday month, not when set during it this year, and once a year ──
+do $$
+declare
+  v_month integer := extract(month from now() at time zone 'Asia/Kuala_Lumpur');
+  v_year integer := extract(year from now() at time zone 'Asia/Kuala_Lumpur');
+  v_m uuid; v_list jsonb;
+  v_bday uuid := (select id from member_rewards where kind = 'birthday');
+begin
+  perform set_config('request.jwt.claims', '', true);
+  update member_rewards set is_active = true where id = v_bday;
+  v_m := pg_temp.member('BD4', '+60129990106', 0);
+  update members set birthday_day = 1, birthday_month = v_month, birthday_set_at = now() - interval '40 days' where id = v_m;
+  v_list := member_rewards_list(pg_temp.tok('BD4'));
+  perform pg_temp.check((v_list->'birthday'->>'due')::boolean and not (v_list->'birthday'->>'used')::boolean
+                        and exists (select 1 from jsonb_array_elements(v_list->'rewards') r where r->>'kind' = 'birthday'),
+                        'B4 set 40 days ago: due: ' || v_list::text);
+  update members set birthday_set_at = now() where id = v_m;
+  v_list := member_rewards_list(pg_temp.tok('BD4'));
+  perform pg_temp.check(not (v_list->'birthday'->>'due')::boolean, 'B4 set this month: not due');
+  update members set birthday_set_at = now() - interval '40 days' where id = v_m;
+  insert into member_redemptions(member_id, reward_id, reward_name, points_cost, source, status, birthday_year, applied_at)
+  values (v_m, v_bday, 'Birthday dessert', 0, 'sheet', 'applied', v_year, now());
+  v_list := member_rewards_list(pg_temp.tok('BD4'));
+  perform pg_temp.check((v_list->'birthday'->>'used')::boolean
+                        and not exists (select 1 from jsonb_array_elements(v_list->'rewards') r where r->>'kind' = 'birthday'),
+                        'B4 used this year: ' || v_list::text);
+  update member_rewards set is_active = false where id = v_bday;
+  perform pg_temp.done('B4');
+end $$;
+
+-- ── B5. The birthday dessert needs a paying line: the dessert alone is refused; with a drink it applies for 0 points ──
+do $$
+declare
+  v_month integer := extract(month from now() at time zone 'Asia/Kuala_Lumpur');
+  v_bday uuid := (select id from member_rewards where kind = 'birthday');
+  v_b uuid; v_code text; v_res jsonb; v_red uuid;
+begin
+  update member_rewards set is_active = true where id = v_bday;
+  update member_reward_slots set category_ids = array[pg_temp.id('cakes')] where reward_id = v_bday;
+  perform pg_temp.member('BD5', '+60129990107', 0);
+  update members set birthday_day = 3, birthday_month = v_month, birthday_set_at = now() - interval '2 years' where id = pg_temp.id('BD5');
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill('r3', array['cake']);
+  perform pg_temp.attach(v_b, 'BD5');
+  v_code := pg_temp.code('BD5', 'bday');
+  perform pg_temp.err(pg_temp.apply(v_b, 'bday', array[pg_temp.item(v_b, 'cake')], v_code),
+                      'The birthday dessert comes with any purchase.', 'B5 the dessert alone');
+  perform pg_temp.check(pg_temp.clean(v_b), 'B5 refused wrote nothing');
+  perform pg_temp.check(pg_temp.bill('r3', array['latte']) = v_b, 'B5 a drink on the same bill');
+  v_res := pg_temp.apply(v_b, 'bday', array[pg_temp.item(v_b, 'cake')], v_code);
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 0), 'B5 applied with a drink: ' || v_res::text);
+  v_red := (select reward_redemption_id from order_items where id = pg_temp.item(v_b, 'cake'));
+  perform pg_temp.check(v_red is not null and not exists (select 1 from member_points where redemption_id = v_red)
+                        and not exists (select 1 from member_points where member_id = pg_temp.id('BD5')) and pg_temp.bal('BD5') = 0,
+                        'B5 0 points moved, no ledger row');
+  update member_rewards set is_active = false where id = v_bday;
+  perform pg_temp.done('B5');
+end $$;
+
+-- ── B6. Expiry: more than expiry_months since the last visit (or joining) → one expire row to zero ──
+do $$
+declare
+  v_old uuid; v_recent uuid; v_never uuid; v_n integer;
+begin
+  v_old := pg_temp.member('X1', '+60129990108', 64);
+  update members set last_visit_at = now() - interval '13 months', joined_at = now() - interval '20 months' where id = v_old;
+  v_recent := pg_temp.member('X2', '+60129990109', 64);
+  update members set last_visit_at = now() - interval '11 months', joined_at = now() - interval '20 months' where id = v_recent;
+  v_never := pg_temp.member('X3', '+60129990110', 40);
+  update members set last_visit_at = null, joined_at = now() - interval '13 months' where id = v_never;
+  -- 0 = never
+  update member_settings set expiry_months = 0 where id;
+  perform pg_temp.check(member_expire_points() = 0, 'B6 expiry_months 0 returns 0');
+  perform pg_temp.check(not exists (select 1 from member_points where kind = 'expire' and member_id in (v_old, v_recent, v_never)), 'B6 expiry_months 0: nobody');
+  update member_settings set expiry_months = 12 where id;
+  v_n := member_expire_points();
+  perform pg_temp.check(v_n >= 2, 'B6 at least the two old members: ' || v_n);
+  perform pg_temp.check((select count(*) from member_points where member_id = v_old and kind = 'expire') = 1
+                        and (select points from member_points where member_id = v_old and kind = 'expire') = -64
+                        and pg_temp.bal('X1') = 0 and pg_temp.sum_ok('X1'), 'B6 13 months: one expire row -64, balance 0');
+  perform pg_temp.check(not exists (select 1 from member_points where member_id = v_recent and kind = 'expire') and pg_temp.bal('X2') = 64,
+                        'B6 11 months: untouched');
+  perform pg_temp.check((select points from member_points where member_id = v_never and kind = 'expire') = -40 and pg_temp.bal('X3') = 0,
+                        'B6 never visited, joined 13 months ago: expired');
+  perform member_expire_points();
+  perform pg_temp.check((select count(*) from member_points where member_id in (v_old, v_never) and kind = 'expire') = 2, 'B6 a second run: no second row');
+  perform pg_temp.done('B6');
+end $$;
+
+-- ── B7. The nightly run also expires pending codes past their time ──
+do $$
+declare
+  v_m uuid; v_old uuid; v_wa uuid; v_new uuid;
+begin
+  v_m := pg_temp.member('X4', '+60129990111', 400);
+  insert into member_redemptions(member_id, reward_id, reward_name, points_cost, source, code_hash, code_expires_at)
+  values (v_m, pg_temp.id('any'), 'VR Any drink', 150, 'sheet', member_code_hash(v_m, '000001'), now() - interval '1 second') returning id into v_old;
+  insert into member_redemptions(member_id, reward_id, reward_name, points_cost, source, created_at)
+  values (v_m, pg_temp.id('any'), 'VR Any drink', 150, 'whatsapp', now() - interval '3 minutes') returning id into v_wa;
+  insert into member_redemptions(member_id, reward_id, reward_name, points_cost, source, code_hash, code_expires_at)
+  values (v_m, pg_temp.id('any'), 'VR Any drink', 150, 'sheet', member_code_hash(v_m, '000002'), now() + interval '4 minutes') returning id into v_new;
+  perform member_expire_points();
+  perform pg_temp.check((select status from member_redemptions where id = v_old) = 'expired', 'B7 a code past its time → expired');
+  perform pg_temp.check((select status from member_redemptions where id = v_wa) = 'expired', 'B7 a WhatsApp row never given a code → expired');
+  perform pg_temp.check((select status from member_redemptions where id = v_new) = 'pending', 'B7 a live code stays pending');
+  perform pg_temp.check(pg_temp.bal('X4') = 400, 'B7 no points move');
+  perform pg_temp.done('B7');
+end $$;
+
+-- ── B8. The rewards back office: list (back office), save (owner) ──
+do $$
+declare
+  v_mgr  uuid := 'eeeeeeee-0000-0000-0000-0000000012c4';
+  v_bday uuid := (select id from member_rewards where kind = 'birthday');
+  v_list jsonb; v_rw jsonb; v_res jsonb; v_id uuid; v_cats jsonb;
+begin
+  perform pg_temp.act(pg_temp.id('owner'));
+  insert into auth.users (id) values (v_mgr);
+  insert into staff (id, name, rank, onboarding_completed, joined_at, system_role, branch_id)
+  values (v_mgr, 'Verify RW Manager', 'trainee', true, current_date, 'manager', pg_temp.id('branch'));
+  v_cats := jsonb_build_array(pg_temp.id('cakes'));
+  -- the list
+  v_list := member_rewards_admin_list();
+  v_rw := (select r from jsonb_array_elements(v_list) r where (r->>'id')::uuid = pg_temp.id('combo'));
+  perform pg_temp.check(v_rw = jsonb_build_object('id', pg_temp.id('combo'), 'name', 'VR Drink + cake', 'kind', 'points', 'pointsCost', 300,
+                          'sortOrder', 92, 'isActive', true, 'slots', jsonb_build_array(
+                            jsonb_build_object('slotNo', 1, 'label', 'Drink', 'capSen', 1800,
+                                               'categoryIds', (select to_jsonb(category_ids) from member_reward_slots where reward_id = pg_temp.id('combo') and slot_no = 1)),
+                            jsonb_build_object('slotNo', 2, 'label', 'Cake', 'capSen', 1800, 'categoryIds', v_cats))),
+                        'B8 admin list shape: ' || coalesce(v_rw::text, 'null'));
+  perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_list) r where r->>'kind' = 'birthday' and not (r->>'isActive')::boolean),
+                        'B8 the list holds inactive rewards too');
+  -- edit cap and points
+  v_rw := (select r from jsonb_array_elements(v_list) r where (r->>'id')::uuid = pg_temp.id('any'));
+  v_rw := jsonb_set(jsonb_set(v_rw, '{pointsCost}', '120'), '{slots,0,capSen}', '1500');
+  v_res := member_rewards_save(v_rw);
+  perform pg_temp.check(v_res = v_rw, 'B8 save returns the saved row: ' || v_res::text);
+  perform pg_temp.check((select points_cost from member_rewards where id = pg_temp.id('any')) = 120
+                        and (select cap_sen from member_reward_slots where reward_id = pg_temp.id('any') and slot_no = 1) = 1500, 'B8 cap and points stored');
+  -- a second slot
+  v_rw := jsonb_set(v_rw, '{slots}', (v_rw->'slots') || jsonb_build_array(jsonb_build_object('slotNo', 2, 'label', 'Cake', 'capSen', 600, 'categoryIds', v_cats)));
+  v_res := member_rewards_save(v_rw);
+  perform pg_temp.check(jsonb_array_length(v_res->'slots') = 2 and (select count(*) from member_reward_slots where reward_id = pg_temp.id('any')) = 2,
+                        'B8 a second slot: ' || v_res::text);
+  -- back to one slot
+  v_rw := jsonb_set(v_rw, '{slots}', jsonb_build_array(v_rw->'slots'->0));
+  perform member_rewards_save(v_rw);
+  perform pg_temp.check((select count(*) from member_reward_slots where reward_id = pg_temp.id('any')) = 1, 'B8 the slots are replaced');
+  -- insert a new points reward
+  v_res := member_rewards_save(jsonb_build_object('id', null, 'name', ' VR Cake ', 'kind', 'points', 'pointsCost', 80, 'sortOrder', 95,
+                                'isActive', true, 'slots', jsonb_build_array(jsonb_build_object('slotNo', 1, 'label', 'Cake', 'capSen', 800, 'categoryIds', v_cats))));
+  v_id := (v_res->>'id')::uuid;
+  perform pg_temp.check(v_id is not null and v_res->>'name' = 'VR Cake' and (v_res->>'pointsCost')::integer = 80
+                        and exists (select 1 from member_rewards where id = v_id and kind = 'points'), 'B8 insert: ' || v_res::text);
+  -- refused
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_build_object('id', null, 'name', 'Another birthday', 'kind', 'birthday',
+                                 'pointsCost', 0, 'slots', jsonb_build_array(jsonb_build_object('slotNo', 1, 'label', 'Cake', 'capSen', 800, 'categoryIds', v_cats)))),
+                               'The birthday reward cannot be added.', 'B8 insert a birthday reward');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{kind}', '"birthday"')),
+                               'The kind of a reward cannot change.', 'B8 change the kind');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{name}', '""')),
+                               'A reward needs a name of 1 to 40 characters.', 'B8 empty name');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{name}', to_jsonb(repeat('x', 41)))),
+                               'A reward needs a name of 1 to 40 characters.', 'B8 long name');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{pointsCost}', '0')),
+                               'Points must be more than 0.', 'B8 points 0');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots}', '[]')),
+                               'A reward has one or two parts, numbered 1 and 2.', 'B8 no slot');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots,0,slotNo}', '2')),
+                               'A reward has one or two parts, numbered 1 and 2.', 'B8 slot numbered 2 alone');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots,0,capSen}', '0')),
+                               'Up to RM must be more than 0.', 'B8 cap 0');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots,0,label}', '""')),
+                               'Each part needs a label of 1 to 30 characters.', 'B8 empty label');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots,0,categoryIds}', '[]')),
+                               'Choose at least one category for each part.', 'B8 no category');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots,0,categoryIds}', jsonb_build_array(gen_random_uuid()))),
+                               'A category was not found.', 'B8 unknown category');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{id}', to_jsonb(gen_random_uuid()))),
+                               'Reward not found', 'B8 unknown id');
+  -- the birthday row: edited and switched off, its points stay 0
+  v_rw := (select r from jsonb_array_elements(member_rewards_admin_list()) r where (r->>'id')::uuid = v_bday);
+  v_res := member_rewards_save(jsonb_set(jsonb_set(jsonb_set(v_rw, '{name}', '"Birthday cake"'), '{isActive}', 'false'), '{pointsCost}', '50'));
+  perform pg_temp.check(v_res->>'name' = 'Birthday cake' and not (v_res->>'isActive')::boolean and (v_res->>'pointsCost')::integer = 0
+                        and (select kind = 'birthday' and points_cost = 0 from member_rewards where id = v_bday), 'B8 birthday edited: ' || v_res::text);
+  -- a manager (back office, not owner) reads, cannot save; a cashier cannot read
+  perform pg_temp.act(v_mgr);
+  perform pg_temp.check(jsonb_array_length(member_rewards_admin_list()) >= 3, 'B8 a manager reads the list');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', v_rw), 'Only the owner can do this.', 'B8 a manager saves');
+  perform pg_temp.expect_error('select member_reward_settings_set(true, 30, 50, 12)', 'Only the owner can do this.', 'B8 a manager changes the reward settings');
+  perform pg_temp.act(pg_temp.id('cashier'));
+  perform pg_temp.expect_error('select member_rewards_admin_list()', 'You cannot see members.', 'B8 a cashier reads the list');
+  -- the reward settings (owner)
+  perform pg_temp.act(pg_temp.id('owner'));
+  v_res := member_reward_settings_set(true, 40, 60, 6);
+  perform pg_temp.check((v_res->>'rewardsEnabled')::boolean and (v_res->>'welcomePoints')::integer = 40 and (v_res->>'returningPoints')::integer = 60
+                        and (v_res->>'expiryMonths')::integer = 6 and v_res ? 'rate' and v_res ? 'smsDailyCap', 'B8 reward settings: ' || v_res::text);
+  v_res := member_reward_settings_set(null, null, null, 0);
+  perform pg_temp.check((v_res->>'rewardsEnabled')::boolean and (v_res->>'welcomePoints')::integer = 40 and (v_res->>'expiryMonths')::integer = 0,
+                        'B8 null keeps, 0 months = never: ' || v_res::text);
+  perform pg_temp.expect_error('select member_reward_settings_set(null, -1, null, null)', 'Welcome points must be between 0 and 10000.', 'B8 welcome -1');
+  perform pg_temp.expect_error('select member_reward_settings_set(null, null, 10001, null)', 'Returning member points must be between 0 and 10000.', 'B8 returning 10001');
+  perform pg_temp.expect_error('select member_reward_settings_set(null, null, null, 121)', 'Points expire after 0 to 120 months.', 'B8 expiry 121');
+  perform member_reward_settings_set(true, 30, 50, 12);
+  perform pg_temp.done('B8');
+end $$;
+
+-- ── B9. The returning list: import (owner), stats (back office) ──
+do $$
+declare
+  v_res jsonb;
+begin
+  perform pg_temp.act(pg_temp.id('owner'));
+  delete from member_legacy_phones where true;
+  v_res := member_legacy_import(array['012-345 6789', '0123', '+60123456789']);
+  perform pg_temp.check(v_res = jsonb_build_object('accepted', 1, 'refused', 1, 'total', 1, 'joined', 0), 'B9 import: ' || v_res::text);
+  perform pg_temp.check(exists (select 1 from member_legacy_phones where phone = '+60123456789'), 'B9 stored normalised');
+  -- a listed number that is a live member counts as joined; blank lines are skipped
+  v_res := member_legacy_import(array['0129990001', '', '  ', null, '0129990108']);
+  perform pg_temp.check(v_res = jsonb_build_object('accepted', 2, 'refused', 0, 'total', 3, 'joined', 2), 'B9 import joined: ' || v_res::text);
+  perform pg_temp.check(member_legacy_stats() = jsonb_build_object('total', 3, 'joined', 2), 'B9 stats: ' || member_legacy_stats()::text);
+  perform pg_temp.expect_error(format('select member_legacy_import(%L::text[])', array(select '0123456789' from generate_series(1, 5001))),
+                               'At most 5,000 numbers at a time.', 'B9 too many');
+  perform pg_temp.act('eeeeeeee-0000-0000-0000-0000000012c4');
+  perform pg_temp.check(member_legacy_stats() = jsonb_build_object('total', 3, 'joined', 2), 'B9 a manager reads the stats');
+  perform pg_temp.expect_error('select member_legacy_import(array[''0123456789''])', 'Only the owner can do this.', 'B9 a manager imports');
+  perform pg_temp.done('B9');
+end $$;
+
+-- ── B10. member_me, member_ledger, the settings JSON ──
+do $$
+declare
+  v_me jsonb; v_led jsonb; v_e jsonb; v_pub jsonb;
+begin
+  perform set_config('request.jwt.claims', '', true);
+  v_me := member_me(pg_temp.tok('W'));
+  perform pg_temp.check((v_me->>'rewardsEnabled')::boolean, 'B10 member_me rewardsEnabled: ' || v_me::text);
+  perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_me->'entries') e where e->>'kind' = 'bonus' and e->>'reason' = 'welcome'
+                                   and (e->>'points')::integer = 30), 'B10 member_me bonus welcome: ' || v_me::text);
+  perform pg_temp.check(not exists (select 1 from jsonb_array_elements(v_me->'entries') e where not e ? 'reason'), 'B10 every entry has reason');
+  v_me := member_me(pg_temp.tok('A'));
+  perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_me->'entries') e where e->>'kind' = 'redeem' and e->>'reason' = 'VR Any drink'),
+                        'B10 member_me redeem with the reward''s name: ' || v_me::text);
+  v_pub := member_public_settings();
+  perform pg_temp.check(v_pub = jsonb_build_object('qrEnabled', true, 'rate', 1, 'welcomePoints', 30, 'rewardsEnabled', true),
+                        'B10 member_public_settings: ' || v_pub::text);
+  perform pg_temp.act(pg_temp.id('owner'));
+  update members set birthday_day = 9, birthday_month = 10 where id = pg_temp.id('A');
+  v_led := member_ledger(pg_temp.id('A'));
+  perform pg_temp.check((v_led->'member'->>'birthdayDay')::integer = 9 and (v_led->'member'->>'birthdayMonth')::integer = 10,
+                        'B10 member_ledger birthday: ' || (v_led->'member')::text);
+  v_e := (select e from jsonb_array_elements(v_led->'entries') e where e->>'kind' = 'redeem' limit 1);
+  perform pg_temp.check(v_e->>'reason' = 'VR Any drink' and v_e->>'billNo' is not null, 'B10 member_ledger redeem reason: ' || coalesce(v_e::text, 'null'));
+  perform pg_temp.check(exists (select 1 from jsonb_array_elements(v_led->'entries') e where e->>'kind' = 'redeem_return' and e->>'reason' = 'VR Any drink'),
+                        'B10 member_ledger redeem_return reason');
+  perform pg_temp.check(member_settings_get() ?& array['rate', 'qrEnabled', 'smsDailyCap', 'smsSentToday', 'rewardsEnabled', 'welcomePoints',
+                                                       'returningPoints', 'expiryMonths'], 'B10 member_settings_get keys: ' || member_settings_get()::text);
+  perform pg_temp.done('B10');
+end $$;
+
+-- ── B11. Roles, security definer and search_path of Task 2's functions; the trigger and the cron job ──
+do $$
+declare
+  t text; r record; v_n integer := 0;
+  v_anon  constant text[] := array['member_set_birthday(text,integer,integer)', 'member_public_settings()', 'member_me(text)'];
+  v_staff constant text[] := array['member_birthday_set(uuid,integer,integer)', 'member_rewards_admin_list()', 'member_rewards_save(jsonb)',
+                                   'member_reward_settings_set(boolean,integer,integer,integer)', 'member_legacy_import(text[])',
+                                   'member_legacy_stats()', 'member_ledger(uuid)'];
+  v_int   constant text[] := array['member_welcome(uuid)', 'member_tokens_welcome()', 'member_settings_json()', 'member_rewards_json(uuid)'];
+begin
+  foreach t in array v_anon loop
+    perform pg_temp.check(has_function_privilege('anon', t, 'execute') and has_function_privilege('authenticated', t, 'execute'), 'B11 guests run ' || t);
+  end loop;
+  foreach t in array v_staff loop
+    perform pg_temp.check(not has_function_privilege('anon', t, 'execute') and has_function_privilege('authenticated', t, 'execute'), 'B11 staff run ' || t);
+  end loop;
+  foreach t in array v_int loop
+    perform pg_temp.check(not has_function_privilege('anon', t, 'execute') and not has_function_privilege('authenticated', t, 'execute')
+                          and not has_function_privilege('public', t, 'execute'), 'B11 internal ' || t);
+  end loop;
+  perform pg_temp.check(not has_function_privilege('anon', 'member_expire_points()', 'execute')
+                        and not has_function_privilege('authenticated', 'member_expire_points()', 'execute')
+                        and has_function_privilege('service_role', 'member_expire_points()', 'execute'), 'B11 member_expire_points: service role only');
+  for r in select p.oid::regprocedure::text as f, p.prosecdef,
+                  exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%') as has_path
+             from pg_proc p
+            where p.pronamespace = 'public'::regnamespace
+              and p.proname in ('member_welcome', 'member_tokens_welcome', 'member_expire_points', 'member_set_birthday', 'member_birthday_set',
+                                'member_rewards_json', 'member_rewards_admin_list', 'member_rewards_save', 'member_reward_settings_set',
+                                'member_settings_json', 'member_legacy_import', 'member_legacy_stats', 'member_me', 'member_ledger',
+                                'member_public_settings') loop
+    v_n := v_n + 1;
+    perform pg_temp.check(r.prosecdef, 'B11 security definer: ' || r.f);
+    perform pg_temp.check(r.has_path, 'B11 search_path set: ' || r.f);
+  end loop;
+  perform pg_temp.check(v_n = 15, 'B11 the functions counted: ' || v_n);
+  perform pg_temp.check(exists (select 1 from pg_trigger where not tgisinternal and tgname = 'member_tokens_welcome'
+                                   and tgrelid = 'member_tokens'::regclass), 'B11 the welcome trigger');
+  perform pg_temp.check(exists (select 1 from cron.job where jobname = 'member-expire-daily' and schedule = '0 20 * * *'
+                                   and command like '%member_expire_points()%'), 'B11 the cron job member-expire-daily at 20:00 UTC');
+  perform pg_temp.done('B11');
+end $$;
+
 -- every section ran (an error a client skipped over would leave one out)
 do $$
 declare
   v_n integer := (select count(*) from pg_temp.sections);
 begin
-  if v_n <> 21 then
-    raise exception 'FAIL: % of 21 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
+  if v_n <> 32 then
+    raise exception 'FAIL: % of 32 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
   end if;
 end $$;
 
