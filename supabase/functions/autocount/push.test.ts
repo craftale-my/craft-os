@@ -4,7 +4,7 @@ import { pushOne, pushQueue, MAX_LOOKUP_PAGES, PUSH_GAP_MS, type DraftRow, type 
 
 const REF = 'CO-0123456789abcdef0123'
 const draft = (over: Partial<DraftRow> = {}): DraftRow => ({
-  id: 'd1', push_ref: REF, doc_type: 'journal', needs_lookup: false, approved_at: '2026-12-09T03:00:00.000Z',
+  id: 'd1', push_ref: REF, doc_type: 'journal', needs_lookup: false, created_at: '2026-12-09T03:00:00.000Z', push_attempts: 1,
   payload: {
     master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL' },
     details: [{ accNo: '904-0000', dr: 50 }, { accNo: '410-0000', cr: 50 }],
@@ -14,6 +14,7 @@ const draft = (over: Partial<DraftRow> = {}): DraftRow => ({
 
 const created: AcReply = { kind: 'ok', status: 201, body: null, location: 'https://x/1/journalentry?docNo=JV-000140' }
 const page = (rows: unknown[], totalCount: number = rows.length): AcReply => ({ kind: 'ok', status: 200, body: { data: rows, totalCount }, location: null })
+const REVIEW_ERROR = 'AutoCount accepted this document but its number could not be read. Find it in AutoCount and enter its number.'
 const filler = (n: number) => Array.from({ length: n }, (_, i) => ({ master: { docNo: `JV-${i}`, docNo2: '' } }))
 
 function ports(over: Partial<PushPorts> = {}) {
@@ -34,36 +35,36 @@ describe('pushOne', () => {
     expect(path).toBe('/journalentry')
     expect(body.master.docNo2).toBe(REF)
     expect(p.list).not.toHaveBeenCalled()
-    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-000140', location: 'https://x/1/journalentry?docNo=JV-000140' })
+    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-000140', location: 'https://x/1/journalentry?docNo=JV-000140' }, 1)
   })
 
   it('does not send a document that fails our own check', async () => {
     const p = ports()
-    const bad = draft({ payload: { master: { docDate: '2026-12-09', currencyCode: 'MYR', journalType: 'GENERAL' }, details: [{ accNo: 'a', dr: 1 }, { accNo: 'b', cr: 2 }] } })
+    const bad = draft({ payload: { master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL' }, details: [{ accNo: 'a', dr: 1 }, { accNo: 'b', cr: 2 }] } })
     expect(await pushOne(p, bad)).toBe('failed_validation')
     expect(p.create).not.toHaveBeenCalled()
-    expect(p.finish).toHaveBeenCalledWith('d1', 'failed_validation', { error: 'Debits (1.00) and credits (2.00) differ' })
+    expect(p.finish).toHaveBeenCalledWith('d1', 'failed_validation', { error: 'Debits (1.00) and credits (2.00) differ' }, 1)
   })
 
   it('refuses a document type this build does not push yet', async () => {
     const p = ports()
     expect(await pushOne(p, draft({ doc_type: 'invoice' }))).toBe('failed_validation')
     expect(p.create).not.toHaveBeenCalled()
-    expect(p.finish).toHaveBeenCalledWith('d1', 'failed_validation', { error: 'Invoices cannot be sent to AutoCount from Craft OS yet' })
+    expect(p.finish).toHaveBeenCalledWith('d1', 'failed_validation', { error: 'Invoices cannot be sent to AutoCount from Craft OS yet' }, 1)
   })
 
   it('maps AutoCount\'s refusals', async () => {
     const run = async (r: AcReply) => { const p = ports({ create: vi.fn(async () => r) }); return [await pushOne(p, draft()), p.finish.mock.calls[0]] }
     expect(await run({ kind: 'validation', message: 'Account 999 not found' }))
-      .toEqual(['failed_validation', ['d1', 'failed_validation', { error: 'Account 999 not found' }]])
+      .toEqual(['failed_validation', ['d1', 'failed_validation', { error: 'Account 999 not found' }, 1]])
     expect(await run({ kind: 'auth', message: '401 Unauthorized.' }))
-      .toEqual(['failed_auth', ['d1', 'failed_auth', { error: '401 Unauthorized.' }]])
+      .toEqual(['failed_auth', ['d1', 'failed_auth', { error: '401 Unauthorized.' }, 1]])
     expect(await run({ kind: 'rate_limited', retryAt: '2026-12-09T03:01:00Z' }))
-      .toEqual(['rate_limited', ['d1', 'rate_limited', { retryAt: '2026-12-09T03:01:00Z' }]])
+      .toEqual(['rate_limited', ['d1', 'rate_limited', { retryAt: '2026-12-09T03:01:00Z' }, 1]])
     expect(await run({ kind: 'unknown', message: 'HTTP 502' }))
-      .toEqual(['unknown', ['d1', 'unknown', { error: 'HTTP 502' }]])
+      .toEqual(['unknown', ['d1', 'unknown', { error: 'HTTP 502' }, 1]])
     expect(await run({ kind: 'not_found' }))
-      .toEqual(['failed_validation', ['d1', 'failed_validation', { error: 'AutoCount has no such endpoint' }]])
+      .toEqual(['failed_validation', ['d1', 'failed_validation', { error: 'AutoCount has no such endpoint' }, 1]])
   })
 
   it('looks the document up first when the last answer was unknown, and does not send it again if it is there', async () => {
@@ -73,7 +74,7 @@ describe('pushOne', () => {
     const [path, body] = p.list.mock.calls[0] as unknown as [string, Record<string, unknown>]
     expect(path).toBe('/journalentry/listing')
     expect(body).toEqual({ page: 1, filter: { createdDate: { from: '2026-12-08T03:00:00.000Z' } } })
-    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-000141', location: null })
+    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-000141', location: null }, 1)
   })
 
   it('sends it when the lookup finds nothing', async () => {
@@ -99,7 +100,7 @@ describe('pushOne', () => {
       const p = ports({ list: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 200, body, location: null })) })
       expect(await pushOne(p, draft({ needs_lookup: true }))).toBe('unknown')
       expect(p.create).not.toHaveBeenCalled()
-      expect(p.finish).toHaveBeenCalledWith('d1', 'unknown', { error: 'Could not check AutoCount for this document: unexpected listing reply' })
+      expect(p.finish).toHaveBeenCalledWith('d1', 'unknown', { error: 'Could not check AutoCount for this document: unexpected listing reply' }, 1)
     }
   })
 
@@ -127,17 +128,81 @@ describe('pushOne', () => {
     expect(p.create).not.toHaveBeenCalled()
   })
 
-  it('stays unknown when AutoCount accepts the document, gives no number and the lookup finds nothing', async () => {
-    const p = ports({ create: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 201, body: null, location: null })) })
-    expect(await pushOne(p, draft())).toBe('unknown')
-    expect(p.finish).toHaveBeenCalledWith('d1', 'unknown', { error: 'AutoCount accepted the document but its number could not be read' })
+  it('asks a person when AutoCount accepts the document, gives no number and the lookup finds nothing', async () => {
+    const noNumber = vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 201, body: null, location: null }))
+    const lookups: Array<() => Promise<AcReply>> = [
+      async () => page([]),
+      async () => ({ kind: 'unknown', message: 'HTTP 503' }),
+      async () => ({ kind: 'auth', message: '401' }),
+      async () => ({ kind: 'rate_limited', retryAt: null }),
+    ]
+    for (const list of lookups) {
+      const p = ports({ create: noNumber, list: vi.fn(list) })
+      expect(await pushOne(p, draft())).toBe('needs_review')
+      expect(p.finish).toHaveBeenCalledWith('d1', 'needs_review', { error: REVIEW_ERROR }, 1)
+    }
+  })
+
+  it('reads the number from a relative Location', async () => {
+    const p = ports({ create: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 201, body: null, location: '/34225/journalentry?docNo=JV-1' })) })
+    expect(await pushOne(p, draft())).toBe('posted')
+    expect(p.list).not.toHaveBeenCalled()
+    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-1', location: '/34225/journalentry?docNo=JV-1' }, 1)
+  })
+
+  it('reads the number from the reply body when Location has none', async () => {
+    const p = ports({ create: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 200, body: { Master: { DocNo: 'JV-7' } }, location: null })) })
+    expect(await pushOne(p, draft())).toBe('posted')
+    expect(p.list).not.toHaveBeenCalled()
+    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-7', location: null }, 1)
+  })
+
+  it('looks a document up before its own checks, so one already in AutoCount is posted whatever they say now', async () => {
+    const found = () => vi.fn(async () => page([{ master: { docNo: 'JV-000150', docNo2: REF } }]))
+    const bad = draft({ needs_lookup: true, payload: { master: {}, details: [] } })
+    const p = ports({ list: found() })
+    expect(await pushOne(p, bad)).toBe('posted')
+    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-000150', location: null }, 1)
+    const q = ports({ list: found() })
+    expect(await pushOne(q, draft({ needs_lookup: true, doc_type: 'receipt' }))).toBe('posted')
+    expect(q.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses after the lookup when the document is absent and fails the checks', async () => {
+    const p = ports()
+    expect(await pushOne(p, draft({ needs_lookup: true, payload: { master: {}, details: [] } }))).toBe('failed_validation')
+    expect(p.list).toHaveBeenCalledTimes(1)
+    expect(p.create).not.toHaveBeenCalled()
+  })
+
+  it('searches from a day before the draft was created', async () => {
+    const p = ports()
+    await pushOne(p, draft({ needs_lookup: true, created_at: '2026-11-30T10:00:00.000Z' }))
+    expect((p.list.mock.calls[0] as unknown as [string, { filter: unknown }])[1].filter).toEqual({ createdDate: { from: '2026-11-29T10:00:00.000Z' } })
+  })
+
+  it('maps an API key refusal or a rate limit during the lookup, and sends nothing', async () => {
+    const a = ports({ list: vi.fn(async (): Promise<AcReply> => ({ kind: 'auth', message: '401 Unauthorized.' })) })
+    expect(await pushOne(a, draft({ needs_lookup: true }))).toBe('failed_auth')
+    expect(a.finish).toHaveBeenCalledWith('d1', 'failed_auth', { error: 'Could not check AutoCount for this document: 401 Unauthorized.' }, 1)
+    expect(a.create).not.toHaveBeenCalled()
+    const r = ports({ list: vi.fn(async (): Promise<AcReply> => ({ kind: 'rate_limited', retryAt: '2026-12-09T03:05:00.000Z' })) })
+    expect(await pushOne(r, draft({ needs_lookup: true }))).toBe('rate_limited')
+    expect(r.finish).toHaveBeenCalledWith('d1', 'rate_limited', { retryAt: '2026-12-09T03:05:00.000Z' }, 1)
+    expect(r.create).not.toHaveBeenCalled()
+  })
+
+  it('passes the claim\'s attempt number to finish', async () => {
+    const p = ports()
+    await pushOne(p, draft({ push_attempts: 4 }))
+    expect(p.finish.mock.calls[0][3]).toBe(4)
   })
 
   it('stays unknown, and sends nothing, when the lookup itself fails', async () => {
     const p = ports({ list: vi.fn(async (): Promise<AcReply> => ({ kind: 'unknown', message: 'HTTP 503' })) })
     expect(await pushOne(p, draft({ needs_lookup: true }))).toBe('unknown')
     expect(p.create).not.toHaveBeenCalled()
-    expect(p.finish).toHaveBeenCalledWith('d1', 'unknown', { error: 'Could not check AutoCount for this document: HTTP 503' })
+    expect(p.finish).toHaveBeenCalledWith('d1', 'unknown', { error: 'Could not check AutoCount for this document: HTTP 503' }, 1)
   })
 
   it('looks the number up when AutoCount creates the document without telling us its number', async () => {
@@ -146,7 +211,7 @@ describe('pushOne', () => {
       list: vi.fn(async () => page([{ master: { docNo: 'JV-000142', docNo2: REF } }])),
     })
     expect(await pushOne(p, draft())).toBe('posted')
-    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-000142', location: null })
+    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'JV-000142', location: null }, 1)
   })
 })
 

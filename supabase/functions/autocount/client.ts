@@ -59,6 +59,13 @@ const messageOf = (body: unknown, status: number): string => {
   return typeof m === 'string' && m.trim() ? m : `HTTP ${status}`
 }
 
+/** A time AutoCount sent, as an ISO string, or null when it cannot be read. */
+function isoOrNull(v: string | null): string | null {
+  if (!v) return null
+  const t = Date.parse(v)
+  return Number.isNaN(t) ? null : new Date(t).toISOString()
+}
+
 export async function acRequest(
   cfg: AcConfig, fetchImpl: FetchLike, method: 'GET' | 'POST', path: string,
   opts: { query?: Record<string, string | number | boolean>; body?: unknown } = {},
@@ -80,7 +87,7 @@ export async function acRequest(
   } catch (e) {
     return { kind: 'unknown', message: e instanceof Error ? e.message : String(e) }
   }
-  if (res.status === 429) return { kind: 'rate_limited', retryAt: res.headers.get('x-rate-limit-reset') }
+  if (res.status === 429) return { kind: 'rate_limited', retryAt: isoOrNull(res.headers.get('x-rate-limit-reset')) }
   if (res.status === 404) return { kind: 'not_found' }
   if (res.status >= 500) return { kind: 'unknown', message: `HTTP ${res.status}` }
   if (res.status < 200 || (res.status >= 300 && res.status < 400)) return { kind: 'unknown', message: `HTTP ${res.status}` }

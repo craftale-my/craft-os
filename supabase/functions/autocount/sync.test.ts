@@ -5,11 +5,12 @@ import { SYNC_KINDS, syncAll, syncKind, type MasterRow, type SyncPorts } from '.
 const NOW = '2026-12-09T19:00:00.000Z'
 const page = (rows: unknown[], totalCount: number = rows.length): AcReply => ({ kind: 'ok', status: 200, body: { data: rows, totalCount }, location: null })
 
-function ports(call: SyncPorts['call']) {
+function ports(call: SyncPorts['call'], active = 0) {
   const saved: MasterRow[] = []
   return {
     saved,
     call: vi.fn(call),
+    activeCount: vi.fn(async () => active),
     upsert: vi.fn(async (rows: MasterRow[]) => { saved.push(...rows) }),
     retire: vi.fn(async () => {}),
     sleep: vi.fn(async () => {}),
@@ -92,6 +93,28 @@ describe('syncKind', () => {
     expect(await syncKind(p, 'department', NOW)).toBe(2)
     expect(p.upsert).toHaveBeenCalledTimes(1)
     expect(p.saved.map(r => [r.code, r.name])).toEqual([['B', 'b'], ['A', 'second']])
+  })
+
+  it('fails when the listing ends before totalCount rows were read, and retires nothing', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(page([{ deptNo: 'A', description: 'a' }], 3))
+      .mockResolvedValueOnce(page([], 3))
+    const p = ports(call)
+    await expect(syncKind(p, 'department', NOW)).rejects.toThrow('listing ended early')
+    expect(p.retire).not.toHaveBeenCalled()
+  })
+
+  it('keeps the existing list when AutoCount returns no rows but some are active here', async () => {
+    const p = ports(async () => page([]), 12)
+    await expect(syncKind(p, 'account', NOW)).rejects.toThrow('AutoCount returned no rows; kept the existing list')
+    expect(p.activeCount).toHaveBeenCalledWith('account')
+    expect(p.retire).not.toHaveBeenCalled()
+  })
+
+  it('accepts an empty list when nothing is active here either', async () => {
+    const p = ports(async () => page([]), 0)
+    expect(await syncKind(p, 'location', NOW)).toBe(0)
+    expect(p.retire).toHaveBeenCalledWith('location', NOW)
   })
 
   it('retires nothing when AutoCount refuses, so a bad key cannot empty the lists', async () => {

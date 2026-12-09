@@ -12,6 +12,21 @@ export const ACTIONS: Record<string, Access> = {
   sync_job: 'job',
 }
 
+export interface Caller {
+  jobSecretOk: boolean
+  hasUser: boolean
+  canApprove: boolean
+  canEntry: boolean
+}
+
+/** Whether a caller may run an action of this access level: 200, 401 (not who it claims) or 403 (no permission). */
+export function decide(access: Access, c: Caller): 200 | 401 | 403 {
+  if (access === 'job') return c.jobSecretOk ? 200 : 401
+  if (!c.hasUser) return 401
+  if (c.canApprove) return 200
+  return access === 'any' && c.canEntry ? 200 : 403
+}
+
 /** Constant-time comparison; an unset or empty secret matches nothing. */
 export function secretMatches(given: string | null, expected: string | undefined): boolean {
   if (!given || !expected || given.length !== expected.length) return false

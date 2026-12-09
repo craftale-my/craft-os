@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ACTIONS, secretMatches } from './access.ts'
+import { ACTIONS, decide, secretMatches } from './access.ts'
 
 describe('ACTIONS', () => {
   it('names who may call each action', () => {
@@ -19,5 +19,27 @@ describe('secretMatches', () => {
     expect(secretMatches(null, 's3cret-value')).toBe(false)
     expect(secretMatches('', '')).toBe(false)
     expect(secretMatches('x', undefined)).toBe(false)
+  })
+})
+
+describe('decide', () => {
+  const who = { jobSecretOk: false, hasUser: true, canApprove: false, canEntry: false }
+  it('lets a job in only with the secret, whoever else calls', () => {
+    expect(decide('job', { ...who, canApprove: true })).toBe(401)
+    expect(decide('job', { ...who, jobSecretOk: true, hasUser: false })).toBe(200)
+  })
+  it('needs a signed-in user for every other action', () => {
+    expect(decide('approve', { ...who, hasUser: false, canApprove: true })).toBe(401)
+    expect(decide('any', { ...who, hasUser: false, canEntry: true })).toBe(401)
+    expect(decide('any', { ...who, jobSecretOk: true, hasUser: false })).toBe(401)
+  })
+  it('keeps entry-only users out of approve actions but lets them read', () => {
+    expect(decide('approve', { ...who, canEntry: true })).toBe(403)
+    expect(decide('any', { ...who, canEntry: true })).toBe(200)
+    expect(decide('any', who)).toBe(403)
+  })
+  it('lets an approver call approve and any actions', () => {
+    expect(decide('approve', { ...who, canApprove: true })).toBe(200)
+    expect(decide('any', { ...who, canApprove: true })).toBe(200)
   })
 })

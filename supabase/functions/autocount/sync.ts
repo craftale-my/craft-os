@@ -19,6 +19,8 @@ export interface SyncPorts {
   call(method: 'GET' | 'POST', path: string, query: Record<string, string | number | boolean>, body?: unknown): Promise<AcReply>
   upsert(rows: MasterRow[]): Promise<void>
   retire(kind: SyncKind, beforeIso: string): Promise<void>
+  /** How many rows of this kind copied from AutoCount are active in Craft OS now. */
+  activeCount(kind: SyncKind): Promise<number>
   sleep(ms: number): Promise<void>
 }
 
@@ -100,10 +102,14 @@ export async function syncKind(ports: SyncPorts, kind: SyncKind, nowIso: string)
     count += mapped.length
     seen += rows.length
     const total = field(r.body, 'totalCount')
+    // An empty page before totalCount rows were read means the listing broke off: retiring now would drop real rows.
+    if (rows.length === 0 && typeof total === 'number' && total > seen) throw new Error('listing ended early')
     // A short page is not the last page: only an empty page, or having read totalCount rows, ends the copy.
     if (rows.length === 0 || (typeof total === 'number' && seen >= total)) { done = true; break }
   }
   if (!done) throw new Error('too many pages')
+  // An empty answer while Craft OS still has active rows is more likely a fault than a real empty list.
+  if (count === 0 && (await ports.activeCount(kind)) > 0) throw new Error('AutoCount returned no rows; kept the existing list')
   await ports.retire(kind, nowIso)
   return count
 }

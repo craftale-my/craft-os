@@ -21,7 +21,7 @@
 
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { resolveSecretKey } from '../_shared/secretKey.ts'
-import { ACTIONS, secretMatches } from './access.ts'
+import { ACTIONS, decide, secretMatches } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
 import { DOC, type DocType } from './documents.ts'
 import { pushOne, pushQueue, type DraftRow, type PushPorts } from './push.ts'
@@ -87,6 +87,12 @@ async function actionSync(admin: SupabaseClient, cfg: AcConfig) {
         .eq('kind', kind).eq('source', 'autocount').lt('synced_at', beforeIso)
       if (error) throw error
     },
+    activeCount: async (kind) => {
+      const { count, error } = await admin.from('ac_master').select('code', { count: 'exact', head: true })
+        .eq('kind', kind).eq('source', 'autocount').eq('is_active', true)
+      if (error) throw error
+      return count ?? 0
+    },
     sleep,
   }
   return syncAll(ports, new Date().toISOString())
@@ -96,10 +102,10 @@ function pushPorts(admin: SupabaseClient, cfg: AcConfig): PushPorts {
   return {
     create: (path, body) => acRequest(cfg, fetch, 'POST', path, { body }),
     list: (path, body) => acRequest(cfg, fetch, 'POST', path, { body }),
-    finish: async (id, outcome, f) => {
+    finish: async (id, outcome, f, attempt) => {
       const { error } = await admin.rpc('ac_finish', {
         p_id: id, p_outcome: outcome, p_doc_no: f.docNo ?? null, p_location: f.location ?? null,
-        p_error: f.error ?? null, p_retry_at: f.retryAt ?? null,
+        p_error: f.error ?? null, p_retry_at: f.retryAt ?? null, p_attempt: attempt,
       })
       if (error) throw error
     },
@@ -177,27 +183,31 @@ Deno.serve(async (req) => {
   const access = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : undefined
   if (!access) return json({ error: `action must be one of: ${Object.keys(ACTIONS).join(', ')}` }, 400)
 
+  const caller = { jobSecretOk: false, hasUser: false, canApprove: false, canEntry: false }
   if (access === 'job') {
-    if (!secretMatches(req.headers.get('x-autocount-job-secret'), Deno.env.get('AUTOCOUNT_JOB_SECRET'))) {
-      return json({ error: 'Not allowed' }, 401)
-    }
+    caller.jobSecretOk = secretMatches(req.headers.get('x-autocount-job-secret'), Deno.env.get('AUTOCOUNT_JOB_SECRET'))
   } else {
     const authHeader = req.headers.get('Authorization')
-    if (!authHeader) return json({ error: 'Missing Authorization header' }, 401)
-    const asCaller = createClient(url, anonKey, {
-      global: { headers: { Authorization: authHeader } },
-      auth: { persistSession: false, autoRefreshToken: false },
-    })
-    const { data: userData, error: userErr } = await asCaller.auth.getUser(authHeader.replace(/^Bearer\s+/i, ''))
-    if (userErr || !userData.user) return json({ error: 'Invalid session' }, 401)
-    const { data: approve } = await asCaller.rpc('has_accounts_cap', { p_cap: 'accounts_approve' })
-    let allowed = approve === true
-    if (!allowed && access === 'any') {
-      const { data: entry } = await asCaller.rpc('has_accounts_cap', { p_cap: 'accounts_entry' })
-      allowed = entry === true
+    if (authHeader) {
+      const asCaller = createClient(url, anonKey, {
+        global: { headers: { Authorization: authHeader } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      })
+      const { data: userData, error: userErr } = await asCaller.auth.getUser(authHeader.replace(/^Bearer\s+/i, ''))
+      caller.hasUser = !userErr && !!userData.user
+      if (caller.hasUser) {
+        const { data: approve } = await asCaller.rpc('has_accounts_cap', { p_cap: 'accounts_approve' })
+        caller.canApprove = approve === true
+        if (!caller.canApprove && access === 'any') {
+          const { data: entry } = await asCaller.rpc('has_accounts_cap', { p_cap: 'accounts_entry' })
+          caller.canEntry = entry === true
+        }
+      }
     }
-    if (!allowed) return json({ error: 'You do not have access to Accounts' }, 403)
   }
+  const verdict = decide(access, caller)
+  if (verdict === 401) return json({ error: access === 'job' ? 'Not allowed' : 'Invalid or missing session' }, 401)
+  if (verdict === 403) return json({ error: 'You do not have access to Accounts' }, 403)
 
   const admin = createClient(url, secretKey, { auth: { persistSession: false, autoRefreshToken: false } })
   try {

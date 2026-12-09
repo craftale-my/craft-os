@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DOC, PUSHABLE, checkPayload, docNoFromLocation, findByRef, listingBody, withPushRef } from './documents.ts'
+import { DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findByRef, listingBody, withPushRef } from './documents.ts'
 
 const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number; description?: unknown }>, master: Record<string, unknown> = {}) => ({
   master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL', description: 'Accrual', ...master },
@@ -29,6 +29,39 @@ describe('withPushRef', () => {
   it('never lets a draft choose its own AutoCount number', () => {
     const out = withPushRef('journal', journal([], { docNo: 'JV-999999' }), 'CO-x')
     expect((out.master as Record<string, unknown>).docNo).toBeNull()
+  })
+
+  it('sends a journal built from an allow-list, dropping every other field', () => {
+    const payload = {
+      master: {
+        docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL', description: 'Accrual', note: 'n',
+        docNo: 'JV-9', docNo2: 'mine', cancelled: true, extra: 'x',
+      },
+      details: [
+        { accNo: '904-0000', toAccountRate: 1, description: 'a', dr: 5, cr: 0, taxCode: 'SV', deptNo: 'D1', inclusiveTax: false, projNo: 'P', sneaky: 1 },
+        'not a line',
+      ],
+      autoFillOption: { taxCode: true, tariffCode: true, other: 1 },
+      saveApprove: true,
+      somethingElse: { a: 1 },
+    }
+    expect(withPushRef('journal', payload, 'CO-x')).toEqual({
+      master: {
+        docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'GENERAL', description: 'Accrual', note: 'n',
+        docNo: null, docNo2: 'CO-x',
+      },
+      details: [
+        { accNo: '904-0000', toAccountRate: 1, description: 'a', dr: 5, cr: 0, taxCode: 'SV', deptNo: 'D1', inclusiveTax: false },
+        {},
+      ],
+      autoFillOption: { taxCode: false, tariffCode: false },
+      saveApprove: null,
+    })
+  })
+
+  it('leaves the other document types as they were', () => {
+    expect(withPushRef('invoice', { master: { a: 1, docNo: 'X' }, details: [{ b: 2 }], extra: 3 }, 'CO-x'))
+      .toEqual({ master: { a: 1, docNo: null, ref: 'CO-x' }, details: [{ b: 2 }], extra: 3 })
   })
 })
 
@@ -66,6 +99,14 @@ describe('checkPayload (journal)', () => {
     expect(checkPayload('journal', journal(lines, { currencyCode: null }))).toBe('The journal has no currency')
     expect(checkPayload('journal', null)).toBe('The document is empty')
   })
+
+  it('refuses a journal that is not in MYR at rate 1', () => {
+    const lines = [{ accNo: 'a', dr: 1 }, { accNo: 'b', cr: 1 }]
+    expect(checkPayload('journal', journal(lines, { currencyCode: 'USD' }))).toBe('The journal must be in MYR at rate 1')
+    expect(checkPayload('journal', journal(lines, { currencyRate: 4.2 }))).toBe('The journal must be in MYR at rate 1')
+    expect(checkPayload('journal', journal(lines, { currencyRate: '1' }))).toBe('The journal must be in MYR at rate 1')
+    expect(checkPayload('journal', journal(lines, { currencyRate: undefined }))).toBe('The journal must be in MYR at rate 1')
+  })
 })
 
 describe('docNoFromLocation', () => {
@@ -74,6 +115,25 @@ describe('docNoFromLocation', () => {
     expect(docNoFromLocation('https://x/1/payment?DocNo=PV%2DAB1226%2F001')).toBe('PV-AB1226/001')
     expect(docNoFromLocation(null)).toBeNull()
     expect(docNoFromLocation('not a url')).toBeNull()
+  })
+
+  it('reads docNo from a relative link', () => {
+    expect(docNoFromLocation('/34225/journalentry?docNo=JV-1')).toBe('JV-1')
+    expect(docNoFromLocation('journalentry?DOCNO=JV-2')).toBe('JV-2')
+    expect(docNoFromLocation('/34225/journalentry')).toBeNull()
+  })
+})
+
+describe('docNoFromBody', () => {
+  it('reads docNo from the reply body, top level or under master, whatever the letter case', () => {
+    expect(docNoFromBody({ docNo: 'JV-1' })).toBe('JV-1')
+    expect(docNoFromBody({ DocNo: 'JV-2' })).toBe('JV-2')
+    expect(docNoFromBody({ master: { docNo: 'JV-3' } })).toBe('JV-3')
+    expect(docNoFromBody({ Master: { DOCNO: 'JV-4' } })).toBe('JV-4')
+    expect(docNoFromBody({ docNo: '  ' })).toBeNull()
+    expect(docNoFromBody({ docNo: 5 })).toBeNull()
+    expect(docNoFromBody(null)).toBeNull()
+    expect(docNoFromBody('JV-5')).toBeNull()
   })
 })
 

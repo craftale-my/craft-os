@@ -59,8 +59,10 @@ describe('acRequest', () => {
     expect(await one(401, { statusCode: 401, message: '401 Unauthorized.' })).toEqual({ kind: 'auth', message: '401 Unauthorized.' })
     expect(await one(403)).toEqual({ kind: 'auth', message: 'HTTP 403' })
     expect(await one(404)).toEqual({ kind: 'not_found' })
-    expect(await one(429, null, { 'x-rate-limit-reset': '2026-12-09T08:23:53.1281773Z' }))
-      .toEqual({ kind: 'rate_limited', retryAt: '2026-12-09T08:23:53.1281773Z' })
+    expect(await one(429, null, { 'x-rate-limit-reset': '2026-12-09T08:23:53Z' }))
+      .toEqual({ kind: 'rate_limited', retryAt: '2026-12-09T08:23:53.000Z' })
+    expect(await one(429, null, { 'x-rate-limit-reset': 'soon' })).toEqual({ kind: 'rate_limited', retryAt: null })
+    expect(await one(429)).toEqual({ kind: 'rate_limited', retryAt: null })
     expect(await one(500, 'boom')).toEqual({ kind: 'unknown', message: 'HTTP 500' })
   })
 

@@ -25,8 +25,28 @@ const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 const cents = (v: unknown) => Math.round((typeof v === 'number' && Number.isFinite(v) ? v : 0) * 100)
 const money = (c: number) => (c / 100).toFixed(2)
 
+const JOURNAL_MASTER = ['docDate', 'currencyCode', 'currencyRate', 'journalType', 'description', 'note'] as const
+const JOURNAL_LINE = ['accNo', 'toAccountRate', 'description', 'dr', 'cr', 'taxCode', 'deptNo', 'inclusiveTax'] as const
+
+const pick = (v: unknown, keys: readonly string[]): Obj => {
+  const out: Obj = {}
+  if (isObj(v)) for (const k of keys) if (k in v) out[k] = v[k]
+  return out
+}
+
+/** A journal as sent: only the fields Craft OS sets, so what was approved is all that is posted. */
+function journalBody(payload: Obj, pushRef: string): Obj {
+  return {
+    master: { ...pick(payload.master, JOURNAL_MASTER), docNo: null, docNo2: pushRef },
+    details: (Array.isArray(payload.details) ? payload.details : []).map(l => pick(l, JOURNAL_LINE)),
+    autoFillOption: { taxCode: false, tariffCode: false },
+    saveApprove: null,
+  }
+}
+
 /** The payload as sent: our reference in the master, and AutoCount picks the document number. */
 export function withPushRef(docType: DocType, payload: Obj, pushRef: string): Obj {
+  if (docType === 'journal') return journalBody(payload, pushRef)
   const master: Obj = { ...(isObj(payload.master) ? payload.master : {}), docNo: null }
   const ref = DOC[docType].refField
   if (ref) master[ref] = pushRef
@@ -38,6 +58,7 @@ function checkJournal(payload: Obj): string | null {
   if (!text(master.docDate)) return 'The journal has no date'
   if (!text(master.journalType)) return 'The journal has no journal type'
   if (!text(master.currencyCode)) return 'The journal has no currency'
+  if (master.currencyCode !== 'MYR' || master.currencyRate !== 1) return 'The journal must be in MYR at rate 1'
   if (text(master.description).length > 80) return 'The journal description is over 80 characters'
   const lines = Array.isArray(payload.details) ? payload.details : []
   if (lines.length < 2) return 'A journal needs at least two lines'
@@ -66,13 +87,24 @@ export function checkPayload(docType: DocType, payload: unknown): string | null 
   return null
 }
 
+const API_BASE = 'https://accounting-api.autocountcloud.com'
+
+/** docNo from the created document's link; AutoCount may send it relative (/34225/journalentry?docNo=JV-1). */
 export function docNoFromLocation(location: string | null): string | null {
   if (!location) return null
   try {
-    const url = new URL(location)
+    const url = new URL(location, API_BASE)
     for (const [k, v] of url.searchParams) if (k.toLowerCase() === 'docno' && v) return v
   } catch {
     // not a URL
+  }
+  return null
+}
+
+/** docNo from a create reply's body, at the top level or under master, whatever the letter case. */
+export function docNoFromBody(body: unknown): string | null {
+  for (const v of [field(body, 'docNo'), field(field(body, 'master'), 'docNo')]) {
+    if (typeof v === 'string' && v.trim()) return v.trim()
   }
   return null
 }
