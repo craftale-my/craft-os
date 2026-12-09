@@ -6,7 +6,7 @@ import {
   CalendarCheck, Wallet, Palmtree, Receipt, CalendarDays, Network,
   ShoppingBasket, Truck, Package, ShoppingCart, PackageCheck, Boxes, Trash2, ArrowLeftRight,
   ChefHat, Headset, ExternalLink, MessageSquare,
-  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck, BookText,
+  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck, BookText, CalendarRange,
   Landmark, LayoutDashboard, BookOpen, Stamp, Plug, ArrowDownToLine, ArrowUpFromLine, Link2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -36,6 +36,7 @@ const ICONS: Record<string, LucideIcon> = {
   'team-reviews': ClipboardList,
   'team-tasks': CheckSquare,
   'team-projects': FolderKanban,
+  calendar: CalendarRange,
   schedule: CalendarDays,
   attendance: CalendarCheck,
   leave: Palmtree,
