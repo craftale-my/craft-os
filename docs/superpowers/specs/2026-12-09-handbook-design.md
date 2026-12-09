@@ -169,3 +169,7 @@ there as owner and as staff. Prod untouched.
 - Every SOP has the same parts: Why, Who is responsible, How often, Steps, Records to keep, then To confirm and Photos to add where they apply.
 - `scripts/handbook-diagrams.py` draws seven wordless diagrams (SVG in `docs/handbook/images/`); `handbook-diagrams.sh` renders PNGs with headless Chrome; `handbook-upload-diagrams.sh <ref>` uploads them to `seed/` in the bucket.
 - Rollout on a project: images migration → upload diagrams → SOP seed.
+
+## HR SOPs (2026-12-10)
+
+`scripts/handbook-hr-sops.py` generates `supabase/seed-2026-12-10-handbook-hr-sops.sql`: 18 articles in the HR category, 12 for all staff and 6 for managers (titles marked 【主管】/[Managers]). Steps name the pages and buttons as the app shows them, and every number is one the app enforces. A policy the app does not hold (notice periods, claim limits, pay day, overtime, deductions) is listed under To confirm, not invented. Staff-facing steps say "in the side menu" because staff see a flat menu with no module names.
