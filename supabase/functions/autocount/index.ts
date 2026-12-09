@@ -295,6 +295,13 @@ async function actionCompanyProfile(cfg: AcConfig) {
     ({ profile: mustBeOk(await acRequest(cfg, fetch, 'GET', '/companyprofile')).body }))
 }
 
+async function actionTaxEntities(cfg: AcConfig) {
+  return remember('tax_entities|', CACHE_MS, async () => {
+    const data = field(mustBeOk(await acRequest(cfg, fetch, 'GET', '/taxentity/listing', { query: { page: 1 } })).body, 'data')
+    return { rows: Array.isArray(data) ? data : [] }
+  })
+}
+
 async function actionSetStatus(cfg: AcConfig, body: Record<string, unknown>, userId: string) {
   const built = statusBody(body.docType, body.status, body.lostReason)
   if ('error' in built) throw new Refusal(built.error)
@@ -366,6 +373,7 @@ Deno.serve(async (req) => {
       case 'aging': return json(await actionAging(cfg, body))
       case 'get_party': return json(await actionGetParty(cfg, body))
       case 'company_profile': return json(await actionCompanyProfile(cfg))
+      case 'tax_entities': return json(await actionTaxEntities(cfg))
       case 'set_status': return json(await actionSetStatus(cfg, body, userId))
       default: return json({ error: 'Unknown action' }, 400)
     }
