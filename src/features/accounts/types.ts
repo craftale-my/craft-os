@@ -23,6 +23,8 @@ export interface AcDraft {
   fail_kind: 'validation' | 'auth' | null
   autocount_doc_no: string | null
   last_error: string | null
+  /** The receipt or payment this knock-off settles, when the system created it. */
+  parent_id: string | null
 }
 
 export type MasterKind =
@@ -45,6 +47,8 @@ export interface LiveRow {
   docNo: string
   docDate: string
   description: string
+  /** Who a receipt is from or a payment is to; '' for other document types. */
+  party: string
   total: number
   cancelled: boolean
   ref: string

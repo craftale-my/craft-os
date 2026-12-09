@@ -1,8 +1,10 @@
 import { supabase } from '../../shared/lib/supabase'
+import type { MethodInfo } from './cashbook'
+import type { OpenItem } from './knockoff'
 import type { AcDraft, DocType, DraftStatus, MasterKind, MasterRow } from './types'
 
 const DRAFT_COLUMNS = 'id, push_ref, doc_type, status, payload, doc_date, party_code, total, description, created_by, created_at, ' +
-  'updated_at, submitted_at, approved_by, approved_at, reject_reason, fail_kind, autocount_doc_no, last_error'
+  'updated_at, submitted_at, approved_by, approved_at, reject_reason, fail_kind, autocount_doc_no, last_error, parent_id'
 
 export async function fetchDrafts(opts: { docType?: DocType; statuses?: DraftStatus[]; limit?: number } = {}): Promise<AcDraft[]> {
   let q = supabase.from('ac_drafts').select(DRAFT_COLUMNS).order('updated_at', { ascending: false }).limit(opts.limit ?? 200)
@@ -52,6 +54,24 @@ export async function fetchMaster(kind: MasterKind, activeOnly = true): Promise<
   const { data, error } = await q
   if (error) throw new Error(`Loading ${kind} list failed: ${error.message}`)
   return (data ?? []) as MasterRow[]
+}
+
+/** Active payment methods with the journal type AutoCount gives each (read from the synced record). */
+export async function fetchPaymentMethods(): Promise<MethodInfo[]> {
+  const { data, error } = await supabase.from('ac_master').select('code, raw').eq('kind', 'payment_method').eq('is_active', true).order('code')
+  if (error) throw new Error(`Loading payment methods failed: ${error.message}`)
+  return (data ?? []).map((r) => {
+    const raw = (r.raw ?? {}) as Record<string, unknown>
+    const pick = (name: string) => { const k = Object.keys(raw).find(x => x.toLowerCase() === name.toLowerCase()); return k ? raw[k] : undefined }
+    return { code: String(r.code), journalType: String(pick('journalType') ?? ''), acceptChequeNo: pick('acceptChequeNo') === true }
+  })
+}
+
+/** A customer's or supplier's open documents on a date, live from AutoCount. */
+export async function fetchOpenItems(accNo: string, date: string): Promise<OpenItem[]> {
+  const r = await callAutocount<{ rows: OpenItem[] }>({ action: 'open_items', accNo, date })
+  if (!r.ok) throw new Error(r.error)
+  return r.data.rows
 }
 
 export async function saveManual(kind: MasterKind, code: string, name: string): Promise<void> {

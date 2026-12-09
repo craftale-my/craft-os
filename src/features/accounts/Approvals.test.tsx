@@ -21,7 +21,7 @@ import ApprovalsPage from './Approvals'
 const draft = (over: Partial<AcDraft>): AcDraft => ({
   id: 'd1', push_ref: 'CO-1', doc_type: 'journal', status: 'submitted', doc_date: '2026-12-09', party_code: null,
   total: 100, description: 'December accrual', created_by: 'acct', created_at: '', updated_at: '', submitted_at: '',
-  approved_by: null, approved_at: null, reject_reason: null, fail_kind: null, autocount_doc_no: null, last_error: null,
+  approved_by: null, approved_at: null, reject_reason: null, fail_kind: null, autocount_doc_no: null, last_error: null, parent_id: null,
   payload: { master: {}, details: [{ accNo: '904-0000', description: 'Salaries', dr: 100, cr: 0 }, { accNo: '410-0000', description: 'Accruals', dr: 0, cr: 100 }] },
   ...over,
 })
