@@ -1,4 +1,5 @@
 import { supabase } from '../../shared/lib/supabase'
+import { signImages, stripImageUrls } from './images'
 import type { ArticleInput, HandbookArticle, HandbookArticleSummary, HandbookCategory } from './types'
 
 type Result = { ok: true } | { ok: false; reason: string }
@@ -21,7 +22,7 @@ export async function listCategories(): Promise<HandbookCategory[]> {
 export async function listArticles(): Promise<HandbookArticleSummary[]> {
   const { data, error } = await supabase
     .from('handbook_articles')
-    .select('id, category_id, title_zh, title_en, audience, status, updated_at')
+    .select('id, category_id, title_zh, title_en, audience, status, sort_order, updated_at')
   if (error) throw new Error(error.message)
   return (data ?? []) as HandbookArticleSummary[]
 }
@@ -30,22 +31,31 @@ export async function listArticles(): Promise<HandbookArticleSummary[]> {
 export async function getArticle(id: string): Promise<HandbookArticle | null> {
   const { data, error } = await supabase
     .from('handbook_articles')
-    .select('id, category_id, title_zh, title_en, audience, status, updated_at, body_zh, body_en, updater:staff!handbook_articles_updated_by_fkey(name)')
+    .select('id, category_id, title_zh, title_en, audience, status, sort_order, updated_at, body_zh, body_en, updater:staff!handbook_articles_updated_by_fkey(name)')
     .eq('id', id)
     .maybeSingle()
   if (error) throw new Error(error.message)
-  return (data ?? null) as HandbookArticle | null
+  if (!data) return null
+  const article = data as unknown as HandbookArticle
+  // Pictures are stored as paths; give the page URLs it can show (taken off again on save).
+  const [body_zh, body_en] = await signImages([article.body_zh, article.body_en])
+  return { ...article, body_zh, body_en }
+}
+
+/** What goes to the database: picture paths only, never a signed URL. */
+function stored(input: ArticleInput): ArticleInput {
+  return { ...input, body_zh: stripImageUrls(input.body_zh), body_en: stripImageUrls(input.body_en) }
 }
 
 export async function createArticle(input: ArticleInput): Promise<{ ok: true; id: string } | { ok: false; reason: string }> {
-  const { data, error } = await supabase.from('handbook_articles').insert(input).select('id').single()
+  const { data, error } = await supabase.from('handbook_articles').insert(stored(input)).select('id').single()
   if (error) return { ok: false, reason: reason(error.message, error.code) }
   return { ok: true, id: (data as { id: string }).id }
 }
 
 export async function updateArticle(id: string, input: ArticleInput): Promise<Result> {
   // .select() so an update RLS filtered out (0 rows) is reported, not swallowed.
-  const { data, error } = await supabase.from('handbook_articles').update(input).eq('id', id).select('id')
+  const { data, error } = await supabase.from('handbook_articles').update(stored(input)).eq('id', id).select('id')
   if (error) return { ok: false, reason: reason(error.message, error.code) }
   if (!data || data.length === 0) return { ok: false, reason: "You don't have permission to do that." }
   return { ok: true }

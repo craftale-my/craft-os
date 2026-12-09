@@ -46,6 +46,7 @@ export default function ArticleEditorPage() {
           title_en: article?.title_en ?? '',
           body_en: article?.body_en ?? '',
           audience: article?.audience ?? 'all',
+          sort_order: article?.sort_order ?? 0,
         })
       },
       (e: Error) => { if (live) setError(e.message) },
@@ -129,7 +130,7 @@ export default function ArticleEditorPage() {
           {categories.length === 0 && (
             <Card tone="tint" className="text-sm text-brown-dark">Add a category first: Handbook → Manage categories.</Card>
           )}
-          <div className="grid sm:grid-cols-2 gap-4">
+          <div className="grid sm:grid-cols-[1fr_1fr_7rem] gap-4">
             <div>
               <label className={LABEL} htmlFor="hb-category">Category</label>
               <select id="hb-category" className={FIELD} value={form.category_id} onChange={e => change({ category_id: e.target.value })}>
@@ -142,6 +143,17 @@ export default function ArticleEditorPage() {
                 <option value="all">{AUDIENCE_LABELS.all}</option>
                 <option value="managers">{AUDIENCE_LABELS.managers}</option>
               </select>
+            </div>
+            <div>
+              <label className={LABEL} htmlFor="hb-order" title="Lower numbers come first in the category.">Position</label>
+              <input
+                id="hb-order"
+                type="number"
+                inputMode="numeric"
+                className={FIELD}
+                value={form.sort_order}
+                onChange={e => change({ sort_order: Number.isFinite(e.target.valueAsNumber) ? Math.trunc(e.target.valueAsNumber) : 0 })}
+              />
             </div>
           </div>
           <div>

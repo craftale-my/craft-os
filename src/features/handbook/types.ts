@@ -21,6 +21,8 @@ export interface HandbookArticleSummary {
   title_en: string
   audience: HandbookAudience
   status: HandbookStatus
+  /** Position inside its category; lower comes first, ties go by title. */
+  sort_order: number
   updated_at: string
 }
 
@@ -38,6 +40,7 @@ export interface ArticleInput {
   body_en: string
   audience: HandbookAudience
   status: HandbookStatus
+  sort_order: number
 }
 
 export const TITLE_MAX = 120
