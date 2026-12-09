@@ -10,7 +10,9 @@ import {
 } from '../../shared/types'
 import { useLookups } from '../../shared/lib/lookups'
 import { shortenBranch } from '../../shared/lib/branches'
-import { useCan, creatableRanks } from '../../shared/lib/permissions'
+import { useCan, creatableRanks, canReadStaffPrivate } from '../../shared/lib/permissions'
+import { exitReasonLabel, fmtExitDate, isLeaving, byLastWorkingDateDesc, type StaffExit } from '../../shared/lib/staffExit'
+import { fetchStaffExits } from '../staff/exitApi'
 import { Avatar } from '../../shared/components/Avatar'
 import { useTeamData } from './useTeamData'
 
@@ -496,6 +498,14 @@ export default function DirectoryPage() {
   const [newCredentials, setNewCredentials] = useState<ApprovedCreds | null>(null)
 
   const isManager = currentStaff?.rank === 'manager'
+  // Exit reasons: only hr/manager/admin/owner may read them (RLS); for
+  // everyone else this stays empty and the list shows dates only.
+  const [exits, setExits] = useState<Record<string, StaffExit>>({})
+  const canSeeExits = canReadStaffPrivate(currentStaff)
+  useEffect(() => {
+    if (!canSeeExits) return
+    fetchStaffExits().then(setExits, () => setExits({}))
+  }, [canSeeExits])
 
   async function loadAll() {
     const { data: { user } } = await supabase.auth.getUser()
@@ -558,6 +568,8 @@ export default function DirectoryPage() {
     if (filterStatus && (s.status ?? 'active') !== filterStatus) return false
     return true
   })
+  // The Resigned list reads as an exit log: newest exit first.
+  if (filterStatus === 'resigned') filteredStaff.sort(byLastWorkingDateDesc)
 
   function handleRegApproved(creds: ApprovedCreds) {
     setApproveTarget(null)
@@ -822,7 +834,18 @@ export default function DirectoryPage() {
                                     Resigned
                                   </span>
                                 )}
+                                {isLeaving(s) && (
+                                  <span className="text-[10px] font-semibold text-[#9E4A30] bg-[#C0624212] border border-[#C0624230] px-1.5 py-0.5 rounded-full whitespace-nowrap">
+                                    Leaving {fmtExitDate(s.last_working_date!, true)}
+                                  </span>
+                                )}
                               </p>
+                              {s.status === 'resigned' && (
+                                <p className="text-xs text-brown-muted">
+                                  {s.last_working_date ? `Last day ${fmtExitDate(s.last_working_date)}` : 'Last day not recorded'}
+                                  {exitReasonLabel(exits[s.id]?.exit_reason) && ` · ${exitReasonLabel(exits[s.id]?.exit_reason)}`}
+                                </p>
+                              )}
                               {!s.onboarding_completed && s.rank !== 'manager' && s.status !== 'resigned' && (
                                 <p className="text-xs text-[#C4813A]">Onboarding</p>
                               )}

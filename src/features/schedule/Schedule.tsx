@@ -4,6 +4,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useCan } from '../../shared/lib/permissions'
 import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus, PhReplacement, PublicHoliday } from '../../shared/types'
 import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, phDayLabel, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance, PH_OFF_LABEL, holidayFor, leaveAttendanceStatus } from '../../shared/types'
+import { fmtExitDate, isAfterLastDay } from '../../shared/lib/staffExit'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
@@ -603,18 +604,20 @@ function WeekView({
     })
   })
 
+  const dateStrs = weekDays.map(toDateStr)
   const filteredStaff = allStaff.filter(s => {
     if (filterBranch && s.branch !== filterBranch) return false
     if (filterDept && s.department !== filterDept) return false
     return true
   })
-  const dateStrs = weekDays.map(toDateStr)
   const gaps = scheduleGaps(filteredStaff, shiftMap, dateStrs)
   const noRest = filteredStaff.filter(s => needsSchedule(s) && restStatus(s.id).missing && !restStatus(s.id).owed)
   const owed = filteredStaff.filter(s => needsSchedule(s) && restStatus(s.id).owed)
   const gapStaff = new Set([...gaps.map(g => g.staffId), ...noRest.map(s => s.id), ...owed.map(s => s.id)])
   const offRoster = filteredStaff.filter(s => !needsSchedule(s))
   const visibleStaff = filteredStaff.filter(s => {
+    // Last working day before this week: nothing here can be scheduled.
+    if (isAfterLastDay(s, dateStrs[0])) return false
     if (!needsSchedule(s)) return showOffRoster && !gapsOnly
     if (gapsOnly) return gapStaff.has(s.id)
     return true
@@ -736,6 +739,11 @@ function WeekView({
                     <div className="min-w-0">
                       <p className="font-medium text-brown-dark truncate max-w-[90px]">{s.name}</p>
                       <p className="text-[10px] text-brown-faint truncate">{s.branch?.split(' ')[0] ?? '—'}</p>
+                      {s.last_working_date && (
+                        <p className="text-[10px] font-semibold truncate max-w-[120px]" style={{ color: OWED_COLOR }}>
+                          Last day {fmtExitDate(s.last_working_date, true)}
+                        </p>
+                      )}
                       {note && (
                         <p className="text-[10px] font-semibold truncate max-w-[120px]" style={{ color: note.color }}>{note.text}</p>
                       )}
@@ -748,6 +756,17 @@ function WeekView({
                   const st = shift?.shift_type_id ? shiftTypes.find(x => x.id === shift.shift_type_id) : null
                   const leave = shift?.leave_type ?? null
                   const rostered = needsSchedule(s)
+                  // After the last working day nothing can be assigned (the
+                  // database refuses it too). A row still there is shown as is.
+                  if (!shift && isAfterLastDay(s, ds)) {
+                    return (
+                      <td key={di} className="px-1.5 py-1.5 align-top">
+                        <div className="w-full min-h-[52px] rounded-lg bg-[#F5F0E8]" title={`Last working day ${fmtExitDate(s.last_working_date!)}`}>
+                          <span className="text-[10px] text-brown-faint p-2 block">Left</span>
+                        </div>
+                      </td>
+                    )
+                  }
                   return (
                     <td key={di} className="px-1.5 py-1.5 align-top">
                       <button
@@ -860,7 +879,7 @@ function DayView({
       const key = shift.shift_type_id
       if (!grouped[key]) grouped[key] = []
       grouped[key].push(s)
-    } else if (needsSchedule(s)) {
+    } else if (needsSchedule(s) && !isAfterLastDay(s, ds)) {
       unassigned.push(s)
     }
   })

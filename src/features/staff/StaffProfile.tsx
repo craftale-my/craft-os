@@ -15,6 +15,9 @@ import { useLookups } from '../../shared/lib/lookups'
 import type { Option } from '../../shared/lib/lookups'
 import { canReviewStaff, canReadStaffPrivate, useCan } from '../../shared/lib/permissions'
 import { fetchStaffPrivate, saveStaffPrivate, fetchManagerNotes, saveManagerNotes } from './privateApi'
+import { fetchStaffExit, setStaffExit, clearStaffExit, countScheduledAfter } from './exitApi'
+import { EXIT_REASONS, exitReasonLabel, fmtExitDate, isLeaving, type ExitReason, type StaffExit } from '../../shared/lib/staffExit'
+import { localDateStr } from '../../shared/lib/attendance'
 import { RankBadge } from '../../shared/components/RankBadge'
 import { XPBar } from '../../shared/components/XPBar'
 import { SkillDots } from '../../shared/components/SkillDots'
@@ -169,19 +172,6 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
     await refreshAll()
   }
 
-  async function handleSetStatus(status: 'active' | 'resigned') {
-    if (!staffId) return
-    // Supabase update() resolves with { error } rather than throwing, and an
-    // RLS denial is success-with-0-rows — check both, or a failed update
-    // looks like "nothing happened".
-    const { data, error } = await supabase.from('staff').update({ status }).eq('id', staffId).select('id')
-    if (error) throw error
-    if ((data ?? []).length === 0) {
-      throw new Error('Nothing was updated — your account may not have permission for this action.')
-    }
-    await refreshAll()
-  }
-
   // ── Render states ────────────────────────────────────────────────────────────
 
   if (authLoading || loading) {
@@ -251,6 +241,7 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
                 <h1 className="type-wordmark text-[28px] text-brown-dark break-words">{staff.name}</h1>
                 <RankBadge rank={staff.rank} size="sm" />
                 {staff.status === 'resigned' && <Badge tone="danger">Resigned</Badge>}
+                {isLeaving(staff) && <Badge tone="brand">Leaving {fmtExitDate(staff.last_working_date!, true)}</Badge>}
                 {promote && <Badge tone="brand">Ready to promote</Badge>}
               </div>
               <p className="type-condensed text-[15px] text-brown-muted capitalize mt-1.5 mb-4">
@@ -322,7 +313,7 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
             {canSeePrivate && currentStaff && (
               <ManagerNotesCard staffId={staff.id} actorId={currentStaff.id} />
             )}
-            {isManager && <EmploymentStatusCard staff={staff} onSetStatus={handleSetStatus} />}
+            {isManager && <EmploymentStatusCard staff={staff} onChanged={refreshAll} />}
             {isManager && <DangerZoneCard staff={staff} onReset={handleReset} />}
           </div>
         )}
@@ -1459,17 +1450,55 @@ function ManagerNotesCard({ staffId, actorId }: { staffId: string; actorId: stri
   )
 }
 
-function EmploymentStatusCard({ staff, onSetStatus }: { staff: Staff; onSetStatus: (s: 'active' | 'resigned') => Promise<void> }) {
-  const [confirming, setConfirming] = useState(false)
+function EmploymentStatusCard({ staff, onChanged }: { staff: Staff; onChanged: () => Promise<void> }) {
+  const today = localDateStr()
+  const resigned = staff.status === 'resigned'
+  const leaving = isLeaving(staff, today)
+
+  const [exit, setExit] = useState<StaffExit | null>(null)
+  const [mode, setMode] = useState<'view' | 'form' | 'confirmCancel'>('view')
+  const [date, setDate] = useState(today)
+  const [reason, setReason] = useState<ExitReason | ''>('')
+  const [note, setNote] = useState('')
+  const [toClear, setToClear] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const resigned = staff.status === 'resigned'
+  const [notice, setNotice] = useState('')
 
-  async function apply(next: 'active' | 'resigned') {
-    setBusy(true); setError('')
+  // The exit record lives apart from the staff row (hidden from the person
+  // themself), so it is loaded here. A failed read only hides the reason.
+  useEffect(() => {
+    let cancelled = false
+    fetchStaffExit(staff.id).then(
+      row => { if (!cancelled) setExit(row) },
+      () => { if (!cancelled) setExit(null) },
+    )
+    return () => { cancelled = true }
+  }, [staff.id, staff.status, staff.last_working_date])
+
+  // Preview of what saving would remove from the schedule.
+  useEffect(() => {
+    if (mode !== 'form' || !date) { setToClear(0); return }
+    let cancelled = false
+    countScheduledAfter(staff.id, date).then(n => { if (!cancelled) setToClear(n) })
+    return () => { cancelled = true }
+  }, [mode, date, staff.id])
+
+  function openForm() {
+    setDate(staff.last_working_date ?? today)
+    setReason(exit?.exit_reason ?? '')
+    setNote(exit?.exit_note ?? '')
+    setError(''); setNotice('')
+    setMode('form')
+  }
+
+  async function run(fn: () => Promise<string>) {
+    setBusy(true); setError(''); setNotice('')
     try {
-      await onSetStatus(next)
-      setConfirming(false)
+      const done = await fn()
+      await onChanged()
+      setNotice(done)
+      setMode('view')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not update status. Please try again.')
     } finally {
@@ -1477,53 +1506,166 @@ function EmploymentStatusCard({ staff, onSetStatus }: { staff: Staff; onSetStatu
     }
   }
 
+  function save() {
+    if (!date) { setError('Choose the last working day.'); return }
+    if (!reason) { setError('Choose a reason.'); return }
+    run(async () => {
+      const res = await setStaffExit(staff.id, date, reason, note)
+      const removed = res.cleared_shifts > 0
+        ? ` ${res.cleared_shifts} scheduled day${res.cleared_shifts === 1 ? '' : 's'} after it ${res.cleared_shifts === 1 ? 'was' : 'were'} removed.`
+        : ''
+      return `Last working day saved.${removed}`
+    })
+  }
+
+  function clear() {
+    run(async () => {
+      await clearStaffExit(staff.id)
+      return resigned ? `${staff.name} is active again.` : 'Planned exit cancelled.'
+    })
+  }
+
+  const immediate = !!date && date <= today
+  const inputCls = 'w-full px-3 py-2 rounded-lg border border-[#D4C5B0] bg-white text-sm text-brown-dark focus:outline-none focus:border-[#8B6344]'
+  const labelCls = 'block text-xs font-semibold text-brown-muted mb-1'
+  const dangerBtn = 'shrink-0 text-xs text-[#9E4A30] border border-[#C0624235] bg-[#C0624208] hover:bg-[#C0624218] px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50'
+  const plainBtn = 'shrink-0 text-xs text-brown-medium border border-[#D4C5B0] bg-white hover:bg-[#F5EDE0] px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50'
+
+  const details = (staff.last_working_date || exit) && (
+    <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+      <dt className="text-brown-muted">Last working day</dt>
+      <dd className="text-brown-dark font-medium">
+        {staff.last_working_date ? fmtExitDate(staff.last_working_date) : 'Not recorded'}
+      </dd>
+      <dt className="text-brown-muted">Reason</dt>
+      <dd className="text-brown-dark font-medium">{exitReasonLabel(exit?.exit_reason) || 'Not recorded'}</dd>
+      {exit?.exit_note && (
+        <>
+          <dt className="text-brown-muted">Note</dt>
+          <dd className="text-brown-dark whitespace-pre-wrap break-words">{exit.exit_note}</dd>
+        </>
+      )}
+    </dl>
+  )
+
   return (
     <div className="bg-white rounded-xl shadow-card p-5">
       <p className="text-xs font-semibold text-brown-muted uppercase tracking-widest mb-4">Employment Status</p>
       {error && (
         <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2 mb-3">{error}</p>
       )}
-      {resigned ? (
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium text-brown-dark">
-              {staff.name} is <span className="text-[#9E4A30] font-semibold">Resigned</span>
-            </p>
-            <p className="text-xs text-brown-muted mt-0.5">
-              Hidden from scheduling and blocked from logging in. All historical records are kept.
-            </p>
+      {notice && mode === 'view' && (
+        <p className="text-xs text-[#3D7A50] bg-[#5B9E6A12] rounded-lg px-3 py-2 mb-3">{notice}</p>
+      )}
+
+      {mode === 'form' ? (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls} htmlFor="exit-date">Last working day</label>
+              <input id="exit-date" type="date" className={inputCls} value={date}
+                min={staff.joined_at ?? undefined} onChange={e => setDate(e.target.value)} />
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="exit-reason">Reason</label>
+              <select id="exit-reason" className={inputCls} value={reason}
+                onChange={e => setReason(e.target.value as ExitReason | '')}>
+                <option value="">Choose a reason</option>
+                {EXIT_REASONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
+            </div>
           </div>
-          <button onClick={() => apply('active')} disabled={busy}
-            className="shrink-0 text-xs text-[#3D7A50] border border-[#5B9E6A40] bg-[#5B9E6A0C] hover:bg-[#5B9E6A18] px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50">
-            {busy ? 'Reactivating…' : 'Reactivate'}
-          </button>
+          <div>
+            <label className={labelCls} htmlFor="exit-note">Note (optional)</label>
+            <input id="exit-note" type="text" className={inputCls} value={note} maxLength={300}
+              placeholder="Only managers and HR can see this" onChange={e => setNote(e.target.value)} />
+          </div>
+          {date && (
+            <p className="text-xs text-brown-muted">
+              {immediate
+                ? `Takes effect now: ${staff.name} is removed from scheduling and can no longer log in. No data is deleted.`
+                : `${staff.name} keeps working and logging in until the end of ${fmtExitDate(date)}, then becomes Resigned automatically.`}
+              {toClear > 0 && (
+                <span className="text-[#9E4A30] font-medium">
+                  {' '}{toClear} scheduled day{toClear === 1 ? '' : 's'} after {fmtExitDate(date)} will be removed.
+                </span>
+              )}
+            </p>
+          )}
+          <div className="flex gap-2">
+            <button onClick={save} disabled={busy}
+              className="text-xs bg-[#C06242] hover:bg-[#A85030] text-white px-4 py-2 rounded-lg transition-colors disabled:opacity-50">
+              {busy ? 'Saving…' : immediate && !resigned ? 'Mark as Resigned' : 'Save'}
+            </button>
+            <button onClick={() => { setMode('view'); setError('') }} disabled={busy}
+              className="text-xs text-brown-muted hover:text-brown-dark px-3 py-2 transition-colors">Cancel</button>
+          </div>
         </div>
-      ) : !confirming ? (
+      ) : resigned ? (
+        <div>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-brown-dark">
+                {staff.name} is <span className="text-[#9E4A30] font-semibold">Resigned</span>
+              </p>
+              <p className="text-xs text-brown-muted mt-0.5">
+                Hidden from scheduling and blocked from logging in. All historical records are kept.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={openForm} disabled={busy} className={plainBtn}>Edit</button>
+              <button onClick={clear} disabled={busy}
+                className="shrink-0 text-xs text-[#3D7A50] border border-[#5B9E6A40] bg-[#5B9E6A0C] hover:bg-[#5B9E6A18] px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50">
+                {busy ? 'Reactivating…' : 'Reactivate'}
+              </button>
+            </div>
+          </div>
+          {details}
+        </div>
+      ) : leaving ? (
+        <div>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-brown-dark">
+                Leaving on <span className="text-[#9E4A30] font-semibold">{fmtExitDate(staff.last_working_date!)}</span>
+              </p>
+              <p className="text-xs text-brown-muted mt-0.5">
+                Still active until the end of that day, then becomes Resigned automatically.
+              </p>
+            </div>
+            {mode === 'view' && (
+              <div className="flex gap-2">
+                <button onClick={openForm} disabled={busy} className={plainBtn}>Change</button>
+                <button onClick={() => { setMode('confirmCancel'); setNotice('') }} disabled={busy} className={dangerBtn}>Cancel exit</button>
+              </div>
+            )}
+          </div>
+          {details}
+          {mode === 'confirmCancel' && (
+            <div className="mt-3 space-y-2">
+              <p className="text-sm text-brown-dark">
+                Cancel the planned exit? <strong>{staff.name}</strong> stays active. Schedule days already removed are not put back.
+              </p>
+              <div className="flex gap-2">
+                <button onClick={clear} disabled={busy}
+                  className="text-xs bg-[#C06242] hover:bg-[#A85030] text-white px-4 py-2 rounded-lg transition-colors disabled:opacity-50">
+                  {busy ? 'Saving…' : 'Yes, cancel the exit'}
+                </button>
+                <button onClick={() => setMode('view')} disabled={busy}
+                  className="text-xs text-brown-muted hover:text-brown-dark px-3 py-2 transition-colors">Keep it</button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
         <div className="flex items-center justify-between gap-4">
           <div>
             <p className="text-sm font-medium text-brown-dark">Active employee</p>
             <p className="text-xs text-brown-muted mt-0.5">
-              Mark as resigned to remove from scheduling and block login. Records are retained and can be restored anytime.
+              Record the last working day to mark as resigned. It can be a future date; records are retained and can be restored anytime.
             </p>
           </div>
-          <button onClick={() => setConfirming(true)}
-            className="shrink-0 text-xs text-[#9E4A30] border border-[#C0624235] bg-[#C0624208] hover:bg-[#C0624218] px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap">
-            Mark as Resigned
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <p className="text-sm text-brown-dark">
-            Mark <strong>{staff.name}</strong> as resigned? They'll disappear from scheduling and won't be able to log in. You can reactivate them later — no data is deleted.
-          </p>
-          <div className="flex gap-2">
-            <button onClick={() => apply('resigned')} disabled={busy}
-              className="text-xs bg-[#C06242] hover:bg-[#A85030] text-white px-4 py-2 rounded-lg transition-colors disabled:opacity-50">
-              {busy ? 'Saving…' : 'Yes, Mark as Resigned'}
-            </button>
-            <button onClick={() => setConfirming(false)}
-              className="text-xs text-brown-muted hover:text-brown-dark px-3 py-2 transition-colors">Cancel</button>
-          </div>
+          <button onClick={openForm} className={dangerBtn}>Mark as Resigned</button>
         </div>
       )}
     </div>
