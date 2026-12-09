@@ -103,7 +103,7 @@ function AddStaffModal({ creator, onClose, onCreated }: {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Add New Staff</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
@@ -230,7 +230,7 @@ function ApproveRegModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Approve Registration</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
@@ -337,7 +337,7 @@ function RejectRegModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Reject Registration</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
@@ -411,7 +411,7 @@ function CredentialsModal({
   if (alreadyExisted) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-        <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+        <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
           <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
             <h2 className="font-bold text-brown-dark text-lg">Account Already Existed</h2>
           </div>
@@ -436,7 +436,7 @@ function CredentialsModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Account Created ✅</h2>
         </div>

@@ -760,7 +760,9 @@ export interface PhReplacement {
   granted_at: string
   expires_at: string
   reason: string | null
-  status: 'available' | 'used' | 'expired'
+  /** 'removed' = taken back by a manager; the row is kept so the nightly
+   *  grant does not hand the same credit out again. */
+  status: 'available' | 'used' | 'expired' | 'removed'
   used_in_leave_request_id: string | null
   /** Schedule day that used this credit (Public Holiday Replacement). */
   used_in_scheduled_shift_id?: string | null
@@ -770,6 +772,9 @@ export interface PhReplacement {
   /** Who granted it: a manager by hand, or the daily job (worked the holiday,
    *  or the holiday fell on the Rest Day). Optional for older fixtures. */
   grant_source?: 'manual' | 'worked' | 'rest_day'
+  removed_by?: string | null
+  removed_at?: string | null
+  removed_reason?: string | null
   created_at: string
 }
 
