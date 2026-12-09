@@ -1,0 +1,308 @@
+-- ============================================================================
+-- Craft OS — Accounts on AutoCount Cloud (2026-12-09). Run on craft-os-dev. Idempotent: safe to re-run.
+-- Plan: docs/superpowers/plans/2026-12-09-accounts-foundation-journal.md
+-- Design: docs/superpowers/specs/2026-12-04-accounts-frontend-design.md
+--
+-- A1  has_accounts_cap: accounts_entry / accounts_approve, the Owner's System Roles setting wins over the default.
+--     Mirrors DEFAULT_SYSTEM_ROLE_CAPS in src/shared/types/index.ts — change the two together.
+-- A2  ac_master: master data copied from AutoCount (source 'autocount', written by the Edge Function only) and
+--     three lists AutoCount's API does not expose (tax_code, journal_type, credit_term; source 'manual').
+-- A3  ac_drafts + ac_events: a document's life in Craft OS before and after it reaches AutoCount.
+-- A4  Status functions. Users: ac_save_draft, ac_submit, ac_approve, ac_reject, ac_retry.
+--     Service role (the Edge Function): ac_claim, ac_finish.
+-- ============================================================================
+
+do $$ begin
+  if to_regclass('public.system_role_permissions') is null or to_regclass('public.staff') is null then
+    raise exception 'STOP: this database has no staff / system_role_permissions tables';
+  end if;
+end $$;
+
+-- ── A1 ──────────────────────────────────────────────────────────────────────
+create or replace function has_accounts_cap(p_cap text) returns boolean
+language sql security definer stable set search_path = public, pg_temp as $$
+  select coalesce((
+    select coalesce(
+      (select (srp.permissions ->> p_cap)::boolean
+         from system_role_permissions srp
+        where srp.system_role = s.system_role),
+      case p_cap
+        when 'accounts_entry'   then s.system_role in ('owner', 'admin')
+        when 'accounts_approve' then s.system_role in ('owner')
+        else false
+      end)
+    from staff s
+    where s.id = auth.uid() and s.is_active and s.status = 'active'
+  ), false)
+$$;
+revoke all on function has_accounts_cap(text) from public, anon;
+grant execute on function has_accounts_cap(text) to authenticated, service_role;
+
+-- ── A2 ──────────────────────────────────────────────────────────────────────
+create table if not exists ac_master (
+  kind      text not null check (kind in ('account', 'debtor', 'creditor', 'product', 'payment_method',
+                                          'department', 'location', 'tax_code', 'journal_type', 'credit_term')),
+  code      text not null check (length(trim(code)) > 0),
+  name      text not null default '',
+  is_active boolean not null default true,
+  source    text not null check (source in ('autocount', 'manual')),
+  raw       jsonb not null default '{}'::jsonb,
+  synced_at timestamptz not null default now(),
+  primary key (kind, code),
+  constraint ac_master_source_by_kind check ((kind in ('tax_code', 'journal_type', 'credit_term')) = (source = 'manual'))
+);
+alter table ac_master enable row level security;
+revoke all on table ac_master from anon;
+grant select, insert, update, delete on table ac_master to authenticated;
+
+drop policy if exists ac_master_select on ac_master;
+create policy ac_master_select on ac_master for select to authenticated
+  using (has_accounts_cap('accounts_entry') or has_accounts_cap('accounts_approve'));
+drop policy if exists ac_master_manual_insert on ac_master;
+create policy ac_master_manual_insert on ac_master for insert to authenticated
+  with check (source = 'manual' and has_accounts_cap('accounts_approve'));
+drop policy if exists ac_master_manual_update on ac_master;
+create policy ac_master_manual_update on ac_master for update to authenticated
+  using (source = 'manual' and has_accounts_cap('accounts_approve'))
+  with check (source = 'manual' and has_accounts_cap('accounts_approve'));
+drop policy if exists ac_master_manual_delete on ac_master;
+create policy ac_master_manual_delete on ac_master for delete to authenticated
+  using (source = 'manual' and has_accounts_cap('accounts_approve'));
+
+-- ── A3 ──────────────────────────────────────────────────────────────────────
+create table if not exists ac_drafts (
+  id                 uuid primary key,
+  push_ref           text not null unique,
+  doc_type           text not null check (doc_type in ('receipt', 'payment', 'journal', 'purchase_invoice',
+                                                       'quotation', 'invoice', 'credit_note', 'knock_off')),
+  status             text not null default 'draft'
+                     check (status in ('draft', 'submitted', 'approved', 'pushing', 'posted', 'failed', 'unknown', 'rejected')),
+  payload            jsonb not null,
+  doc_date           date not null,
+  party_code         text,
+  total              numeric(14, 2) not null default 0,
+  description        text not null default '',
+  created_by         uuid not null references staff (id),
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now(),
+  submitted_at       timestamptz,
+  approved_by        uuid references staff (id),
+  approved_at        timestamptz,
+  reject_reason      text,
+  fail_kind          text check (fail_kind in ('validation', 'auth')),
+  autocount_doc_no   text,
+  autocount_location text,
+  push_attempts      integer not null default 0,
+  push_started_at    timestamptz,
+  last_attempt_at    timestamptz,
+  next_attempt_at    timestamptz,
+  needs_lookup       boolean not null default false,
+  last_error         text
+);
+create index if not exists ac_drafts_status_idx on ac_drafts (status, approved_at);
+create index if not exists ac_drafts_type_date_idx on ac_drafts (doc_type, doc_date desc);
+alter table ac_drafts enable row level security;
+revoke all on table ac_drafts from anon;
+revoke all on table ac_drafts from authenticated;
+grant select on table ac_drafts to authenticated;
+drop policy if exists ac_drafts_select on ac_drafts;
+create policy ac_drafts_select on ac_drafts for select to authenticated
+  using (has_accounts_cap('accounts_entry') or has_accounts_cap('accounts_approve'));
+
+create table if not exists ac_events (
+  id         bigint generated always as identity primary key,
+  draft_id   uuid not null references ac_drafts (id) on delete cascade,
+  actor      uuid,
+  action     text not null,
+  detail     jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists ac_events_draft_idx on ac_events (draft_id, id);
+alter table ac_events enable row level security;
+revoke all on table ac_events from anon;
+revoke all on table ac_events from authenticated;
+grant select on table ac_events to authenticated;
+drop policy if exists ac_events_select on ac_events;
+create policy ac_events_select on ac_events for select to authenticated
+  using (has_accounts_cap('accounts_entry') or has_accounts_cap('accounts_approve'));
+
+-- ── A4 ──────────────────────────────────────────────────────────────────────
+create or replace function ac_log(p_draft uuid, p_action text, p_detail jsonb default '{}'::jsonb) returns void
+language sql security definer set search_path = public, pg_temp as $$
+  insert into ac_events (draft_id, actor, action, detail) values (p_draft, auth.uid(), p_action, coalesce(p_detail, '{}'::jsonb));
+$$;
+revoke all on function ac_log(uuid, text, jsonb) from public, anon, authenticated;
+
+create or replace function ac_save_draft(p_id uuid, p_doc_type text, p_payload jsonb, p_doc_date date,
+                                         p_party_code text, p_total numeric, p_description text) returns uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+begin
+  if not has_accounts_cap('accounts_entry') then
+    raise exception 'You need Enter accounting documents to do this.';
+  end if;
+  if p_id is null or p_doc_date is null or p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'A draft needs an id, a date and a document.';
+  end if;
+  select * into v from ac_drafts where id = p_id for update;
+  if not found then
+    insert into ac_drafts (id, push_ref, doc_type, payload, doc_date, party_code, total, description, created_by)
+    values (p_id, 'CO-' || substr(replace(p_id::text, '-', ''), 1, 20), p_doc_type, p_payload, p_doc_date,
+            nullif(trim(coalesce(p_party_code, '')), ''), coalesce(p_total, 0), left(coalesce(p_description, ''), 200), auth.uid());
+    perform ac_log(p_id, 'created');
+    return p_id;
+  end if;
+  if v.created_by <> auth.uid() then
+    raise exception 'Only the person who entered this document can edit it.';
+  end if;
+  if v.status not in ('draft', 'rejected', 'failed') then
+    raise exception 'This document can no longer be edited.';
+  end if;
+  if v.doc_type <> p_doc_type then
+    raise exception 'A draft cannot change its document type.';
+  end if;
+  update ac_drafts set
+    payload = p_payload, doc_date = p_doc_date, party_code = nullif(trim(coalesce(p_party_code, '')), ''),
+    total = coalesce(p_total, 0), description = left(coalesce(p_description, ''), 200),
+    status = 'draft', submitted_at = null, approved_by = null, approved_at = null, reject_reason = null,
+    fail_kind = null, last_error = null, next_attempt_at = null, updated_at = now()
+  where id = p_id;
+  perform ac_log(p_id, 'edited', jsonb_build_object('from', v.status));
+  return p_id;
+end $$;
+
+create or replace function ac_submit(p_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+begin
+  if not has_accounts_cap('accounts_entry') then
+    raise exception 'You need Enter accounting documents to do this.';
+  end if;
+  select * into v from ac_drafts where id = p_id for update;
+  if not found then raise exception 'Document not found.'; end if;
+  if v.created_by <> auth.uid() then raise exception 'Only the person who entered this document can submit it.'; end if;
+  if v.status <> 'draft' then raise exception 'Only a draft can be submitted.'; end if;
+  update ac_drafts set status = 'submitted', submitted_at = now(), updated_at = now() where id = p_id;
+  perform ac_log(p_id, 'submitted');
+end $$;
+
+create or replace function ac_approve(p_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+begin
+  if not has_accounts_cap('accounts_approve') then
+    raise exception 'You need Approve accounting documents to do this.';
+  end if;
+  select * into v from ac_drafts where id = p_id for update;
+  if not found then raise exception 'Document not found.'; end if;
+  if v.status <> 'submitted' then raise exception 'Only a submitted document can be approved.'; end if;
+  if v.created_by = auth.uid() then raise exception 'You cannot approve a document you entered.'; end if;
+  update ac_drafts set status = 'approved', approved_by = auth.uid(), approved_at = now(),
+                       next_attempt_at = now(), updated_at = now() where id = p_id;
+  perform ac_log(p_id, 'approved');
+end $$;
+
+create or replace function ac_reject(p_id uuid, p_reason text) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+begin
+  if not has_accounts_cap('accounts_approve') then
+    raise exception 'You need Approve accounting documents to do this.';
+  end if;
+  if length(trim(coalesce(p_reason, ''))) = 0 then raise exception 'Give a reason for rejecting.'; end if;
+  select * into v from ac_drafts where id = p_id for update;
+  if not found then raise exception 'Document not found.'; end if;
+  if v.status <> 'submitted' then raise exception 'Only a submitted document can be rejected.'; end if;
+  update ac_drafts set status = 'rejected', reject_reason = left(trim(p_reason), 500), updated_at = now() where id = p_id;
+  perform ac_log(p_id, 'rejected', jsonb_build_object('reason', left(trim(p_reason), 500)));
+end $$;
+
+create or replace function ac_retry(p_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+begin
+  if not has_accounts_cap('accounts_approve') then
+    raise exception 'You need Approve accounting documents to do this.';
+  end if;
+  select * into v from ac_drafts where id = p_id for update;
+  if not found then raise exception 'Document not found.'; end if;
+  if v.status <> 'failed' or v.fail_kind is distinct from 'auth' then
+    raise exception 'Only a push that failed on the API key can be retried. Edit and resubmit this one.';
+  end if;
+  update ac_drafts set status = 'approved', fail_kind = null, last_error = null, next_attempt_at = now(), updated_at = now()
+  where id = p_id;
+  perform ac_log(p_id, 'retry');
+end $$;
+
+-- Claim one draft for pushing. needs_lookup turns true whenever the previous attempt's answer is not known
+-- (status unknown, or a push that started over 5 minutes ago and never finished).
+create or replace function ac_claim(p_id uuid default null) returns setof ac_drafts
+language sql security definer set search_path = public, pg_temp as $$
+  update ac_drafts d set
+    status = 'pushing', push_started_at = now(), last_attempt_at = now(), push_attempts = d.push_attempts + 1,
+    needs_lookup = d.needs_lookup or d.status in ('unknown', 'pushing'), updated_at = now()
+  where d.id = (
+    select c.id from ac_drafts c
+    where (p_id is null or c.id = p_id)
+      and ((c.status in ('approved', 'unknown') and coalesce(c.next_attempt_at, now()) <= now())
+           or (c.status = 'pushing' and c.push_started_at < now() - interval '5 minutes'))
+    order by c.approved_at
+    for update skip locked
+    limit 1)
+  returning d.*;
+$$;
+
+create or replace function ac_finish(p_id uuid, p_outcome text, p_doc_no text, p_location text,
+                                     p_error text, p_retry_at timestamptz) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+begin
+  select * into v from ac_drafts where id = p_id for update;
+  if not found or v.status <> 'pushing' then
+    raise exception 'ac_finish: document % is not being pushed', p_id;
+  end if;
+  if p_outcome = 'posted' then
+    update ac_drafts set status = 'posted', autocount_doc_no = p_doc_no, autocount_location = p_location,
+                         needs_lookup = false, fail_kind = null, last_error = null, next_attempt_at = null, updated_at = now()
+    where id = p_id;
+  elsif p_outcome = 'failed_validation' then
+    update ac_drafts set status = 'failed', fail_kind = 'validation', last_error = left(p_error, 1000),
+                         needs_lookup = false, next_attempt_at = null, updated_at = now() where id = p_id;
+  elsif p_outcome = 'failed_auth' then
+    update ac_drafts set status = 'failed', fail_kind = 'auth', last_error = left(p_error, 1000),
+                         needs_lookup = false, next_attempt_at = null, updated_at = now() where id = p_id;
+  elsif p_outcome = 'rate_limited' then
+    update ac_drafts set status = 'approved', next_attempt_at = coalesce(p_retry_at, now() + interval '1 minute'),
+                         updated_at = now() where id = p_id;
+  elsif p_outcome = 'unknown' then
+    update ac_drafts set status = 'unknown', needs_lookup = true, last_error = left(p_error, 1000),
+                         next_attempt_at = now() + interval '5 minutes', updated_at = now() where id = p_id;
+  else
+    raise exception 'ac_finish: unknown outcome %', p_outcome;
+  end if;
+  perform ac_log(p_id, 'push_' || p_outcome, jsonb_strip_nulls(jsonb_build_object('doc_no', p_doc_no, 'error', left(p_error, 1000))));
+end $$;
+
+revoke all on function ac_save_draft(uuid, text, jsonb, date, text, numeric, text) from public, anon;
+revoke all on function ac_submit(uuid) from public, anon;
+revoke all on function ac_approve(uuid) from public, anon;
+revoke all on function ac_reject(uuid, text) from public, anon;
+revoke all on function ac_retry(uuid) from public, anon;
+grant execute on function ac_save_draft(uuid, text, jsonb, date, text, numeric, text) to authenticated;
+grant execute on function ac_submit(uuid) to authenticated;
+grant execute on function ac_approve(uuid) to authenticated;
+grant execute on function ac_reject(uuid, text) to authenticated;
+grant execute on function ac_retry(uuid) to authenticated;
+revoke all on function ac_claim(uuid) from public, anon, authenticated;
+revoke all on function ac_finish(uuid, text, text, text, text, timestamptz) from public, anon, authenticated;
+grant execute on function ac_claim(uuid) to service_role;
+grant execute on function ac_finish(uuid, text, text, text, text, timestamptz) to service_role;
+
+notify pgrst, 'reload schema';
+select 'accounts applied' as result;
