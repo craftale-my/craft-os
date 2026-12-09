@@ -8,7 +8,7 @@ import type { MemberApi, MemberMe, MemberReward, MemberRewards, RedeemReason, Re
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
 const outMember = (over: Partial<Member> = {}): Member => ({
-  status: 'out', me: null, token: null, rate: 1,
+  status: 'out', me: null, token: null, rate: 1, welcomePoints: 0, rewardsEnabled: false,
   refresh: vi.fn(async () => {}), signIn: vi.fn(async () => null), signOut: vi.fn(async () => {}), forget: vi.fn(), ...over,
 })
 const inMember = (over: Partial<Member> = {}): Member => outMember({

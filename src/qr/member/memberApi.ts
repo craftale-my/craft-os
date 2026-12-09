@@ -32,7 +32,8 @@ export type RedeemReason = 'off' | 'not_enough' | 'unknown_reward' | 'not_due' |
 export type RedeemStart = { ok: true; code: string; expiresAt: string; rewardName: string; pointsCost: number } | { ok: false; reason: RedeemReason }
 export type BirthdayReply = { ok: true } | { ok: false; reason: 'already_set' | 'invalid' }
 export interface LinkReply { linked: boolean; phoneMasked: string | null }
-export interface MemberSettings { qrEnabled: boolean; rate: number }
+/** `welcomePoints` / `rewardsEnabled`: 0 / false from a server before the rewards SQL */
+export interface MemberSettings { qrEnabled: boolean; rate: number; welcomePoints: number; rewardsEnabled: boolean }
 
 export interface MemberApi {
   /** `tableToken`: the QR table the guest is at (a code is asked from a live table) */
@@ -116,7 +117,7 @@ export function makeMemberApi(client: SupabaseClient, url: string, anonKey: stri
     async memberPublicSettings() {
       const d = await rpc('member_public_settings', {})
       if (!isObj(d) || typeof d.qrEnabled !== 'boolean') throw new Error(UNEXPECTED)
-      return { qrEnabled: d.qrEnabled, rate: Number(d.rate) || 0 }
+      return { qrEnabled: d.qrEnabled, rate: Number(d.rate) || 0, welcomePoints: Math.max(0, Math.floor(Number(d.welcomePoints) || 0)), rewardsEnabled: d.rewardsEnabled === true }
     },
     async memberRewards(token) {
       const d = await rpc('member_rewards_list', { p_token: token })

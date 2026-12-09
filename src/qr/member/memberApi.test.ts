@@ -54,6 +54,10 @@ describe('member RPCs', () => {
     expect(me).toEqual({ phoneMasked: '+60 ••• ••6789', points: 120, rate: 1, rewardsEnabled: false, entries: [{ at: '2026-11-22T10:00:00Z', branchName: 'Craft Cafe Cheras', points: 42, kind: 'earn', reason: null }] })
     expect(await makeMemberApi(rpcClient({ data: null }).client, URL, 'a').memberMe('tok')).toBeNull()
   })
+  it('settings pass welcomePoints and rewardsEnabled', async () => {
+    const { client } = rpcClient({ data: { qrEnabled: true, rate: 1, welcomePoints: 30, rewardsEnabled: true } })
+    expect(await makeMemberApi(client, URL, 'a').memberPublicSettings()).toEqual({ qrEnabled: true, rate: 1, welcomePoints: 30, rewardsEnabled: true })
+  })
   it('member_link_table sends table token, guest id and member token', async () => {
     const { rpc, client } = rpcClient({ data: { linked: false, phoneMasked: '+60 ••• ••1234' } })
     expect(await makeMemberApi(client, URL, 'a').memberLinkTable('T', 'M', 'G')).toEqual({ linked: false, phoneMasked: '+60 ••• ••1234' })
@@ -63,7 +67,7 @@ describe('member RPCs', () => {
   it('an RPC error throws; settings parse', async () => {
     await expect(makeMemberApi(rpcClient({ error: { message: 'gone' } }).client, URL, 'a').memberPublicSettings()).rejects.toThrow('gone')
     const { rpc, client } = rpcClient({ data: { qrEnabled: true, rate: 1 } })
-    expect(await makeMemberApi(client, URL, 'a').memberPublicSettings()).toEqual({ qrEnabled: true, rate: 1 })
+    expect(await makeMemberApi(client, URL, 'a').memberPublicSettings()).toEqual({ qrEnabled: true, rate: 1, welcomePoints: 0, rewardsEnabled: false })
     await makeMemberApi(client, URL, 'a').memberSignOut('tok')
     expect(rpc).toHaveBeenLastCalledWith('member_sign_out', { p_token: 'tok' })
   })

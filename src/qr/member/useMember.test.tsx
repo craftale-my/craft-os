@@ -17,7 +17,7 @@ function fakeApi(over: Partial<MemberApi> = {}): MemberApi {
     memberMe: vi.fn(async () => me(120)),
     memberSignOut: vi.fn(async () => {}),
     memberLinkTable: vi.fn(async () => ({ linked: true, phoneMasked: '+60 ••• ••6789' })),
-    memberPublicSettings: vi.fn(async () => ({ qrEnabled: true, rate: 1 })),
+    memberPublicSettings: vi.fn(async () => ({ qrEnabled: true, rate: 1, welcomePoints: 0, rewardsEnabled: false })),
     memberRewards: vi.fn(async () => null),
     redeemStart: vi.fn(async () => null),
     redeemCancel: vi.fn(async () => {}),
@@ -44,7 +44,7 @@ describe('token storage', () => {
 
 describe('useMember', () => {
   it('off when the QR switch is off', async () => {
-    const api = fakeApi({ memberPublicSettings: vi.fn(async () => ({ qrEnabled: false, rate: 1 })) })
+    const api = fakeApi({ memberPublicSettings: vi.fn(async () => ({ qrEnabled: false, rate: 1, welcomePoints: 0, rewardsEnabled: false })) })
     const { result } = renderHook(() => useMember(api))
     await waitFor(() => expect(api.memberPublicSettings).toHaveBeenCalled())
     await act(async () => {})

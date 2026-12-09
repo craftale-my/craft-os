@@ -8,7 +8,7 @@ import Mascot from './Mascot'
 
 /** The table's cart, on its own page (reference frames 11, 12). No fetching in here: the page that owns
  *  the state passes it in. */
-export default function CartPage({ menu, me, mine, others, pairs, subtotalSen, sendable, status, error, closed = null, aiPick = null, aiBusy = false, onAiAdd, onAiHide, onBack, onEdit, onRemove, onQty, onOpenProduct, onPlace }: {
+export default function CartPage({ menu, me, mine, others, pairs, subtotalSen, sendable, status, error, closed = null, aiPick = null, aiBusy = false, onAiAdd, onAiHide, onBack, onEdit, onRemove, onQty, onOpenProduct, onPlace, earn = null, onJoin }: {
   menu: PosMenu
   /** this phone's guest: the line under Your items */
   me: { name: string; avatar: string }
@@ -37,6 +37,9 @@ export default function CartPage({ menu, me, mine, others, pairs, subtotalSen, s
   onQty: (lineId: string, qty: number) => Promise<void>
   onOpenProduct: (product: PosProduct) => void
   onPlace: () => void
+  /** Craft Rewards: what this order earns (null = no card). `signedIn` false shows the invitation. */
+  earn?: { points: number; signedIn: boolean; welcomePoints: number } | null
+  onJoin?: () => void
 }) {
   if (mine.length === 0 && others.length === 0) {
     return (
@@ -54,7 +57,7 @@ export default function CartPage({ menu, me, mine, others, pairs, subtotalSen, s
   const pick = aiPick && !closed && status === 'ready' && onAiAdd && onAiHide ? aiPick : null
   const strip = pick ? pairs.filter((p) => p.id !== pick.product.id) : pairs
   return (
-    <div className="pb-28">
+    <div className={earn ? 'pb-44' : 'pb-28'}>
       <PageHeader title="Cart" onBack={onBack} />
       {mine.length > 0 && (
         <section aria-labelledby="cart-mine" className="px-4 pt-4">
@@ -97,6 +100,21 @@ export default function CartPage({ menu, me, mine, others, pairs, subtotalSen, s
         <p className="mt-1 text-sm text-brown-muted">Before service charge and tax.</p>
       </div>
       <div className="fixed inset-x-0 bottom-0 z-10 mx-auto max-w-lg bg-gradient-to-t from-cream via-cream to-cream/0 px-4 pb-4 pt-3">
+        {earn && (
+          <div className="mb-2 rounded-xl border border-dashed border-border-mid bg-cream px-3 py-2.5">
+            {earn.signedIn ? (
+              <p className="text-sm font-semibold text-brown-dark">You earn about {earn.points} pts on this order.</p>
+            ) : (
+              <div className="flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-brown-dark">Earn about {earn.points} pts on this order</p>
+                  {earn.welcomePoints > 0 && <p className="mt-0.5 text-sm text-brown-muted">Plus {earn.welcomePoints} welcome pts. Sign in with your phone number.</p>}
+                </div>
+                {onJoin && <button type="button" onClick={onJoin} className="min-h-11 shrink-0 rounded-xl border border-brown-btn px-3 text-sm font-semibold text-brown-btn">Sign in or join</button>}
+              </div>
+            )}
+          </div>
+        )}
         <button type="button" disabled={!sendable || status !== 'ready' || !!closed} onClick={onPlace}
           className="min-h-14 w-full rounded-xl bg-brown-btn text-[17px] font-semibold text-white shadow-md disabled:opacity-40">
           {status === 'offline' ? 'Reconnecting…' : 'Place order'}

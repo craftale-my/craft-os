@@ -34,6 +34,33 @@ const make = (lines: CartLine[], over: Partial<Props> = {}): Props => {
 const mineLine = L('1', 'me', { qty: 2, optionIds: ['oat'], note: 'less ice' })
 const meiLine = L('2', 'mei')
 
+describe('CartPage earn card', () => {
+  const onJoin = vi.fn()
+  it('invites a guest who is not signed in', () => {
+    render(<CartPage {...make([mineLine], { earn: { points: 30, signedIn: false, welcomePoints: 30 }, onJoin })} />)
+    expect(screen.getByText('Earn about 30 pts on this order')).toBeTruthy()
+    expect(screen.getByText('Plus 30 welcome pts. Sign in with your phone number.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in or join' })); expect(onJoin).toHaveBeenCalled()
+  })
+  it('leaves the welcome line out at 0 welcome pts', () => {
+    render(<CartPage {...make([mineLine], { earn: { points: 30, signedIn: false, welcomePoints: 0 }, onJoin })} />)
+    expect(screen.getByText('Earn about 30 pts on this order')).toBeTruthy()
+    expect(screen.queryByText(/welcome pts/)).toBeNull()
+  })
+  it('tells a signed-in guest what the order earns', () => {
+    render(<CartPage {...make([mineLine], { earn: { points: 30, signedIn: true, welcomePoints: 30 } })} />)
+    expect(screen.getByText('You earn about 30 pts on this order.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign in or join' })).toBeNull()
+  })
+  it('shows no card without earn', () => {
+    render(<CartPage {...make([mineLine], { earn: null })} />)
+    expect(screen.queryByText(/pts on this order/)).toBeNull()
+    cleanup()
+    render(<CartPage {...make([mineLine])} />)
+    expect(screen.queryByText(/pts on this order/)).toBeNull()
+  })
+})
+
 describe('CartPage', () => {
   it('shows my items with a quantity select, Edit and a bin, and the others read-only', () => {
     render(<CartPage {...make([mineLine, meiLine])} />)
