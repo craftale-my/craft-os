@@ -99,7 +99,7 @@ export default function ConfirmationPage() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto">
+    <div className="max-w-4xl mx-auto px-4 py-6">
       <PageHeader
         title="Confirmation"
         subtitle={`Active staff without a confirmation date. After ${CONFIRMATION_DUE_DAYS} days they move to Due.`}
