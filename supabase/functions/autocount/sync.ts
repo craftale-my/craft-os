@@ -1,0 +1,111 @@
+// Copy AutoCount's master data into ac_master. Rows AutoCount no longer returns are retired (is_active false),
+// never deleted: old drafts still point at their codes.
+import { field, type AcReply } from './client.ts'
+
+export type SyncKind = 'account' | 'debtor' | 'creditor' | 'product' | 'payment_method' | 'department' | 'location'
+export const SYNC_KINDS: readonly SyncKind[] = ['account', 'debtor', 'creditor', 'product', 'payment_method', 'department', 'location']
+
+export interface MasterRow {
+  kind: SyncKind
+  code: string
+  name: string
+  is_active: boolean
+  source: 'autocount'
+  raw: unknown
+  synced_at: string
+}
+
+export interface SyncPorts {
+  call(method: 'GET' | 'POST', path: string, query: Record<string, string | number | boolean>, body?: unknown): Promise<AcReply>
+  upsert(rows: MasterRow[]): Promise<void>
+  retire(kind: SyncKind, beforeIso: string): Promise<void>
+  sleep(ms: number): Promise<void>
+}
+
+const PAGE_SIZE = 100
+const MAX_PAGES = 50
+const PAGE_GAP_MS = 700
+
+const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+
+interface Source {
+  method: 'GET' | 'POST'
+  path: string
+  query(page: number): Record<string, string | number | boolean>
+  body?(page: number): unknown
+  code(row: unknown): string
+  name(row: unknown): string
+  active?(row: unknown): boolean
+}
+
+const SOURCES: Record<SyncKind, Source> = {
+  account: {
+    method: 'POST', path: '/account/listing', query: page => ({ leafOnly: true, page }), body: () => ({}),
+    code: r => str(field(r, 'accNo')), name: r => str(field(r, 'description')),
+  },
+  debtor: {
+    method: 'GET', path: '/debtor/listing', query: page => ({ activeOnly: true, page }),
+    code: r => str(field(r, 'accNo')), name: r => str(field(r, 'companyName')),
+  },
+  creditor: {
+    method: 'GET', path: '/creditor/listing', query: page => ({ activeOnly: true, page }),
+    code: r => str(field(r, 'accNo')), name: r => str(field(r, 'companyName')),
+  },
+  product: {
+    method: 'POST', path: '/product/listing', query: () => ({}), body: page => ({ page }),
+    code: r => str(field(field(r, 'product'), 'productCode')), name: r => str(field(field(r, 'product'), 'productName')),
+    active: r => str(field(field(r, 'product'), 'status')) === 'A',
+  },
+  payment_method: {
+    method: 'GET', path: '/paymentmethod/listing', query: page => ({ activeOnly: true, page }),
+    code: r => str(field(r, 'paymentMethod')), name: r => str(field(r, 'paymentMethod')),
+  },
+  department: {
+    method: 'GET', path: '/department/listing', query: page => ({ leafOnly: true, activeOnly: true, page }),
+    code: r => str(field(r, 'deptNo')), name: r => str(field(r, 'description')),
+  },
+  location: {
+    method: 'GET', path: '/location/listing', query: page => ({ activeOnly: true, page }),
+    code: r => str(field(r, 'location')), name: r => str(field(r, 'description')),
+  },
+}
+
+const reason = (r: AcReply): string =>
+  r.kind === 'ok' ? '' : r.kind === 'not_found' ? 'HTTP 404' : r.kind === 'rate_limited' ? 'rate limit reached' : r.message
+
+export async function syncKind(ports: SyncPorts, kind: SyncKind, nowIso: string): Promise<number> {
+  const src = SOURCES[kind]
+  let count = 0
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    if (page > 1) await ports.sleep(PAGE_GAP_MS)
+    const r = await ports.call(src.method, src.path, src.query(page), src.body?.(page))
+    if (r.kind !== 'ok') throw new Error(reason(r))
+    const data = field(r.body, 'data')
+    const rows = Array.isArray(data) ? data : []
+    const mapped: MasterRow[] = rows
+      .map(row => ({
+        kind, code: src.code(row), name: src.name(row), is_active: src.active ? src.active(row) : true,
+        source: 'autocount' as const, raw: row, synced_at: nowIso,
+      }))
+      .filter(m => m.code !== '')
+    if (mapped.length) await ports.upsert(mapped)
+    count += mapped.length
+    if (rows.length < PAGE_SIZE) break
+  }
+  await ports.retire(kind, nowIso)
+  return count
+}
+
+export async function syncAll(ports: SyncPorts, nowIso: string) {
+  const counts: Partial<Record<SyncKind, number>> = {}
+  const errors: Partial<Record<SyncKind, string>> = {}
+  for (const kind of SYNC_KINDS) {
+    try {
+      counts[kind] = await syncKind(ports, kind, nowIso)
+    } catch (e) {
+      errors[kind] = e instanceof Error ? e.message : String(e)
+    }
+    await ports.sleep(PAGE_GAP_MS)
+  }
+  return { counts, errors }
+}
