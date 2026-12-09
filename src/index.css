@@ -84,3 +84,22 @@
 .org-tree .org-stack { display: flex; flex-direction: column; align-items: center; gap: 8px; position: relative; }
 .org-tree .org-stack::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px solid #D4C5B0; }
 .org-tree .org-stack > * { position: relative; }
+
+/* Handbook article body, in the editor and on the reading page (TipTap's .ProseMirror). */
+.handbook-prose .ProseMirror { color: #3D2B1F; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+.handbook-prose .ProseMirror > * + * { margin-top: 0.75em; }
+.handbook-prose h2 { font-size: 20px; font-weight: 700; line-height: 1.3; margin-top: 1.5em; }
+.handbook-prose h3 { font-size: 16px; font-weight: 700; line-height: 1.35; margin-top: 1.25em; }
+.handbook-prose .ProseMirror > :first-child { margin-top: 0; }
+.handbook-prose ul { list-style: disc; padding-left: 1.4em; }
+.handbook-prose ol { list-style: decimal; padding-left: 1.4em; }
+.handbook-prose li > p { margin: 0; }
+.handbook-prose li + li { margin-top: 0.25em; }
+.handbook-prose a { color: #A86C2C; text-decoration: underline; }
+.handbook-prose .tableWrapper { overflow-x: auto; }
+.handbook-prose table { border-collapse: collapse; width: 100%; table-layout: auto; }
+.handbook-prose th,
+.handbook-prose td { border: 1px solid #D4C5B0; padding: 6px 10px; vertical-align: top; text-align: left; min-width: 4em; }
+.handbook-prose th { background: #F5F0E8; font-weight: 600; }
+.handbook-prose th > p, .handbook-prose td > p { margin: 0; }
+.handbook-prose .selectedCell { background: rgba(196, 129, 58, 0.12); }
