@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AcReply } from './client.ts'
-import { pushOne, pushQueue, PUSH_GAP_MS, type DraftRow, type PushPorts } from './push.ts'
+import { pushOne, pushQueue, MAX_LOOKUP_PAGES, PUSH_GAP_MS, type DraftRow, type PushPorts } from './push.ts'
 
 const REF = 'CO-0123456789abcdef0123'
 const draft = (over: Partial<DraftRow> = {}): DraftRow => ({
@@ -13,7 +13,8 @@ const draft = (over: Partial<DraftRow> = {}): DraftRow => ({
 })
 
 const created: AcReply = { kind: 'ok', status: 201, body: null, location: 'https://x/1/journalentry?docNo=JV-000140' }
-const page = (rows: unknown[]): AcReply => ({ kind: 'ok', status: 200, body: { data: rows, totalCount: rows.length }, location: null })
+const page = (rows: unknown[], totalCount: number = rows.length): AcReply => ({ kind: 'ok', status: 200, body: { data: rows, totalCount }, location: null })
+const filler = (n: number) => Array.from({ length: n }, (_, i) => ({ master: { docNo: `JV-${i}`, docNo2: '' } }))
 
 function ports(over: Partial<PushPorts> = {}) {
   return {
@@ -85,12 +86,51 @@ describe('pushOne', () => {
   it('reads every page of the lookup before deciding the document is absent', async () => {
     const full = Array.from({ length: 100 }, (_, i) => ({ master: { docNo: `JV-${i}`, docNo2: '' } }))
     const list = vi.fn()
-      .mockResolvedValueOnce(page(full))
+      .mockResolvedValueOnce(page(full, 101))
       .mockResolvedValueOnce(page([{ master: { docNo: 'JV-000200', docNo2: REF } }]))
     const p = ports({ list })
     expect(await pushOne(p, draft({ needs_lookup: true }))).toBe('posted')
     expect(list).toHaveBeenCalledTimes(2)
     expect(p.create).not.toHaveBeenCalled()
+  })
+
+  it('treats a listing reply with no data array as a failed lookup and sends nothing', async () => {
+    for (const body of [null, 'oops', { totalCount: 0 }]) {
+      const p = ports({ list: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 200, body, location: null })) })
+      expect(await pushOne(p, draft({ needs_lookup: true }))).toBe('unknown')
+      expect(p.create).not.toHaveBeenCalled()
+      expect(p.finish).toHaveBeenCalledWith('d1', 'unknown', { error: 'Could not check AutoCount for this document: unexpected listing reply' })
+    }
+  })
+
+  it('does not take a short page for the last page', async () => {
+    const list = vi.fn()
+      .mockResolvedValueOnce(page(filler(40), 41))
+      .mockResolvedValueOnce(page([{ master: { docNo: 'JV-000300', docNo2: REF } }], 41))
+    const p = ports({ list })
+    expect(await pushOne(p, draft({ needs_lookup: true }))).toBe('posted')
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(p.create).not.toHaveBeenCalled()
+  })
+
+  it('is absent after one call when the rows read reach totalCount', async () => {
+    const p = ports({ list: vi.fn(async () => page(filler(3), 3)) })
+    expect(await pushOne(p, draft({ needs_lookup: true }))).toBe('posted')
+    expect(p.list).toHaveBeenCalledTimes(1)
+    expect(p.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives up as unknown, sending nothing, when the page cap is reached', async () => {
+    const p = ports({ list: vi.fn(async () => page(filler(100), 5000)) })
+    expect(await pushOne(p, draft({ needs_lookup: true }))).toBe('unknown')
+    expect(p.list).toHaveBeenCalledTimes(MAX_LOOKUP_PAGES)
+    expect(p.create).not.toHaveBeenCalled()
+  })
+
+  it('stays unknown when AutoCount accepts the document, gives no number and the lookup finds nothing', async () => {
+    const p = ports({ create: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 201, body: null, location: null })) })
+    expect(await pushOne(p, draft())).toBe('unknown')
+    expect(p.finish).toHaveBeenCalledWith('d1', 'unknown', { error: 'AutoCount accepted the document but its number could not be read' })
   })
 
   it('stays unknown, and sends nothing, when the lookup itself fails', async () => {

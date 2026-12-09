@@ -3,7 +3,7 @@ import type { AcReply } from './client.ts'
 import { SYNC_KINDS, syncAll, syncKind, type MasterRow, type SyncPorts } from './sync.ts'
 
 const NOW = '2026-12-09T19:00:00.000Z'
-const page = (rows: unknown[]): AcReply => ({ kind: 'ok', status: 200, body: { data: rows, totalCount: rows.length }, location: null })
+const page = (rows: unknown[], totalCount: number = rows.length): AcReply => ({ kind: 'ok', status: 200, body: { data: rows, totalCount }, location: null })
 
 function ports(call: SyncPorts['call']) {
   const saved: MasterRow[] = []
@@ -47,12 +47,35 @@ describe('syncKind', () => {
 
   it('reads every page, pausing between them, and skips rows with no code', async () => {
     const full = Array.from({ length: 100 }, (_, i) => ({ deptNo: `D${i}`, description: `Dept ${i}` }))
-    const call = vi.fn().mockResolvedValueOnce(page(full)).mockResolvedValueOnce(page([{ deptNo: 'LAST', description: 'Last' }, { description: 'no code' }]))
+    const call = vi.fn().mockResolvedValueOnce(page(full, 102)).mockResolvedValueOnce(page([{ deptNo: 'LAST', description: 'Last' }, { description: 'no code' }]))
     const p = ports(call)
     expect(await syncKind(p, 'department', NOW)).toBe(101)
     expect(call).toHaveBeenCalledTimes(2)
     expect(call.mock.calls[1][2]).toEqual({ leafOnly: true, activeOnly: true, page: 2 })
     expect(p.sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not take a short page for the last page', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(page([{ deptNo: 'A', description: 'a' }, { deptNo: 'B', description: 'b' }], 3))
+      .mockResolvedValueOnce(page([{ deptNo: 'C', description: 'c' }], 3))
+    const p = ports(call)
+    expect(await syncKind(p, 'department', NOW)).toBe(3)
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(p.retire).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a reply with no data array, and retires nothing', async () => {
+    const p = ports(async (): Promise<AcReply> => ({ kind: 'ok', status: 200, body: null, location: null }))
+    await expect(syncKind(p, 'department', NOW)).rejects.toThrow('unexpected listing reply')
+    expect(p.retire).not.toHaveBeenCalled()
+  })
+
+  it('rejects when the page cap is reached, and retires nothing', async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => ({ deptNo: `D${i}`, description: 'x' }))
+    const p = ports(async () => page(rows, 99999))
+    await expect(syncKind(p, 'department', NOW)).rejects.toThrow('too many pages')
+    expect(p.retire).not.toHaveBeenCalled()
   })
 
   it('retires nothing when AutoCount refuses, so a bad key cannot empty the lists', async () => {

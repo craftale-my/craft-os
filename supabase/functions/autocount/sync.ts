@@ -22,7 +22,6 @@ export interface SyncPorts {
   sleep(ms: number): Promise<void>
 }
 
-const PAGE_SIZE = 100
 const MAX_PAGES = 50
 const PAGE_GAP_MS = 700
 
@@ -76,12 +75,15 @@ const reason = (r: AcReply): string =>
 export async function syncKind(ports: SyncPorts, kind: SyncKind, nowIso: string): Promise<number> {
   const src = SOURCES[kind]
   let count = 0
+  let seen = 0
+  let done = false
   for (let page = 1; page <= MAX_PAGES; page++) {
     if (page > 1) await ports.sleep(PAGE_GAP_MS)
     const r = await ports.call(src.method, src.path, src.query(page), src.body?.(page))
     if (r.kind !== 'ok') throw new Error(reason(r))
     const data = field(r.body, 'data')
-    const rows = Array.isArray(data) ? data : []
+    if (!Array.isArray(data)) throw new Error('unexpected listing reply')
+    const rows = data
     const mapped: MasterRow[] = rows
       .map(row => ({
         kind, code: src.code(row), name: src.name(row), is_active: src.active ? src.active(row) : true,
@@ -90,8 +92,12 @@ export async function syncKind(ports: SyncPorts, kind: SyncKind, nowIso: string)
       .filter(m => m.code !== '')
     if (mapped.length) await ports.upsert(mapped)
     count += mapped.length
-    if (rows.length < PAGE_SIZE) break
+    seen += rows.length
+    const total = field(r.body, 'totalCount')
+    // A short page is not the last page: only an empty page, or having read totalCount rows, ends the copy.
+    if (rows.length === 0 || (typeof total === 'number' && seen >= total)) { done = true; break }
   }
+  if (!done) throw new Error('too many pages')
   await ports.retire(kind, nowIso)
   return count
 }

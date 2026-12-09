@@ -42,14 +42,18 @@ type Lookup = { state: 'found'; docNo: string } | { state: 'absent' } | { state:
 /** Search documents created since a day before approval (wide on purpose: the match is on a unique reference). */
 async function lookup(ports: PushPorts, d: DraftRow): Promise<Lookup> {
   const from = new Date(new Date(d.approved_at).getTime() - DAY_MS).toISOString()
+  let seen = 0
   for (let page = 1; page <= MAX_LOOKUP_PAGES; page++) {
     const r = await ports.list(`${DOC[d.doc_type].path}/listing`, listingBody(d.doc_type, page, from))
     if (r.kind !== 'ok') return { state: 'error', message: r.kind === 'not_found' ? 'HTTP 404' : r.kind === 'rate_limited' ? 'rate limit' : r.message }
     const data = field(r.body, 'data')
-    const rows = Array.isArray(data) ? data : []
-    const docNo = findByRef(d.doc_type, rows, d.push_ref)
+    if (!Array.isArray(data)) return { state: 'error', message: 'unexpected listing reply' }
+    const docNo = findByRef(d.doc_type, data, d.push_ref)
     if (docNo) return { state: 'found', docNo }
-    if (rows.length < PAGE_SIZE) return { state: 'absent' }
+    seen += data.length
+    const total = field(r.body, 'totalCount')
+    // A short page is not the last page: only an empty page, or having read totalCount rows, ends the search.
+    if (data.length === 0 || (typeof total === 'number' && seen >= total)) return { state: 'absent' }
   }
   return { state: 'error', message: `more than ${MAX_LOOKUP_PAGES * PAGE_SIZE} documents to search` }
 }
