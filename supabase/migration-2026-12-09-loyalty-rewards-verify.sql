@@ -1,5 +1,7 @@
--- Self-check for Craft Rewards, Task 1 (rewards, member codes, apply, return, guards). Run on craft-os-dev after
--- migration-2026-12-09-loyalty-rewards.sql. Everything is rolled back. Success = a result row "VERIFY OK".
+-- Self-check for Craft Rewards (Task 1: rewards, member codes, apply, return, guards; Task 2: bonus, birthday, expiry,
+-- back office). Run on craft-os-dev after migration-2026-12-09-loyalty-rewards.sql AND
+-- migration-2026-12-09-loyalty-rewards-cron.sql (B11 checks the cron job). Everything is rolled back. Success = a
+-- result row "VERIFY OK".
 -- Sections (one DO block each, ids in the temp table fixture): FIXTURE; R1 apply; R2 cap below the price; R3 quantity 2;
 -- R4 refused codes and balance; R5 refused lines; R6 one reward per bill; R7 remove; R8 void line / bill; R9 two slots;
 -- R10 refund after payment; R11 guards; R12 part payments; R13 WhatsApp codes from the till; R14 the switch;
@@ -1055,6 +1057,19 @@ begin
   perform pg_temp.check(not exists (select 1 from member_points where member_id = v_o)
                         and (select welcome_at is not null from members where id = v_o), 'B1 welcome points 0: welcome_at set, no row');
   update member_settings set welcome_points = 30 where id;
+  -- a member signed in before rewards were on (old token, welcome_at null) gets the bonus on the next member_me, once
+  update member_settings set rewards_enabled = false where id;
+  insert into members(phone) values ('+60129990112') returning id into v_m;
+  insert into member_tokens(member_id, token_hash, expires_at) values (v_m, pg_temp.hash(pg_temp.tok('MW')), now() + interval '1 day');
+  perform set_config('request.jwt.claims', '', true);
+  perform pg_temp.check((member_me(pg_temp.tok('MW'))->>'points')::integer = 0
+                        and not exists (select 1 from member_points where member_id = v_m)
+                        and (select welcome_at is null from members where id = v_m), 'B1 member_me while switched off: nothing');
+  update member_settings set rewards_enabled = true where id;
+  perform pg_temp.check((member_me(pg_temp.tok('MW'))->>'points')::integer = 30, 'B1 member_me gives the welcome bonus');
+  perform pg_temp.check((member_me(pg_temp.tok('MW'))->>'points')::integer = 30
+                        and (select count(*) from member_points where member_id = v_m and kind = 'bonus' and reason = 'welcome') = 1
+                        and (select count(*) from member_points where member_id = v_m) = 1, 'B1 two member_me calls: exactly one bonus');
   perform pg_temp.done('B1');
 end $$;
 
@@ -1180,39 +1195,62 @@ begin
   perform pg_temp.done('B5');
 end $$;
 
--- ── B6. Expiry: more than expiry_months since the last visit (or joining) → one expire row to zero ──
+-- ── B6. Expiry: more than expiry_months since the latest credit (a ledger row with points > 0; joining, if none) ──
+-- a member's credit rows dated p_age ago
+create function pg_temp.age(p_key text, p_age interval) returns void
+language sql as $$
+  update member_points set created_at = now() - p_age where member_id = pg_temp.id(p_key) and points > 0;
+  update members set last_visit_at = now() - p_age, joined_at = now() - p_age - interval '1 month' where id = pg_temp.id(p_key);
+$$;
+create function pg_temp.expired(p_key text) returns boolean
+language sql as $$ select exists (select 1 from member_points where member_id = pg_temp.id(p_key) and kind = 'expire') $$;
 do $$
 declare
-  v_old uuid; v_recent uuid; v_never uuid; v_n integer;
+  v_n integer; v_x3 uuid;
 begin
-  v_old := pg_temp.member('X1', '+60129990108', 64);
-  update members set last_visit_at = now() - interval '13 months', joined_at = now() - interval '20 months' where id = v_old;
-  v_recent := pg_temp.member('X2', '+60129990109', 64);
-  update members set last_visit_at = now() - interval '11 months', joined_at = now() - interval '20 months' where id = v_recent;
-  v_never := pg_temp.member('X3', '+60129990110', 40);
-  update members set last_visit_at = null, joined_at = now() - interval '13 months' where id = v_never;
-  -- rewards switched off: nobody expires (pending codes still do, B7)
+  perform pg_temp.member('X1', '+60129990108', 64);  perform pg_temp.age('X1', '13 months');
+  perform pg_temp.member('X2', '+60129990109', 64);  perform pg_temp.age('X2', '11 months');
+  -- no credit row at all: joining is the clock
+  v_x3 := pg_temp.member('X3', '+60129990110', 0);
+  update members set points = 40, last_visit_at = null, joined_at = now() - interval '13 months' where id = v_x3;
+  -- 13 months since the last visit, then a credit today: a bonus, a positive adjust; a negative adjust is no credit
+  perform pg_temp.member('X5', '+60129990113', 64);  perform pg_temp.age('X5', '13 months');
+  perform member_points_add_r(pg_temp.id('X5'), 'bonus', 30, null, 'welcome', null, null);
+  perform pg_temp.member('X6', '+60129990114', 64);  perform pg_temp.age('X6', '13 months');
+  perform member_points_add(pg_temp.id('X6'), 'adjust', 5, null, null, null, 'verify', pg_temp.id('owner'));
+  perform pg_temp.member('X7', '+60129990115', 64);  perform pg_temp.age('X7', '13 months');
+  perform member_points_add(pg_temp.id('X7'), 'adjust', -4, null, null, null, 'verify', pg_temp.id('owner'));
+  -- the boundary: just under and just over 12 months
+  perform pg_temp.member('X8', '+60129990116', 64);  perform pg_temp.age('X8', interval '12 months' - interval '1 second');
+  perform pg_temp.member('X9', '+60129990117', 64);  perform pg_temp.age('X9', interval '12 months' + interval '1 second');
+  -- rewards switched off: nobody expires
   update member_settings set rewards_enabled = false where id;
   perform pg_temp.check(member_expire_points() = 0, 'B6 switched off returns 0');
-  perform pg_temp.check(not exists (select 1 from member_points where kind = 'expire' and member_id in (v_old, v_recent, v_never))
-                        and pg_temp.bal('X1') = 64 and pg_temp.bal('X3') = 40, 'B6 switched off: a 13-month-old member keeps the points');
+  perform pg_temp.check(not pg_temp.expired('X1') and not pg_temp.expired('X3') and pg_temp.bal('X1') = 64 and pg_temp.bal('X3') = 40,
+                        'B6 switched off: a 13-month-old member keeps the points');
   update member_settings set rewards_enabled = true where id;
   -- 0 = never
   update member_settings set expiry_months = 0 where id;
   perform pg_temp.check(member_expire_points() = 0, 'B6 expiry_months 0 returns 0');
-  perform pg_temp.check(not exists (select 1 from member_points where kind = 'expire' and member_id in (v_old, v_recent, v_never)), 'B6 expiry_months 0: nobody');
+  perform pg_temp.check(not pg_temp.expired('X1') and not pg_temp.expired('X9'), 'B6 expiry_months 0: nobody');
   update member_settings set expiry_months = 12 where id;
   v_n := member_expire_points();
-  perform pg_temp.check(v_n >= 2, 'B6 at least the two old members: ' || v_n);
-  perform pg_temp.check((select count(*) from member_points where member_id = v_old and kind = 'expire') = 1
-                        and (select points from member_points where member_id = v_old and kind = 'expire') = -64
+  perform pg_temp.check(v_n >= 4, 'B6 at least X1, X3, X7, X9: ' || v_n);
+  perform pg_temp.check((select count(*) from member_points where member_id = pg_temp.id('X1') and kind = 'expire') = 1
+                        and (select points from member_points where member_id = pg_temp.id('X1') and kind = 'expire') = -64
                         and pg_temp.bal('X1') = 0 and pg_temp.sum_ok('X1'), 'B6 13 months: one expire row -64, balance 0');
-  perform pg_temp.check(not exists (select 1 from member_points where member_id = v_recent and kind = 'expire') and pg_temp.bal('X2') = 64,
-                        'B6 11 months: untouched');
-  perform pg_temp.check((select points from member_points where member_id = v_never and kind = 'expire') = -40 and pg_temp.bal('X3') = 0,
-                        'B6 never visited, joined 13 months ago: expired');
+  perform pg_temp.check(not pg_temp.expired('X2') and pg_temp.bal('X2') = 64, 'B6 11 months: untouched');
+  perform pg_temp.check((select points from member_points where member_id = v_x3 and kind = 'expire') = -40 and pg_temp.bal('X3') = 0,
+                        'B6 no credit, joined 13 months ago: expired');
+  perform pg_temp.check(not pg_temp.expired('X5') and pg_temp.bal('X5') = 94, 'B6 a bonus today restarts the clock');
+  perform pg_temp.check(not pg_temp.expired('X6') and pg_temp.bal('X6') = 69, 'B6 a positive adjust today restarts the clock');
+  perform pg_temp.check((select points from member_points where member_id = pg_temp.id('X7') and kind = 'expire') = -60
+                        and pg_temp.bal('X7') = 0, 'B6 a negative adjust today does not restart the clock');
+  perform pg_temp.check(not pg_temp.expired('X8') and pg_temp.bal('X8') = 64, 'B6 just under 12 months: untouched');
+  perform pg_temp.check(pg_temp.expired('X9') and pg_temp.bal('X9') = 0, 'B6 just over 12 months: expired');
   perform member_expire_points();
-  perform pg_temp.check((select count(*) from member_points where member_id in (v_old, v_never) and kind = 'expire') = 2, 'B6 a second run: no second row');
+  perform pg_temp.check((select count(*) from member_points where member_id in (pg_temp.id('X1'), v_x3, pg_temp.id('X7'), pg_temp.id('X9'))
+                           and kind = 'expire') = 4, 'B6 a second run: no second row');
   perform pg_temp.done('B6');
 end $$;
 
@@ -1313,11 +1351,42 @@ begin
                                'A category was not found.', 'B8 unknown category');
   perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{id}', to_jsonb(gen_random_uuid()))),
                                'Reward not found', 'B8 unknown id');
+  -- limits
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{pointsCost}', '100001')),
+                               'Enter a smaller number.', 'B8 points 100001');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots,0,capSen}', '100001')),
+                               'Enter a smaller number.', 'B8 cap 100001');
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{pointsCost}', '99999999999999')),
+                               'Enter a smaller number.', 'B8 points beyond an integer');
+  perform pg_temp.check((member_rewards_save(jsonb_set(jsonb_set(v_res, '{pointsCost}', '100000'), '{slots,0,capSen}', '100000'))->>'pointsCost')::integer = 100000,
+                        'B8 100000 is allowed');
+  -- malformed fields: one plain sentence
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', t), 'That reward could not be saved. Check the fields and try again.', 'B8 malformed ' || t)
+     from unnest(array[
+       jsonb_set(v_res, '{id}', '"abc"')::text,
+       jsonb_set(v_res, '{pointsCost}', '"abc"')::text,
+       jsonb_set(v_res, '{pointsCost}', '1.5')::text,
+       jsonb_set(v_res, '{sortOrder}', '"x"')::text,
+       jsonb_set(v_res, '{isActive}', '"yes"')::text,
+       jsonb_set(v_res, '{isActive}', '1')::text,
+       jsonb_set(v_res, '{slots}', '"x"')::text,
+       jsonb_set(v_res, '{slots,0}', '5')::text,
+       jsonb_set(v_res, '{slots,0,slotNo}', '"one"')::text,
+       jsonb_set(v_res, '{slots,0,capSen}', '"x"')::text,
+       jsonb_set(v_res, '{slots,0,capSen}', '12.5')::text,
+       jsonb_set(v_res, '{slots,0,categoryIds}', '"x"')::text,
+       jsonb_set(v_res, '{slots,0,categoryIds}', '{"a": 1}')::text,
+       jsonb_set(v_res, '{slots,0,categoryIds}', '[5]')::text,
+       jsonb_set(jsonb_set(v_res, '{id}', 'null'), '{kind}', '"other"')::text,
+       '[]', '"x"']) t;
   -- the birthday row: edited and switched off, its points stay 0
   v_rw := (select r from jsonb_array_elements(member_rewards_admin_list()) r where (r->>'id')::uuid = v_bday);
   v_res := member_rewards_save(jsonb_set(jsonb_set(jsonb_set(v_rw, '{name}', '"Birthday cake"'), '{isActive}', 'false'), '{pointsCost}', '50'));
   perform pg_temp.check(v_res->>'name' = 'Birthday cake' and not (v_res->>'isActive')::boolean and (v_res->>'pointsCost')::integer = 0
                         and (select kind = 'birthday' and points_cost = 0 from member_rewards where id = v_bday), 'B8 birthday edited: ' || v_res::text);
+  perform pg_temp.expect_error(format('select member_rewards_save(%L)', jsonb_set(v_res, '{slots}', (v_res->'slots') || jsonb_build_array(
+                                 jsonb_build_object('slotNo', 2, 'label', 'Drink', 'capSen', 800, 'categoryIds', v_cats)))),
+                               'The birthday dessert has one item.', 'B8 birthday with two items');
   -- a manager (back office, not owner) reads, cannot save; a cashier cannot read
   perform pg_temp.act(v_mgr);
   perform pg_temp.check(jsonb_array_length(member_rewards_admin_list()) >= 3, 'B8 a manager reads the list');

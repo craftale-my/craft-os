@@ -818,8 +818,9 @@ create trigger member_tokens_welcome after insert on member_tokens
   for each row execute function member_tokens_welcome();
 
 -- The nightly job (pg_cron, -cron.sql): pending codes past their time become 'expired' (a WhatsApp row that never got
--- a code: 2 minutes), whether rewards are on or off; then, only while rewards are on, a member with points whose last earning visit (or joining, if none) is more than
--- expiry_months old gets one 'expire' row to zero. expiry_months 0 = never. Returns how many members expired.
+-- a code: 2 minutes), whether rewards are on or off; then, only while rewards are on, a member with points whose
+-- latest credit (the newest ledger row with points > 0: earn, bonus, a positive adjust, redeem_return; joining, if
+-- none) is more than expiry_months old gets one 'expire' row to zero. expiry_months 0 = never. Returns how many members expired.
 create or replace function member_expire_points() returns integer
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare v_months integer; v_n integer := 0; r record;
@@ -832,7 +833,8 @@ begin
   if coalesce(v_months, 0) = 0 then return 0; end if;
   for r in select id, points from members
             where deleted_at is null and points > 0
-              and coalesce(last_visit_at, joined_at) < now() - make_interval(months => v_months)
+              and coalesce((select max(p.created_at) from member_points p where p.member_id = members.id and p.points > 0),
+                           joined_at) < now() - make_interval(months => v_months)
             for update skip locked loop
     perform member_points_add_r(r.id, 'expire', -r.points, null, null, null, null);
     v_n := v_n + 1;
@@ -919,53 +921,86 @@ revoke all on function member_rewards_admin_list() from public, anon;
 grant execute on function member_rewards_admin_list() to authenticated;
 
 -- The owner saves one reward (the admin list's shape); id null inserts a points reward. The birthday reward is edited
--- and switched on or off here, never added (its points stay 0); no reward is deleted. The slots are replaced.
+-- and switched on or off here, never added (its points stay 0, it has one item); no reward is deleted. The slots are
+-- replaced. Points and caps at most 100000. A field of the wrong type (an id that is not a uuid, a number that is not
+-- a whole number, categoryIds that is not an array, isActive that is not true/false) raises one plain sentence.
 -- Returns the saved reward.
 create or replace function member_rewards_save(p_reward jsonb) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  v_id    uuid := nullif(p_reward->>'id', '')::uuid;
+  v_id    uuid;
   v_old   member_rewards;
   v_kind  text;
-  v_name  text := btrim(coalesce(p_reward->>'name', ''));
-  v_cost  integer;
+  v_name  text;
+  v_cost  numeric;
   v_sort  integer;
   v_on    boolean;
-  v_slots jsonb := coalesce(p_reward->'slots', '[]'::jsonb);
+  v_slots jsonb;
   v_nos   integer[];
   s       jsonb;
+  v_cap   numeric;
   v_cats  uuid[];
+  c_bad   constant text := 'That reward could not be saved. Check the fields and try again.';
 begin
   perform member_require_owner();
+  -- the shape first: a field of the wrong type is one plain sentence, never a raw cast error
+  begin
+    if jsonb_typeof(p_reward) is distinct from 'object' then raise exception using message = c_bad; end if;
+    v_id := nullif(p_reward->>'id', '')::uuid;
+    v_kind := p_reward->>'kind';
+    v_name := btrim(coalesce(p_reward->>'name', ''));
+    v_cost := (p_reward->>'pointsCost')::numeric;
+    v_sort := (p_reward->>'sortOrder')::integer;
+    if coalesce(jsonb_typeof(p_reward->'isActive'), 'null') not in ('boolean', 'null') then
+      raise exception using message = c_bad;
+    end if;
+    v_on := (p_reward->>'isActive')::boolean;
+    v_slots := coalesce(p_reward->'slots', '[]'::jsonb);
+    if jsonb_typeof(v_slots) <> 'array' then raise exception using message = c_bad; end if;
+    for s in select x from jsonb_array_elements(v_slots) x loop
+      if jsonb_typeof(s) <> 'object' or jsonb_typeof(coalesce(s->'categoryIds', '[]'::jsonb)) <> 'array' then
+        raise exception using message = c_bad;
+      end if;
+      perform (s->>'slotNo')::integer, (s->>'capSen')::numeric,
+              array(select c::uuid from jsonb_array_elements_text(coalesce(s->'categoryIds', '[]'::jsonb)) c);
+    end loop;
+  exception when others then
+    raise exception using message = c_bad;
+  end;
+
   if v_id is not null then
     select * into v_old from member_rewards where id = v_id for update;
     if not found then raise exception 'Reward not found'; end if;
+    if coalesce(v_kind, v_old.kind) <> v_old.kind then raise exception 'The kind of a reward cannot change.'; end if;
     v_kind := v_old.kind;
-    if coalesce(p_reward->>'kind', v_kind) <> v_kind then raise exception 'The kind of a reward cannot change.'; end if;
   else
-    v_kind := coalesce(p_reward->>'kind', 'points');
+    v_kind := coalesce(v_kind, 'points');
     if v_kind = 'birthday' then raise exception 'The birthday reward cannot be added.'; end if;
-    if v_kind <> 'points' then raise exception 'Unknown reward kind'; end if;
+    if v_kind <> 'points' then raise exception using message = c_bad; end if;
   end if;
   if length(v_name) not between 1 and 40 then raise exception 'A reward needs a name of 1 to 40 characters.'; end if;
   if v_kind = 'birthday' then
     v_cost := 0;
   else
-    v_cost := (p_reward->>'pointsCost')::integer;
+    if v_cost is not null and v_cost <> trunc(v_cost) then raise exception using message = c_bad; end if;
     if coalesce(v_cost, 0) <= 0 then raise exception 'Points must be more than 0.'; end if;
+    if v_cost > 100000 then raise exception 'Enter a smaller number.'; end if;
   end if;
-  v_sort := coalesce((p_reward->>'sortOrder')::integer, v_old.sort_order, 0);
-  v_on := coalesce((p_reward->>'isActive')::boolean, v_old.is_active, true);
-  if jsonb_typeof(v_slots) <> 'array' then raise exception 'A reward has one or two parts, numbered 1 and 2.'; end if;
+  v_sort := coalesce(v_sort, v_old.sort_order, 0);
+  v_on := coalesce(v_on, v_old.is_active, true);
   v_nos := array(select (x->>'slotNo')::integer from jsonb_array_elements(v_slots) x order by 1);
   if v_nos is distinct from array[1] and v_nos is distinct from array[1, 2] then
     raise exception 'A reward has one or two parts, numbered 1 and 2.';
   end if;
+  if v_kind = 'birthday' and cardinality(v_nos) <> 1 then raise exception 'The birthday dessert has one item.'; end if;
   for s in select x from jsonb_array_elements(v_slots) x loop
     if length(btrim(coalesce(s->>'label', ''))) not between 1 and 30 then
       raise exception 'Each part needs a label of 1 to 30 characters.';
     end if;
-    if coalesce((s->>'capSen')::integer, 0) <= 0 then raise exception 'Up to RM must be more than 0.'; end if;
+    v_cap := (s->>'capSen')::numeric;
+    if v_cap is not null and v_cap <> trunc(v_cap) then raise exception using message = c_bad; end if;
+    if coalesce(v_cap, 0) <= 0 then raise exception 'Up to RM must be more than 0.'; end if;
+    if v_cap > 100000 then raise exception 'Enter a smaller number.'; end if;
     v_cats := array(select distinct c::uuid from jsonb_array_elements_text(coalesce(s->'categoryIds', '[]'::jsonb)) c);
     if cardinality(v_cats) = 0 then raise exception 'Choose at least one category for each part.'; end if;
     if exists (select 1 from unnest(v_cats) c where not exists (select 1 from menu_categories mc where mc.id = c)) then
@@ -975,13 +1010,13 @@ begin
 
   if v_id is null then
     insert into member_rewards(name, kind, points_cost, sort_order, is_active)
-    values (v_name, 'points', v_cost, v_sort, v_on) returning id into v_id;
+    values (v_name, 'points', v_cost::integer, v_sort, v_on) returning id into v_id;
   else
-    update member_rewards set name = v_name, points_cost = v_cost, sort_order = v_sort, is_active = v_on where id = v_id;
+    update member_rewards set name = v_name, points_cost = v_cost::integer, sort_order = v_sort, is_active = v_on where id = v_id;
     delete from member_reward_slots where reward_id = v_id;
   end if;
   insert into member_reward_slots(reward_id, slot_no, label, cap_sen, category_ids)
-  select v_id, (x->>'slotNo')::integer, btrim(x->>'label'), (x->>'capSen')::integer,
+  select v_id, (x->>'slotNo')::integer, btrim(x->>'label'), (x->>'capSen')::numeric::integer,
          array(select distinct c::uuid from jsonb_array_elements_text(x->'categoryIds') c)
     from jsonb_array_elements(v_slots) x;
   return member_rewards_json(v_id)->0;
@@ -1078,7 +1113,8 @@ grant execute on function member_legacy_stats() to authenticated;
 -- Re-created from its live text (migration-2026-11-23-members.sql): each entry gains reason (the new kinds pass
 -- through as they are: bonus, redeem, redeem_return, expire), and rewardsEnabled is added. The reason is returned
 -- only for bonus (welcome / returning) and redeem / redeem_return (the reward's name): an owner's adjust note stays
--- in the back office.
+-- in the back office. A member signed in before rewards were switched on (welcome_at null) gets the welcome bonus
+-- here, under the same never-fail protection as the token trigger, and not in a read-only transaction.
 create or replace function member_me(p_token text) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -1086,6 +1122,15 @@ declare
 begin
   v_m := member_by_token(p_token);
   if v_m.id is null then return null; end if;
+  if v_m.welcome_at is null and not current_setting('transaction_read_only')::boolean
+     and coalesce((select rewards_enabled from member_settings where id), false) then
+    begin
+      perform member_welcome(v_m.id);
+      select * into v_m from members where id = v_m.id;
+    exception when others then
+      raise warning 'member_me: % (the welcome bonus waits for the next read)', sqlerrm;
+    end;
+  end if;
   return jsonb_build_object(
     'phoneMasked', member_phone_mask(v_m.phone),
     'points', v_m.points,
