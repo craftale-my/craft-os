@@ -3,8 +3,8 @@ import { groupArticles, neighbour, sortCategories } from './group'
 import type { HandbookArticleSummary, HandbookCategory } from './types'
 
 const cat = (id: string, name: string, sort_order: number): HandbookCategory => ({ id, name, sort_order })
-const art = (id: string, category_id: string, title_en: string, title_zh = ''): HandbookArticleSummary => ({
-  id, category_id, title_en, title_zh, audience: 'all', status: 'published', updated_at: '2026-12-09T00:00:00Z',
+const art = (id: string, category_id: string, title_en: string, title_zh = '', sort_order = 0): HandbookArticleSummary => ({
+  id, category_id, title_en, title_zh, sort_order, audience: 'all', status: 'published', updated_at: '2026-12-09T00:00:00Z',
 })
 
 const cats = [cat('hr', 'HR', 20), cat('oc', 'Outlet Compliance', 10), cat('k', 'Kitchen', 30)]
@@ -26,6 +26,11 @@ describe('groupArticles', () => {
     const groups = groupArticles(cats, arts, '  LEAVE ', true, 'en')
     expect(groups.map(g => g.category.id)).toEqual(['hr'])
     expect(groups[0].articles.map(a => a.id)).toEqual(['1'])
+  })
+
+  it('puts an article with a lower position first, whatever its title', () => {
+    const ordered = [...arts, art('4', 'hr', 'Zebra crossing rules', '', -1)]
+    expect(groupArticles(cats, ordered, '', false, 'en')[1].articles.map(a => a.id)).toEqual(['4', '3', '1'])
   })
 
   it('finds an article by its title in the other language', () => {

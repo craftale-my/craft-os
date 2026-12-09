@@ -150,3 +150,22 @@ Order on prod: migration, then seed, then merge.
 
 2026-12-09: migration, VERIFY and seed applied on craft-os-dev; browser-checked
 there as owner and as staff. Prod untouched.
+
+## Pictures (2026-12-10)
+
+- Private bucket `handbook-images` (5 MB, JPEG/PNG/WebP). Any live staff member may read; only `manage_handbook` may upload or delete.
+- An article stores a picture as `<img data-path="…" alt="…">`. It never stores a URL. `images.ts` signs every path when an article is read (24 hours) and strips `src` again on save.
+- The editor's Insert image button shrinks the photo to 1600 px on its long edge, re-encodes it as JPEG and uploads it under a random name.
+- Only `img[data-path]` is accepted, so a pasted image from another site never enters an article.
+- Deleting a picture from an article leaves its file in the bucket. No clean-up job yet.
+
+## Article order (2026-12-10)
+
+`handbook_articles.sort_order` (default 0). Within a category, articles sort by it, then by title. The editor has a Position field.
+
+## Outlet SOPs (2026-12-10)
+
+- `scripts/handbook-sops.py` holds the text of 16 SOPs in Chinese and English and generates `supabase/seed-2026-12-10-handbook-sops.sql`. The seed adds categories Fire Safety and Food Safety, inserts each article only if its fixed id is absent, and corrects the overview's figures only where nobody has edited it.
+- Every SOP has the same parts: Why, Who is responsible, How often, Steps, Records to keep, then To confirm and Photos to add where they apply.
+- `scripts/handbook-diagrams.py` draws seven wordless diagrams (SVG in `docs/handbook/images/`); `handbook-diagrams.sh` renders PNGs with headless Chrome; `handbook-upload-diagrams.sh <ref>` uploads them to `seed/` in the bucket.
+- Rollout on a project: images migration → upload diagrams → SOP seed.

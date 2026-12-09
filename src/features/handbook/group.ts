@@ -31,7 +31,7 @@ export function groupArticles(
       category,
       articles: matching
         .filter(a => a.category_id === category.id)
-        .sort((a, b) => titleIn(a, lang).localeCompare(titleIn(b, lang))),
+        .sort((a, b) => a.sort_order - b.sort_order || titleIn(a, lang).localeCompare(titleIn(b, lang))),
     }))
     .filter(g => g.articles.length > 0 || (keepEmpty && !q))
 }

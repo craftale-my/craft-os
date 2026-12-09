@@ -103,3 +103,5 @@
 .handbook-prose th { background: #F5F0E8; font-weight: 600; }
 .handbook-prose th > p, .handbook-prose td > p { margin: 0; }
 .handbook-prose .selectedCell { background: rgba(196, 129, 58, 0.12); }
+.handbook-prose img { display: block; max-width: 100%; height: auto; margin: 0.75em auto; border-radius: 10px; border: 1px solid #E8DFD0; background: #fff; }
+.handbook-prose img.ProseMirror-selectednode { outline: 2px solid #C4813A; outline-offset: 2px; }
