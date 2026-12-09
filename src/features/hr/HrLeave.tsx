@@ -459,6 +459,8 @@ function TeamCalendar({ approvedLeave, allStaff }: { approvedLeave: LeaveRequest
 }
 
 function ManagerLeaveView({ allStaff, managerId }: { allStaff: Staff[]; managerId: string | undefined }) {
+  // Balances are only useful for people still employed; resigned staff stay in allStaff for the calendar and history.
+  const activeStaff = allStaff.filter(s => s.is_active && s.status !== 'resigned')
   const [requests, setRequests] = useState<LeaveRequest[]>([])
   const [entitlements, setEntitlements] = useState<LeaveEntitlement[]>([])
   const [accrualLogs, setAccrualLogs] = useState<{ staff_id: string; amount: number }[]>([])
@@ -590,7 +592,7 @@ function ManagerLeaveView({ allStaff, managerId }: { allStaff: Staff[]; managerI
               </tr>
             </thead>
             <tbody>
-              {allStaff.map((s, i) => {
+              {activeStaff.map((s, i) => {
                 const ent = entitlements.find(e => e.staff_id === s.id)
                 return (
                   <tr key={s.id} className={i > 0 ? 'border-t border-[#F0E8DC]' : ''}>
