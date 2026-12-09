@@ -27,6 +27,7 @@ export default function JournalListPage() {
   const [drafts, setDrafts] = useState<AcDraft[]>([])
   const [month, setMonth] = useState(today.slice(0, 7))
   const [live, setLive] = useState<LiveRow[] | null>(null)
+  const [liveMore, setLiveMore] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -36,9 +37,13 @@ export default function JournalListPage() {
 
   useEffect(() => {
     let alive = true
-    setLive(null); setLiveError(null)
-    callAutocount<{ rows: LiveRow[] }>({ action: 'list_documents', docType: 'journal', from: `${month}-01`, to: monthEnd(month), page: 1 })
-      .then(r => { if (!alive) return; if (r.ok) setLive(r.data.rows); else setLiveError(r.error) })
+    setLive(null); setLiveError(null); setLiveMore(false)
+    callAutocount<{ rows: LiveRow[]; more?: boolean }>({ action: 'list_documents', docType: 'journal', from: `${month}-01`, to: monthEnd(month), page: 1 })
+      .then(r => {
+        if (!alive) return
+        if (r.ok) { setLive(r.data.rows); setLiveMore(r.data.more === true) } else setLiveError(r.error)
+      })
+      .catch(e => { if (alive) setLiveError(e instanceof Error ? e.message : String(e)) })
     return () => { alive = false }
   }, [month])
 
@@ -113,6 +118,7 @@ export default function JournalListPage() {
           </table>
         )}
       </Card>
+      {live && liveMore && <p className="text-xs text-brown-dark mt-2">Showing the first 100 entries.</p>}
       <p className="text-xs text-brown-muted mt-2">Shows up to 100 entries per month. To change or void a posted entry, use AutoCount or enter a reversing journal.</p>
     </div>
   )

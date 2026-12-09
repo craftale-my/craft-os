@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { STATUS_LABEL, STATUS_TONE, canApprove, canEdit, canRetry } from './draftStatus'
+import { STATUS_LABEL, STATUS_TONE, canApprove, canEdit, canResolve, canRetry } from './draftStatus'
 import type { AcDraft, DraftStatus } from './types'
 
 const d = (status: DraftStatus, over: Partial<AcDraft> = {}) =>
@@ -9,8 +9,9 @@ describe('draft status rules', () => {
   it('labels every status', () => {
     expect(STATUS_LABEL).toEqual({
       draft: 'Draft', submitted: 'Awaiting approval', approved: 'Sending', pushing: 'Sending',
-      posted: 'Posted', failed: 'Push failed', unknown: 'Checking AutoCount', rejected: 'Rejected',
+      posted: 'Posted', failed: 'Push failed', unknown: 'Checking AutoCount', needs_review: 'Needs checking', rejected: 'Rejected',
     })
+    expect(STATUS_TONE.needs_review).toBe('danger')
     expect(STATUS_TONE.posted).toBe('success')
     expect(STATUS_TONE.failed).toBe('danger')
     expect(STATUS_TONE.rejected).toBe('danger')
@@ -35,5 +36,13 @@ describe('draft status rules', () => {
     expect(canRetry(d('failed', { fail_kind: 'auth' }))).toBe(true)
     expect(canRetry(d('failed', { fail_kind: 'validation' }))).toBe(false)
     expect(canRetry(d('unknown'))).toBe(false)
+    expect(canRetry(d('needs_review'))).toBe(false)
+  })
+
+  it('offers resolving only for a document that needs checking, and never editing it', () => {
+    expect(canResolve(d('needs_review'))).toBe(true)
+    expect(canResolve(d('unknown'))).toBe(false)
+    expect(canResolve(d('failed'))).toBe(false)
+    expect(canEdit(d('needs_review'), 'me')).toBe(false)
   })
 })

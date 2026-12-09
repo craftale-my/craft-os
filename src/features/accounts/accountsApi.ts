@@ -42,6 +42,9 @@ export const submitDraft = (id: string) => rpc('ac_submit', { p_id: id })
 export const approveDraft = (id: string) => rpc('ac_approve', { p_id: id })
 export const rejectDraft = (id: string, reason: string) => rpc('ac_reject', { p_id: id, p_reason: reason })
 export const retryDraft = (id: string) => rpc('ac_retry', { p_id: id })
+/** Settle a document that needs checking: AutoCount has it (its number), or it does not (send it again). */
+export const resolveDraft = (id: string, action: 'mark_posted' | 'send_again', docNo: string | null) =>
+  rpc('ac_resolve', { p_id: id, p_action: action, p_doc_no: docNo })
 
 export async function fetchMaster(kind: MasterKind, activeOnly = true): Promise<MasterRow[]> {
   let q = supabase.from('ac_master').select('kind, code, name, is_active, source').eq('kind', kind).order('code').limit(5000)

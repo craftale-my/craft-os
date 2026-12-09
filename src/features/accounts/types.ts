@@ -1,7 +1,7 @@
 export type DocType =
   | 'receipt' | 'payment' | 'journal' | 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note' | 'knock_off'
 
-export type DraftStatus = 'draft' | 'submitted' | 'approved' | 'pushing' | 'posted' | 'failed' | 'unknown' | 'rejected'
+export type DraftStatus = 'draft' | 'submitted' | 'approved' | 'pushing' | 'posted' | 'failed' | 'unknown' | 'needs_review' | 'rejected'
 
 export interface AcDraft {
   id: string

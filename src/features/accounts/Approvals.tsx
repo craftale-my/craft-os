@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { Button, Card, PageHeader } from '../../shared/components/ui'
-import { approveDraft, callAutocount, fetchDrafts, fetchStaffNames, rejectDraft, retryDraft } from './accountsApi'
+import { approveDraft, callAutocount, fetchDrafts, fetchStaffNames, rejectDraft, resolveDraft, retryDraft } from './accountsApi'
 import { DraftStatusBadge } from './DraftStatusBadge'
-import { canApprove, canRetry } from './draftStatus'
+import { canApprove, canResolve, canRetry } from './draftStatus'
 import { formatCents } from './journal'
 import type { AcDraft } from './types'
 
@@ -17,9 +17,16 @@ const PUSH_NOTE: Record<string, string> = {
   failed_auth: 'Approved, but AutoCount refused the API key. Check Accounts Settings, then press Retry.',
   rate_limited: 'Approved. AutoCount is busy; it will be sent within 5 minutes.',
   unknown: 'Approved. AutoCount has not confirmed it yet; Craft OS checks again within 5 minutes and never sends it twice.',
+  needs_review: 'Approved. AutoCount accepted it but did not give its number: find it in AutoCount and enter the number below.',
 }
+const PUSH_NOTE_OTHER = 'Approved, but AutoCount did not confirm it yet. Craft OS will check again.'
 
-type Line = { accNo?: string; description?: string; dr?: number; cr?: number }
+/** The push call's answer when another push (the queue, or a second click) already holds the document. */
+const BEING_SENT = /not waiting to be sent/i
+
+type Line = { accNo?: string; description?: string; dr?: number; cr?: number; deptNo?: string; taxCode?: string }
+
+const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 
 export default function ApprovalsPage() {
   const { staff } = useAuth()
@@ -29,12 +36,13 @@ export default function ApprovalsPage() {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [rejecting, setRejecting] = useState<string | null>(null)
   const [reason, setReason] = useState('')
+  const [docNos, setDocNos] = useState<Record<string, string>>({})
   const [note, setNote] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
-      const list = await fetchDrafts({ statuses: ['submitted', 'failed', 'unknown'] })
+      const list = await fetchDrafts({ statuses: ['submitted', 'failed', 'unknown', 'needs_review'] })
       setRows(list)
       setNames(await fetchStaffNames(list.map(d => d.created_by)))
     } catch (e) {
@@ -52,8 +60,12 @@ export default function ApprovalsPage() {
       await step()
       if (push) {
         const r = await callAutocount<{ outcome: string }>({ action: 'push', draftId: id })
-        if (!r.ok) setNote(`Approved. Sending failed for now (${r.error}); it will be retried within 5 minutes.`)
-        else if (r.data.outcome !== 'posted') setNote(PUSH_NOTE[r.data.outcome] ?? null)
+        if (!r.ok) {
+          setNote(BEING_SENT.test(r.error) ? 'Approved. It is being sent.'
+            : `Approved. Sending failed for now (${r.error}); it will be retried within 5 minutes.`)
+        } else if (r.data.outcome !== 'posted') {
+          setNote(PUSH_NOTE[r.data.outcome] ?? PUSH_NOTE_OTHER)
+        }
       }
       setRejecting(null); setReason('')
       await load()
@@ -75,6 +87,10 @@ export default function ApprovalsPage() {
       <div className="space-y-4">
         {rows.map(d => {
           const lines = (Array.isArray(d.payload.details) ? d.payload.details : []) as Line[]
+          const master = (d.payload.master ?? {}) as Record<string, unknown>
+          const journalType = d.doc_type === 'journal' ? text(master.journalType) : ''
+          const memo = text(master.note)
+          const docNo = docNos[d.id] ?? ''
           const mine = d.created_by === staff?.id
           return (
             <Card key={d.id} data-draft={d.id}>
@@ -90,13 +106,28 @@ export default function ApprovalsPage() {
                 </div>
               </div>
 
+              {(journalType || memo) && (
+                <div className="mt-3 text-sm">
+                  {journalType && <p className="text-xs text-brown-muted">{`Journal type ${journalType}`}</p>}
+                  {memo && <p className="text-brown-dark whitespace-pre-line">{memo}</p>}
+                </div>
+              )}
+
               {lines.length > 0 && (
                 <table className="w-full text-sm mt-3">
                   <tbody>
                     {lines.map((l, i) => (
                       <tr key={i} className="border-t border-border-mid/60">
                         <td className="py-1.5 pr-3 w-32 font-mono text-xs">{l.accNo}</td>
-                        <td className="py-1.5 pr-3 text-brown-muted">{l.description}</td>
+                        <td className="py-1.5 pr-3 text-brown-muted">
+                          {l.description}
+                          {(text(l.deptNo) || text(l.taxCode)) && (
+                            <span className="block text-xs">
+                              {text(l.deptNo) && <span className="mr-3">{`Dept ${text(l.deptNo)}`}</span>}
+                              {text(l.taxCode) && <span>{`Tax ${text(l.taxCode)}`}</span>}
+                            </span>
+                          )}
+                        </td>
                         <td className="py-1.5 pr-3 w-28 text-right">{l.dr ? formatCents(Math.round(l.dr * 100)) : ''}</td>
                         <td className="py-1.5 w-28 text-right">{l.cr ? formatCents(Math.round(l.cr * 100)) : ''}</td>
                       </tr>
@@ -106,6 +137,23 @@ export default function ApprovalsPage() {
               )}
 
               {d.last_error && <p className="text-sm text-bad mt-3">{d.last_error}</p>}
+
+              {canResolve(d) && (
+                <div className="mt-3 rounded-lg border border-border-mid p-3">
+                  <p className="text-sm text-brown-dark">Craft OS cannot tell whether AutoCount has this document. Look for it in AutoCount (reference {d.push_ref}).</p>
+                  <div className="flex gap-2 items-end flex-wrap mt-2">
+                    <div>
+                      <label className="block text-xs font-medium text-brown-muted mb-1" htmlFor={`docno-${d.id}`}>AutoCount document no.</label>
+                      <input id={`docno-${d.id}`} className="rounded-lg border border-border-mid h-9 px-3 text-sm" value={docNo}
+                        onChange={e => setDocNos(m => ({ ...m, [d.id]: e.target.value }))} />
+                    </div>
+                    <Button disabled={!docNo.trim() || busyId === d.id}
+                      onClick={() => act(d.id, () => resolveDraft(d.id, 'mark_posted', docNo.trim()), false)}>Mark as posted</Button>
+                    <Button variant="secondary" disabled={busyId === d.id}
+                      onClick={() => act(d.id, () => resolveDraft(d.id, 'send_again', null), true)}>Not in AutoCount, send again</Button>
+                  </div>
+                </div>
+              )}
 
               {d.status === 'submitted' && mine && (
                 <p className="text-sm text-brown-muted mt-3">You entered this, so someone else must approve it.</p>

@@ -99,7 +99,7 @@ export default function JournalFormPage() {
       {draft?.status === 'rejected' && draft.reject_reason && (
         <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad"><strong>Rejected:</strong> <span>{draft.reject_reason}</span></p></Card>
       )}
-      {draft && (draft.status === 'failed' || draft.status === 'unknown') && draft.last_error && (
+      {draft && (draft.status === 'failed' || draft.status === 'unknown' || draft.status === 'needs_review') && draft.last_error && (
         <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad"><strong>AutoCount said:</strong> <span>{draft.last_error}</span></p></Card>
       )}
       {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}

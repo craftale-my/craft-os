@@ -9,7 +9,7 @@ export function filterDrafts(drafts: AcDraft[], filter: ListFilter, meId: string
   switch (filter) {
     case 'mine': return drafts.filter(d => d.created_by === meId && (d.status === 'draft' || d.status === 'rejected'))
     case 'awaiting': return drafts.filter(d => d.status === 'submitted')
-    case 'failed': return drafts.filter(d => d.status === 'failed' || d.status === 'unknown')
+    case 'failed': return drafts.filter(d => d.status === 'failed' || d.status === 'unknown' || d.status === 'needs_review')
     case 'posted': return drafts.filter(d => d.status === 'posted' && dayMYT(d.updated_at) === today)
     default: return drafts
   }

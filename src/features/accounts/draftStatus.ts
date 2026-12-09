@@ -9,12 +9,13 @@ export const STATUS_LABEL: Record<DraftStatus, string> = {
   posted: 'Posted',
   failed: 'Push failed',
   unknown: 'Checking AutoCount',
+  needs_review: 'Needs checking',
   rejected: 'Rejected',
 }
 
 export const STATUS_TONE: Record<DraftStatus, BadgeTone> = {
   draft: 'neutral', submitted: 'brand', approved: 'brand', pushing: 'brand',
-  posted: 'success', failed: 'danger', unknown: 'brand', rejected: 'danger',
+  posted: 'success', failed: 'danger', unknown: 'brand', needs_review: 'danger', rejected: 'danger',
 }
 
 type Who = Pick<AcDraft, 'status' | 'created_by' | 'fail_kind'>
@@ -26,3 +27,6 @@ export const canEdit = (d: Who, meId: string | undefined) =>
 export const canApprove = (d: Who, meId: string | undefined) => d.status === 'submitted' && d.created_by !== meId
 
 export const canRetry = (d: Who) => d.status === 'failed' && d.fail_kind === 'auth'
+
+/** Craft OS cannot tell whether AutoCount has it: an approver checks and resolves it (ac_resolve). */
+export const canResolve = (d: Who) => d.status === 'needs_review'

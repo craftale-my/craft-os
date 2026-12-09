@@ -14,7 +14,7 @@ export default function AccountsOverviewPage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    fetchDrafts({ limit: 1000 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
+    fetchDrafts({ docType: 'journal', limit: 1000 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
   }, [])
 
   const c = overviewCounts(drafts ?? [], staff?.id, today)
