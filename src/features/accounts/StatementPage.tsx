@@ -7,7 +7,7 @@ import { fetchStatement, type PartySide } from './accountsApi'
 import { TYPE_LABEL } from './docs'
 import { formatCents } from './journal'
 import { PARTY_WORDS } from './party'
-import { TRUNCATED_NOTE, defaultPeriod, periodProblem, printStatementPath, statementDocPath, toStatementModel, type StatementModel } from './statement'
+import { TRUNCATED_NOTE, closingWords, defaultPeriod, periodProblem, printStatementPath, statementDocPath, toStatementModel, type StatementModel } from './statement'
 
 const TH = 'p-3 text-xs font-normal text-brown-muted'
 const INPUT = 'rounded-lg border border-border-mid bg-white px-3 h-10 text-sm text-brown-dark'
@@ -38,6 +38,7 @@ export default function StatementPage({ side }: { side: PartySide }) {
     return () => { alive = false }
   }, [side, code, asked])
 
+  const closing = closingWords(side, model?.closing ?? 0)
   const problem = periodProblem(from, to)
   const back = <ButtonLink to={`${w.base}/${encodeURIComponent(code)}`} variant="ghost">Back</ButtonLink>
 
@@ -45,7 +46,7 @@ export default function StatementPage({ side }: { side: PartySide }) {
     <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader eyebrow="Accounts" title="Statement" subtitle={<span>{model?.party.name ? `${model.party.name} · ` : ''}<span className="font-mono">{code}</span></span>}
         actions={<>
-          {model && <a href={printStatementPath(side, code, model.from, model.to)} target="_blank" rel="noopener noreferrer" className={buttonClasses('secondary')}>Print</a>}
+          {model && !model.truncated && <a href={printStatementPath(side, code, model.from, model.to)} target="_blank" rel="noopener noreferrer" className={buttonClasses('secondary')}>Print</a>}
           {back}
         </>} />
 
@@ -67,7 +68,7 @@ export default function StatementPage({ side }: { side: PartySide }) {
       {error && <Card className="mb-4 border border-bad/25"><p role="alert" className="text-sm text-bad">{error}</p></Card>}
       {!model && !error && <p className="text-sm text-brown-muted">Loading from AutoCount…</p>}
       {model?.truncated && <Card className="mb-4 border border-bad/25"><p role="alert" className="text-sm text-bad">{TRUNCATED_NOTE}</p></Card>}
-      {model && (
+      {model && !model.truncated && (
         <Card padded={false} className="overflow-x-auto">
           <table className="w-full text-sm min-w-[720px]">
             <thead><tr className="text-left border-b border-border-mid">
@@ -96,14 +97,14 @@ export default function StatementPage({ side }: { side: PartySide }) {
               })}
             </tbody>
             <tfoot><tr className="font-medium">
-              <td className="p-3">{model.to}</td><td className="p-3" colSpan={5}>Balance</td>
-              <td data-testid="closing" className="p-3 text-right">{formatCents(model.closing)}</td>
+              <td className="p-3">{model.to}</td><td className="p-3" colSpan={5}>{model.closing < 0 ? closing.label : 'Balance'}</td>
+              <td data-testid="closing" className="p-3 text-right">{formatCents(closing.cents)}</td>
             </tr></tfoot>
           </table>
         </Card>
       )}
       {model && model.rows.length === 0 && !model.truncated && <p className="text-sm text-brown-muted mt-2">Nothing was posted in this period.</p>}
-      <p className="text-xs text-brown-muted mt-2">{side === 'customer' ? 'The balance is what the customer owes us.' : 'The balance is what we owe the supplier.'}</p>
+      {!model?.truncated && <p className="text-xs text-brown-muted mt-2">{side === 'customer' ? 'The balance is what the customer owes us.' : 'The balance is what we owe the supplier.'}</p>}
     </div>
   )
 }

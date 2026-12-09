@@ -15,7 +15,7 @@
 //   aging           — (any)     { side }  unpaid invoices (customer) or bills (supplier), cached 5 min per side
 //   get_party       — (any)     { side, code }  one live customer or supplier record and its tax details
 //   company_profile — (any)     the company's name and address, cached 1 hour
-//   tax_entities    — (any)     AutoCount's tax entities (first page), cached 60 s
+//   tax_entities    — (any)     AutoCount's tax entities (every page, at most 10), cached 60 s
 //   get_tax_entity  — (any)     { id }  one full tax entity
 //   statement       — (any)     { side, code, from, to }  a customer's or supplier's statement, cached 60 s
 //   dashboard       — (any)     the Overview's figures, cached 5 min
@@ -35,8 +35,8 @@ import { resolveSecretKey } from '../_shared/secretKey.ts'
 import { ACTIONS, decide, secretMatches } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
 import {
-  AMENDABLE, DOC, HAS_KNOCKOFF_DETAILS, agingRows, agingUnknownParties, amendTarget, fingerprint, isCashDocOf, isLedger, linksToTaxEntity,
-  readOpenItems, readPages, settledBy, statusBody, statusLogLine, voidTarget, type LedgerDocType,
+  AMENDABLE, DOC, HAS_KNOCKOFF_DETAILS, OPEN_ITEMS_GAP_MS, agingRows, agingUnknownParties, amendTarget, fingerprint, isCashDocOf, isLedger,
+  linksToTaxEntity, pacer, readOpenItems, readPages, settledBy, statusBody, statusLogLine, voidTarget, type LedgerDocType,
 } from './documents.ts'
 import { STATEMENT_SOURCES, addDays, buildDashboard, buildStatement, statementPeriodProblem } from './ledger.ts'
 import { memo } from './memo.ts'
@@ -168,7 +168,8 @@ async function actionPush(admin: SupabaseClient, cfg: AcConfig, body: Record<str
     if (target) forget(target.docType)
     for (const k of ['aging', 'statement', 'dashboard']) forget(k)
   }
-  if (outcome === 'posted' && (d.doc_type === 'customer' || d.doc_type === 'supplier')) forget('tax_entities')
+  // A party push may have created or changed a tax entity even when it did not post.
+  if (d.doc_type === 'customer' || d.doc_type === 'supplier') forget('tax_entities')
   if (outcome !== 'posted') return { outcome }
   // A receipt or payment that settles invoices left a knock-off draft behind (SQL ac_finish): send it now.
   // The parent is posted whatever happens here: a failure answers settlement 'unknown', never an error.
@@ -268,26 +269,37 @@ const AGING_MAX_PAGES = 20
 /** One AutoCount call per supplier with unpaid bills; the rate limit is 100 a minute. */
 const AGING_MAX_PARTIES = 60
 
+/** A pause between two page reads of one listing (the rate limit is shared with the push queue). */
+const pagePause = () => sleep(OPEN_ITEMS_GAP_MS)
+
+/**
+ * Unpaid invoices (customer) or bills (supplier) of the last 24 months, at most `pages` listing pages and `parties`
+ * open-item reads. `pace` runs before the first call, so a reader with several parts spaces them all.
+ */
+async function readAging(cfg: AcConfig, s: 'customer' | 'supplier', caps: { pages: number; parties: number }, pace: () => Promise<void>) {
+  const to = todayMy()
+  const start = new Date(`${to}T00:00:00Z`)
+  start.setUTCMonth(start.getUTCMonth() - 24)
+  const from = start.toISOString().slice(0, 10)
+  const path = DOC[s === 'customer' ? 'invoice' : 'purchase_invoice'].path
+  await pace()
+  const { rows, truncated } = await readPages(async (page) => {
+    const r = mustBeOk(await acRequest(cfg, fetch, 'GET', `${path}/listing`, { query: { page, startDate: from, endDate: to } }))
+    const data = field(r.body, 'data')
+    if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
+    return data
+  }, caps.pages, 100, pagePause)
+  // A purchase invoice carries no outstanding amount: read the open items of each supplier that has unpaid ones.
+  const parties = agingUnknownParties(s, rows)
+  if (parties.length) await pace()
+  const { open, truncated: partial } = await readOpenItems(parties.slice(0, caps.parties),
+    (accNo) => acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo, docDate: to } }), sleep)
+  return { rows: agingRows(s, rows, open), truncated: truncated || partial || parties.length > caps.parties }
+}
+
 async function actionAging(cfg: AcConfig, body: Record<string, unknown>) {
   const s = side(body.side)
-  return remember(`aging|${s}`, 5 * 60_000, async () => {
-    const to = todayMy()
-    const start = new Date(`${to}T00:00:00Z`)
-    start.setUTCMonth(start.getUTCMonth() - 24)
-    const from = start.toISOString().slice(0, 10)
-    const path = DOC[s === 'customer' ? 'invoice' : 'purchase_invoice'].path
-    const { rows, truncated } = await readPages(async (page) => {
-      const r = mustBeOk(await acRequest(cfg, fetch, 'GET', `${path}/listing`, { query: { page, startDate: from, endDate: to } }))
-      const data = field(r.body, 'data')
-      if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
-      return data
-    }, AGING_MAX_PAGES)
-    // A purchase invoice carries no outstanding amount: read the open items of each supplier that has unpaid ones.
-    const parties = agingUnknownParties(s, rows)
-    const { open, truncated: partial } = await readOpenItems(parties.slice(0, AGING_MAX_PARTIES),
-      (accNo) => acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo, docDate: to } }), sleep)
-    return { rows: agingRows(s, rows, open), truncated: truncated || partial || parties.length > AGING_MAX_PARTIES }
-  })
+  return remember(`aging|${s}`, 5 * 60_000, () => readAging(cfg, s, { pages: AGING_MAX_PAGES, parties: AGING_MAX_PARTIES }, pacer(sleep)))
 }
 
 async function actionGetParty(cfg: AcConfig, body: Record<string, unknown>) {
@@ -305,14 +317,22 @@ async function readTaxEntity(cfg: AcConfig, id: string): Promise<unknown | null>
   return r.kind === 'not_found' ? null : mustBeOk(r).body
 }
 
-/** The full tax entity a customer's or supplier's `taxEntity` text names, or null. */
-async function linkedTaxEntity(cfg: AcConfig, link: string): Promise<unknown | null> {
-  if (!link) return null
-  const { rows } = await readPages(async (page) => {
+/**
+ * Every tax entity AutoCount lists (at most 10 pages), cached 60 s and shared by get_party and tax_entities. A party
+ * push forgets it (forget('tax_entities')): it may have created or changed one. Pushes never read this cache.
+ */
+function taxListing(cfg: AcConfig) {
+  return remember('tax_entities|listing', CACHE_MS, () => readPages(async (page) => {
     const data = field(mustBeOk(await acRequest(cfg, fetch, 'GET', '/taxentity/listing', { query: { page } })).body, 'data')
     if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
     return data
-  }, 10)
+  }, 10, 100, pagePause))
+}
+
+/** The full tax entity a customer's or supplier's `taxEntity` text names, or null. */
+async function linkedTaxEntity(cfg: AcConfig, link: string): Promise<unknown | null> {
+  if (!link) return null
+  const { rows } = await taxListing(cfg)
   const id = field(rows.find(row => linksToTaxEntity(row, link)), 'taxEntityId')
   return id === undefined || id === null ? null : readTaxEntity(cfg, String(id))
 }
@@ -325,9 +345,10 @@ async function actionGetTaxEntity(cfg: AcConfig, body: Record<string, unknown>) 
   return { record }
 }
 
-/** Every row of a document listing between two dates, at most `max` pages. */
-async function readListing(cfg: AcConfig, type: LedgerDocType, from: string, to: string, max: number) {
+/** Every row of a document listing between two dates, at most `max` pages, `pace` run before the first page. */
+async function readListing(cfg: AcConfig, type: LedgerDocType, from: string, to: string, max: number, pace: () => Promise<void>) {
   const spec = DOC[type]
+  await pace()
   return readPages(async (page) => {
     const r = mustBeOk(await acRequest(cfg, fetch, 'GET', `${spec.path}/listing`, {
       query: { page, startDate: from, endDate: to, ...(spec.cashDocType ? { docType: spec.cashDocType } : {}) },
@@ -335,9 +356,10 @@ async function readListing(cfg: AcConfig, type: LedgerDocType, from: string, to:
     const data = field(r.body, 'data')
     if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
     return data
-  }, max)
+  }, max, 100, pagePause)
 }
 
+/** A statement reads at most 2 + 5 sources × 10 pages = 52 calls. */
 const LEDGER_MAX_PAGES = 10
 
 async function actionStatement(cfg: AcConfig, body: Record<string, unknown>) {
@@ -350,16 +372,19 @@ async function actionStatement(cfg: AcConfig, body: Record<string, unknown>) {
   if (problem) throw new Refusal(problem)
   return remember(`statement|${s}|${code.toUpperCase()}|${from}|${to}`, CACHE_MS, async () => {
     const today = todayMy()
+    const pace = pacer(sleep)
+    await pace()
     const p = await acRequest(cfg, fetch, 'GET', s === 'customer' ? '/debtor' : '/creditor', { query: { code } })
     if (p.kind === 'not_found') throw new Refusal(`AutoCount has no such ${s}`, 404)
     const party = { code: str(field(mustBeOk(p).body, 'accNo')) || code, name: str(field(mustBeOk(p).body, 'companyName')) }
+    await pace()
     const open = mustBeOk(await acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo: party.code, docDate: today } })).body
     // Every movement from the start of the period to today: today's balance less them is the opening balance.
     const listings: Partial<Record<LedgerDocType, unknown[]>> = {}
     let truncated = false
     if (from <= today) {
       for (const type of STATEMENT_SOURCES[s]) {
-        const read = await readListing(cfg, type, from, today, LEDGER_MAX_PAGES)
+        const read = await readListing(cfg, type, from, today, LEDGER_MAX_PAGES, pace)
         listings[type] = read.rows
         truncated ||= read.truncated
       }
@@ -368,17 +393,30 @@ async function actionStatement(cfg: AcConfig, body: Record<string, unknown>) {
   })
 }
 
+/**
+ * The Overview's caps. A cold read costs at most 6 + 6 (aging pages) + 12 + 12 (open items per side) + 6 + 3
+ * (invoices, credit notes) + 6 (quotations) = 51 calls, under the rate limit of 100 a minute it shares with the push
+ * queue. Each block says whether it hit its cap.
+ */
+const DASH = { agingPages: 6, agingParties: 12, invoicePages: 6, creditNotePages: 3, quotationPages: 6 } as const
+
 async function actionDashboard(cfg: AcConfig) {
   return remember('dashboard|', 5 * 60_000, async () => {
     const today = todayMy()
-    const receivable = await actionAging(cfg, { side: 'customer' })
-    const payable = await actionAging(cfg, { side: 'supplier' })
-    const invoices = await readListing(cfg, 'invoice', addDays(today, -29), today, LEDGER_MAX_PAGES)
-    const creditNotes = await readListing(cfg, 'credit_note', addDays(today, -29), today, LEDGER_MAX_PAGES)
-    const quotations = await readListing(cfg, 'quotation', addDays(today, -364), today, LEDGER_MAX_PAGES)
+    const pace = pacer(sleep)
+    const caps = { pages: DASH.agingPages, parties: DASH.agingParties }
+    const receivable = await readAging(cfg, 'customer', caps, pace)
+    const payable = await readAging(cfg, 'supplier', caps, pace)
+    const invoices = await readListing(cfg, 'invoice', addDays(today, -29), today, DASH.invoicePages, pace)
+    const creditNotes = await readListing(cfg, 'credit_note', addDays(today, -29), today, DASH.creditNotePages, pace)
+    const quotations = await readListing(cfg, 'quotation', addDays(today, -364), today, DASH.quotationPages, pace)
     return buildDashboard({
       asOf: new Date().toISOString(), today, invoices: invoices.rows, creditNotes: creditNotes.rows, quotations: quotations.rows,
-      receivable: receivable.rows, payable: payable.rows, payableTruncated: payable.truncated,
+      receivable: receivable.rows, payable: payable.rows,
+      truncated: {
+        sales: invoices.truncated || creditNotes.truncated, receivable: receivable.truncated,
+        payable: payable.truncated, quotations: quotations.truncated,
+      },
     })
   })
 }
@@ -389,10 +427,8 @@ async function actionCompanyProfile(cfg: AcConfig) {
 }
 
 async function actionTaxEntities(cfg: AcConfig) {
-  return remember('tax_entities|', CACHE_MS, async () => {
-    const data = field(mustBeOk(await acRequest(cfg, fetch, 'GET', '/taxentity/listing', { query: { page: 1 } })).body, 'data')
-    return { rows: Array.isArray(data) ? data : [] }
-  })
+  const { rows } = await taxListing(cfg)
+  return { rows }
 }
 
 async function actionSetStatus(cfg: AcConfig, body: Record<string, unknown>, userId: string) {
@@ -459,7 +495,12 @@ Deno.serve(async (req) => {
       case 'sync_master':
       case 'sync_job': return json(await actionSync(admin, cfg))
       case 'push': return json(await actionPush(admin, cfg, body))
-      case 'push_queue': return json(await pushQueue(pushPorts(admin, cfg), () => claim(admin, null)))
+      case 'push_queue': {
+        const sent = await pushQueue(pushPorts(admin, cfg), () => claim(admin, null))
+        // A party push in the queue may have created or changed a tax entity; documents' caches expire by themselves.
+        forget('tax_entities')
+        return json(sent)
+      }
       case 'list_documents': return json(await actionList(cfg, body))
       case 'get_document': return json(await actionGet(cfg, body))
       case 'open_items': return json(await actionOpenItems(cfg, body))

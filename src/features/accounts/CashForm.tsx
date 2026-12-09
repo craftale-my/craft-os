@@ -19,6 +19,7 @@ import type { AcDraft, MasterRow } from './types'
 
 const INPUT = 'w-full rounded-lg border border-border-mid bg-white px-3 h-10 text-sm text-brown-dark disabled:bg-cream disabled:text-brown-muted'
 const LABEL = 'block text-xs font-medium text-brown-muted mb-1'
+const METHODS_MISSING = 'Payment methods could not be loaded. Try again.'
 const LIST: Record<CashKind, string> = { receipt: '/accounts/receipts', payment: '/accounts/payments' }
 
 // `change` puts the form in change mode: it edits a posted receipt or payment and saves an `amend` draft (see change.ts).
@@ -85,6 +86,9 @@ export default function CashFormPage({ kind, change }: { kind: CashKind; change?
     return () => { alive = false }
   }, [id, kind, today, partyParam, change])
 
+  // A new settle link is a new request, so it may prefill again.
+  useEffect(() => { settleDone.current = false }, [settleParam])
+
   const list = change ? '/accounts/changes' : LIST[kind]
   const editable = draft ? canEdit(draft, staff?.id) : !id
   const party = form.partyCode.trim()
@@ -129,6 +133,8 @@ export default function CashFormPage({ kind, change }: { kind: CashKind; change?
 
   const save = async (thenSubmit: boolean) => {
     setError(null)
+    // Without the methods the record would carry an empty journal type, and so would the `before` kept for the approver.
+    if (change && (methodsError || methods.length === 0)) { setProblems([METHODS_MISSING]); return }
     // Text typed in the party box that is not a customer or supplier account is not stored as one.
     const stored = { ...form, partyCode: knownParty ? party : '' }
     const own = thenSubmit ? cashProblems(kind, form, methods) : []

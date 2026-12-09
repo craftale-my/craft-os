@@ -3,10 +3,10 @@ export interface Amount { count: number; total: number }
 
 export interface DashboardAnswer {
   asOf: string
-  sales: { total: number; days: { date: string; total: number }[] }
+  sales: { total: number; days: { date: string; total: number }[]; truncated?: boolean }
   receivable: { total: number; overdue: number; count: number; truncated?: boolean }
   payable: { total: number; overdue: number; count: number; truncated?: boolean }
-  quotations: { pending: Amount; won: Amount; lost: Amount }
+  quotations: { pending: Amount; won: Amount; lost: Amount; truncated?: boolean }
 }
 
 export interface Bar { date: string; cents: number; pct: number }
@@ -17,6 +17,9 @@ export interface DashboardModel {
   receivable: Owed
   payable: Owed
   quotations: { pending: Amount; won: Amount; lost: Amount }
+  /** The function stopped reading: the figure is a floor. */
+  salesTruncated: boolean
+  quotationsTruncated: boolean
 }
 
 const cents = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) : 0)
@@ -39,5 +42,15 @@ export function toDashboardModel(a: DashboardAnswer): DashboardModel {
     sales: { total: cents(a?.sales?.total), bars },
     receivable: owed(a?.receivable), payable: owed(a?.payable),
     quotations: { pending: amount(a?.quotations?.pending), won: amount(a?.quotations?.won), lost: amount(a?.quotations?.lost) },
+    salesTruncated: a?.sales?.truncated === true, quotationsTruncated: a?.quotations?.truncated === true,
   }
+}
+
+/** HH:mm in the viewer's local time from an ISO timestamp; '' when `asOf` holds no time of day. */
+export function asOfTime(asOf: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(asOf)) return ''
+  const d = new Date(asOf)
+  if (Number.isNaN(d.getTime())) return ''
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${two(d.getHours())}:${two(d.getMinutes())}`
 }

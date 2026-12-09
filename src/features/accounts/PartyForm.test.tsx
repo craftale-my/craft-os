@@ -175,11 +175,12 @@ describe('PartyFormPage', () => {
       show('customer', '/accounts/customers/new?code=300-T001')
       await screen.findByDisplayValue('Customer One')
       expect(value('TIN')).toBe('C123')
-      type('TIN', 'C999')
+      type('Tax phone', '03-9')
       fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
       await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
       const { payload } = api.saveDraft.mock.calls[0][0]
-      expect(payload.tax.tin).toBe('C999')
+      expect(payload.tax.tin).toBe('C123')
+      expect(payload.tax.phone).toBe('03-9')
       expect(payload.taxOriginal.tin).toBe('C123')
       expect(payload.taxOriginal).not.toHaveProperty('ignored')
     })
@@ -192,17 +193,36 @@ describe('PartyFormPage', () => {
       expect(screen.getByRole('option', { name: 'Selangor' })).toBeTruthy()
     })
 
-    it('sends no tax when the switch is turned off, but still the taxOriginal it loaded', async () => {
+    it('shows existing tax details always, with no off switch and a read-only TIN', async () => {
       api.fetchParty.mockResolvedValue({ record: live, tax: liveTax })
       show('customer', '/accounts/customers/new?code=300-T001')
       await screen.findByDisplayValue('Customer One')
-      fireEvent.click(screen.getByLabelText('This customer has tax details'))
+      expect(screen.queryByLabelText('This customer has tax details')).toBeNull()
+      expect(screen.queryByRole('button', { name: /Tax details \(for e-Invoice\)/ })).toBeNull()
+      expect((screen.getByLabelText('TIN') as HTMLInputElement).readOnly).toBe(true)
+      expect((screen.getByLabelText('Tax phone') as HTMLInputElement).readOnly).toBe(false)
+    })
+
+    it('opens a saved change that carries taxOriginal without tax, with the tax details shown', async () => {
+      api.fetchDraft.mockResolvedValue(draft({
+        payload: { mode: 'edit', record: { accNo: '300-AB', companyName: 'Ab', creditTerm: '30 DAYS', currencyCode: 'MYR', isActive: true }, taxOriginal: liveTax },
+      }))
+      show('customer', '/accounts/customers/drafts/d1')
+      await screen.findByDisplayValue('Ab')
+      expect(value('TIN')).toBe('C123')
+    })
+
+    it('keeps what was typed when a new party\'s tax switch goes off and on again', async () => {
+      show('supplier', '/accounts/suppliers/new')
+      await screen.findByLabelText('Code')
+      open()
+      fireEvent.click(screen.getByLabelText('This supplier has tax details'))
+      type('TIN', 'C777'); type('Tax address', 'Lot 3')
+      fireEvent.click(screen.getByLabelText('This supplier has tax details'))
       expect(screen.queryByLabelText('TIN')).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
-      await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
-      const { payload } = api.saveDraft.mock.calls[0][0]
-      expect(payload).not.toHaveProperty('tax')
-      expect(payload.taxOriginal.tin).toBe('C123')
+      fireEvent.click(screen.getByLabelText('This supplier has tax details'))
+      expect(value('TIN')).toBe('C777')
+      expect(value('Tax address')).toBe('Lot 3')
     })
 
     it('reopens a saved draft with its tax details', async () => {

@@ -429,11 +429,26 @@ describe('pushParty with tax details', () => {
     expect(p.create.mock.calls[1]).toEqual(['/debtor', { ...sent, taxEntity: 'TIN:C100' }])
   })
 
-  it('uses an entity with the same TIN, creating none', async () => {
-    const p = world({ entities: [entity({ tin: 'c100', name: 'Other name' })] })
+  it('uses an entity with the same TIN and the same details, creating none', async () => {
+    const p = world({ entities: [entity({ tin: 'c100', name: 'ALPHA SDN BHD ', city: 'kl' })] })
     expect(await pushParty(p, createDraft({ tax: tax() }))).toBe('posted')
+    expect(p.get).toHaveBeenCalledWith('/taxentity', { taxEntityId: '7' })
     expect(p.create).toHaveBeenCalledTimes(1)
     expect(p.create).toHaveBeenCalledWith('/debtor', { ...sent, taxEntity: 'TIN:c100' })
+  })
+
+  it('refuses to link an entity with the same TIN whose details differ, touching nothing', async () => {
+    const p = world({ entities: [entity({ name: 'Other name', phone: null })] })
+    expect(await pushParty(p, createDraft({ tax: tax() }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation',
+      { error: 'AutoCount already has tax details for TIN C100 that differ (name, phone). Open the customer again and check them.' }, 2)
+    expect(p.create).not.toHaveBeenCalled()
+    const q = world({ party: ok(liveParty), entities: [entity({ city: 'Ipoh' })] })
+    const d = partyDraft('edit', 'supplier', { companyName: 'Alpha Sdn Bhd' }, { companyName: 'Alpha Sdn Bhd' })
+    expect(await pushParty(q, { ...d, payload: { ...d.payload, tax: tax() } })).toBe('failed_validation')
+    expect(q.finish).toHaveBeenCalledWith('p1', 'failed_validation',
+      { error: 'AutoCount already has tax details for TIN C100 that differ (city). Open the supplier again and check them.' }, 2)
+    expect(q.put).not.toHaveBeenCalled()
   })
 
   it('a resend after an unknown answer finds the entity the first attempt created', async () => {
@@ -478,11 +493,13 @@ describe('pushParty with tax details', () => {
     expect(p.put).toHaveBeenCalledWith('/taxentity', { taxEntityId: '7' }, entity({ phone: '03-9', city: 'Petaling Jaya' }))
   })
 
-  it('relinks the party when a TIN change changes the link text', async () => {
+  it('refuses a TIN change on linked tax details, reading nothing', async () => {
     const p = world({ party: ok({ ...liveParty, taxEntity: 'TIN:C100' }), entities: [entity()] })
-    expect(await pushParty(p, editDraft({ tax: tax({ tin: 'C200' }), taxOriginal: tax() }))).toBe('posted')
-    expect(p.put.mock.calls[0][0]).toBe('/taxentity')
-    expect(p.put.mock.calls[1]).toEqual(['/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'TIN:C200' }])
+    expect(await pushParty(p, editDraft({ tax: tax({ tin: 'C200' }), taxOriginal: tax() }))).toBe('failed_validation')
+    expect(p.finish).toHaveBeenCalledWith('p1', 'failed_validation',
+      { error: 'The TIN of existing tax details cannot be changed here. Change it in AutoCount.' }, 2)
+    expect(p.get).not.toHaveBeenCalled()
+    expect(p.put).not.toHaveBeenCalled()
   })
 
   it('sends nothing when the entity and the link already hold the change', async () => {
@@ -527,6 +544,16 @@ describe('pushParty with tax details', () => {
     expect(await pushParty(p, editDraft({}))).toBe('posted')
     expect(p.get.mock.calls.map(c => c[0])).toEqual(['/debtor'])
     expect(p.put).not.toHaveBeenCalled()
+  })
+
+  it('leaves the link alone when the tax switch is off (original tax details, no new ones), calling nothing tax-related', async () => {
+    const p = world({ party: ok({ ...liveParty, taxEntity: 'TIN:C100' }), entities: [entity()] })
+    const d = partyDraft('edit', 'customer', { companyName: 'Alpha Bhd' }, { companyName: 'Alpha Sdn Bhd' })
+    expect(await pushParty(p, { ...d, payload: { ...d.payload, taxOriginal: tax() } })).toBe('posted')
+    expect(p.get.mock.calls.map(c => c[0])).toEqual(['/debtor'])
+    expect(p.create).not.toHaveBeenCalled()
+    expect(p.put).toHaveBeenCalledTimes(1)
+    expect(p.put).toHaveBeenCalledWith('/debtor', { code: '300-A001' }, { ...liveParty, taxEntity: 'TIN:C100', companyName: 'Alpha Bhd' })
   })
 
   it('refuses tax details without a TIN, reading nothing', async () => {

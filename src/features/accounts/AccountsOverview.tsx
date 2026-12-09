@@ -4,7 +4,7 @@ import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { ButtonLink, Card, PageHeader } from '../../shared/components/ui'
 import { fetchDashboard, fetchDrafts } from './accountsApi'
-import { toDashboardModel, type Bar, type DashboardModel, type Owed } from './dashboard'
+import { asOfTime, toDashboardModel, type Bar, type DashboardModel, type Owed } from './dashboard'
 import { formatCents } from './journal'
 import { hasKeyProblem, overviewCounts } from './overview'
 import type { AcDraft } from './types'
@@ -51,7 +51,7 @@ function Figures({ d }: { d: DashboardModel }) {
     <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 mb-4">
       <Card data-testid="dash-sales">
         <p className="text-xs text-brown-muted">Sales, last 30 days</p>
-        <p className="text-2xl font-semibold text-brown-dark mt-1">{rm(d.sales.total)}</p>
+        <p className="text-2xl font-semibold text-brown-dark mt-1">{`${d.salesTruncated ? 'at least ' : ''}${rm(d.sales.total)}`}</p>
         <SalesBars bars={d.sales.bars} />
       </Card>
       <OwedCard label="Customers owe us" owed={d.receivable} to="/accounts/aging" testId="dash-receivable" />
@@ -61,7 +61,7 @@ function Figures({ d }: { d: DashboardModel }) {
         <table className="mt-1 w-full text-sm">
           <tbody>
             {rows.map(([name, v]) => (
-              <tr key={name}><td className="py-0.5 text-brown-muted">{name}</td><td className="py-0.5 text-right">{v.count}</td><td className="py-0.5 text-right text-brown-dark">{rm(v.total)}</td></tr>
+              <tr key={name}><td className="py-0.5 text-brown-muted">{name}</td><td className="py-0.5 text-right">{v.count}</td><td className="py-0.5 text-right text-brown-dark">{`${d.quotationsTruncated ? 'at least ' : ''}${rm(v.total)}`}</td></tr>
             ))}
           </tbody>
         </table>
@@ -116,6 +116,7 @@ export default function AccountsOverviewPage() {
         </Card>
       )}
       {dash && <Figures d={dash} />}
+      {dash && asOfTime(dash.asOf) && <p className="mb-4 -mt-2 text-xs text-brown-muted">{`As of ${asOfTime(dash.asOf)}`}</p>}
       {dashError && <p role="status" className="mb-4 text-xs text-brown-muted">{`The figures from AutoCount could not be loaded: ${dashError}`}</p>}
       {!dash && !dashError && <p className="mb-4 text-xs text-brown-muted">Loading figures from AutoCount…</p>}
       <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">

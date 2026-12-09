@@ -205,6 +205,13 @@ describe('prefillSettle', () => {
     const f = prefillSettle(settled(), 'I-000001')
     expect(f.settle.map(s => s.amount)).toEqual(['100.50', ''])
     expect(f.lines[0].amount).toBe('100.50')
+    expect(f.methods[0].amount).toBe('100.50')
+  })
+
+  it('leaves a first payment method that already has an amount alone', () => {
+    const f = prefillSettle(settled({ methods: [{ ...emptyCashMethod(), amount: '7' }] }), 'I-000002')
+    expect(f.methods[0].amount).toBe('7')
+    expect(f.lines[0].amount).toBe('60.00')
   })
 
   it('leaves a first line that already has an amount alone', () => {

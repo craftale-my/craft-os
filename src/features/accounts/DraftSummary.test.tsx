@@ -192,6 +192,31 @@ describe('DraftSummary', () => {
     expect(screen.getByText('No')).toBeTruthy()
   })
 
+  it('shows the tax details of a new customer, every filled field', () => {
+    render(<DraftSummary d={d({ doc_type: 'customer', payload: { mode: 'create', record: { accNo: '300-T009', companyName: 'New Cafe' },
+      tax: { name: 'New Cafe Sdn Bhd', tin: 'C123', identityType: '', city: 'KL', stateCode: '14' } } })} />)
+    expect(screen.getByText('Tax details')).toBeTruthy()
+    expect(screen.getByText('TIN: C123')).toBeTruthy()
+    expect(screen.getByText('Tax name: New Cafe Sdn Bhd')).toBeTruthy()
+    expect(screen.getByText('State: 14')).toBeTruthy()
+    expect(screen.queryByText(/Identity type/)).toBeNull()
+  })
+
+  it('shows only the changed tax fields beside the original, and no heading when none changed', () => {
+    const tax = { name: 'A', tin: 'C123', city: 'KL', phone: '' }
+    render(<DraftSummary d={d({ doc_type: 'supplier', payload: { mode: 'edit', record: { accNo: '400-T001', companyName: 'S' },
+      tax: { ...tax, city: 'Ipoh', phone: '03-1' }, taxOriginal: tax } })} />)
+    expect(screen.getByText('City: KL → Ipoh')).toBeTruthy()
+    expect(screen.getByText('Tax phone: (none) → 03-1')).toBeTruthy()
+    expect(screen.queryByText(/TIN/)).toBeNull()
+    cleanup()
+    render(<DraftSummary d={d({ doc_type: 'supplier', payload: { mode: 'edit', record: { accNo: '400-T001', companyName: 'S' }, tax, taxOriginal: tax } })} />)
+    expect(screen.queryByText('Tax details')).toBeNull()
+    cleanup()
+    render(<DraftSummary d={d({ doc_type: 'supplier', payload: { mode: 'edit', record: { accNo: '400-T001', companyName: 'S' } } })} />)
+    expect(screen.queryByText('Tax details')).toBeNull()
+  })
+
   it('shows a change as Change <number>, a link to the document, and only what differs', () => {
     const rec = (desc: string, qty: number) => ({
       master: { docDate: '2026-12-01', debtorCode: '300-T001', debtorName: 'Customer One', creditTerm: '30 DAYS', salesLocation: 'HQ', description: desc, note: '' },

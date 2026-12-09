@@ -62,6 +62,27 @@ describe('AccountsOverviewPage', () => {
     expect(screen.getByText('My drafts')).toBeTruthy()
   })
 
+  it('shows the time the figures were read, and marks truncated sales and quotations as at least', async () => {
+    api.fetchDrafts.mockResolvedValue([])
+    api.fetchDashboard.mockResolvedValue({
+      ...DASH, asOf: new Date(2026, 11, 10, 14, 5).toISOString(),
+      sales: { ...DASH.sales, truncated: true }, quotations: { ...DASH.quotations, truncated: true },
+    })
+    render(<MemoryRouter><AccountsOverviewPage /></MemoryRouter>)
+    expect(await screen.findByText('As of 14:05')).toBeTruthy()
+    expect(screen.getByTestId('dash-sales').textContent).toContain('at least RM 300.50')
+    expect(screen.getByTestId('dash-quotations').textContent).toContain('at least RM 40.50')
+    expect(screen.getByTestId('dash-receivable').textContent).not.toContain('at least')
+  })
+
+  it('shows no as-of line when asOf holds no time, and no at least when nothing is truncated', async () => {
+    api.fetchDrafts.mockResolvedValue([])
+    render(<MemoryRouter><AccountsOverviewPage /></MemoryRouter>)
+    await screen.findByText('Sales, last 30 days')
+    expect(screen.queryByText(/^As of/)).toBeNull()
+    expect(screen.getByTestId('dash-sales').textContent).not.toContain('at least')
+  })
+
   it('shows one quiet line when the figures fail and keeps the queue cards', async () => {
     api.fetchDrafts.mockResolvedValue([])
     api.fetchDashboard.mockRejectedValue(new Error('AutoCount is busy'))

@@ -195,6 +195,41 @@ describe('ChangeFormPage: a posted invoice', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('tax-inclusive')
   })
 
+  it('refuses an e-Invoice, with no form', async () => {
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, master: { ...INVOICE.document.master, submitEInvoice: true } } })
+    show('/accounts/changes/new?type=invoice&no=I-000004')
+    expect((await screen.findByRole('alert')).textContent).toBe('I-000004 was submitted as an e-Invoice. Change it in AutoCount.')
+    expect(screen.queryByLabelText('Description')).toBeNull()
+  })
+
+  it('refuses what the form cannot carry', async () => {
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, document: { ...INVOICE.document, details: [{ ...INVOICE.document.details[0], discount: '10%' }] } })
+    show('/accounts/changes/new?type=invoice&no=I-000004')
+    expect((await screen.findByRole('alert')).textContent).toBe('I-000004 has a line discount, which cannot be changed here. Change it in AutoCount.')
+    expect(screen.queryByLabelText('Description')).toBeNull()
+  })
+
+  it('shows the live e-Invoice flag disabled and saves it untouched', async () => {
+    show('/accounts/changes/new?type=invoice&no=I-000004')
+    await screen.findByLabelText('Description')
+    const box = screen.getByLabelText('Submit e-Invoice to LHDN through AutoCount') as HTMLInputElement
+    expect(box.disabled).toBe(true)
+    expect(box.checked).toBe(false)
+    type('Description', 'Edited')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
+    const { payload } = api.saveDraft.mock.calls[0][0]
+    expect(payload.record.master.submitEInvoice).toBe(false)
+    expect(payload.before.master.submitEInvoice).toBe(false)
+  })
+
+  it('does not start a change when the server gave no basis', async () => {
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, basis: '' })
+    show('/accounts/changes/new?type=invoice&no=I-000004')
+    expect((await screen.findByRole('alert')).textContent).toBe('This document cannot be changed right now. Try again.')
+    expect(screen.queryByLabelText('Description')).toBeNull()
+  })
+
   it('names what to do when no document is given, or one that cannot be changed', async () => {
     show('/accounts/changes/new')
     expect((await screen.findByRole('alert')).textContent).toBe('Open a document and press Edit to start a change.')
@@ -208,7 +243,7 @@ describe('ChangeFormPage: a posted invoice', () => {
 describe('ChangeFormPage: a saved change', () => {
   it('reopens with its own record, keeps its first basis and before, and saves under the same id', async () => {
     api.fetchDraft.mockResolvedValue(draft())
-    api.fetchDocument.mockResolvedValue({ ...INVOICE, basis: 'fp-later' })
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, basis: 'fp-first' })
     show('/accounts/changes/c1')
     await screen.findByRole('heading', { name: 'Change Invoice I-000004' })
     expect(value('Description')).toBe('Coffee, changed')
@@ -220,6 +255,17 @@ describe('ChangeFormPage: a saved change', () => {
     expect(input.payload.basis).toBe('fp-first')
     expect(input.payload.before).toEqual(draft().payload.before)
     expect(input.payload.record.details[0].unitPrice).toBe(14)
+  })
+
+  it('shows a notice, not the form, when the document changed after the change was entered', async () => {
+    api.fetchDraft.mockResolvedValue(draft())
+    api.fetchDocument.mockResolvedValue({ ...INVOICE, basis: 'fp-later' })
+    show('/accounts/changes/c1')
+    expect((await screen.findByRole('alert')).textContent).toBe('I-000004 changed in AutoCount after this change was entered. Discard this change and start again.')
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Start again' }).getAttribute('href')).toBe('/accounts/changes/new?type=invoice&no=I-000004')
+    expect(screen.queryByRole('button', { name: 'Submit for approval' })).toBeNull()
+    expect(screen.queryByLabelText('Description')).toBeNull()
   })
 
   it('opens even when AutoCount cannot be reached', async () => {
@@ -308,6 +354,17 @@ describe('ChangeFormPage: a posted receipt', () => {
     expect('settle' in input.payload.before).toBe(false)
     expect(input.payload.before.details[0].amount).toBe(130)
     expect(api.fetchOpenItems).not.toHaveBeenCalled()
+  })
+
+  it('will not save a change while the payment methods are missing', async () => {
+    api.fetchPaymentMethods.mockRejectedValue(new Error('AutoCount is busy'))
+    api.fetchDocument.mockResolvedValue(RECEIPT)
+    show('/accounts/changes/new?type=receipt&no=OR-000007')
+    await screen.findByLabelText('Received from')
+    type('Line 1 amount', '150')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    expect(await screen.findByText('Payment methods could not be loaded. Try again.')).toBeTruthy()
+    expect(api.saveDraft).not.toHaveBeenCalled()
   })
 
   it('refuses an untouched receipt', async () => {

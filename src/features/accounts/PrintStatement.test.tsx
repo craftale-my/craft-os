@@ -49,6 +49,27 @@ describe('PrintStatementPage', () => {
     expect(screen.getByText('Balance we owe')).toBeTruthy()
   })
 
+  it('says in credit or paid in advance for a negative balance, with the amount unsigned', async () => {
+    api.fetchStatement.mockResolvedValue({ ...ANSWER, closing: -20 })
+    show('/accounts/print/statement/customer/300-T001?from=2026-11-01&to=2026-12-10')
+    await screen.findByText('STATEMENT OF ACCOUNT')
+    expect(screen.getByText('In credit')).toBeTruthy()
+    expect(screen.getByText('RM 20.00')).toBeTruthy()
+    expect(screen.queryByText('Balance due')).toBeNull()
+    cleanup()
+    show('/accounts/print/statement/supplier/400-T001?from=2026-11-01&to=2026-12-10')
+    await screen.findByText('STATEMENT OF ACCOUNT')
+    expect(screen.getByText('Paid in advance')).toBeTruthy()
+  })
+
+  it('prints only the notice when the period has too many documents', async () => {
+    api.fetchStatement.mockResolvedValue({ ...ANSWER, truncated: true })
+    show('/accounts/print/statement/customer/300-T001?from=2026-11-01&to=2026-12-10')
+    expect(await screen.findByText('This period has more documents than can be read at once; choose a shorter period.')).toBeTruthy()
+    expect(screen.queryByText('Balance brought forward')).toBeNull()
+    expect(screen.queryByText('Balance due')).toBeNull()
+  })
+
   it('refuses a bad side or a bad period without asking AutoCount', async () => {
     show('/accounts/print/statement/other/X?from=2026-11-01&to=2026-12-10')
     expect(await screen.findByText('This type of statement cannot be printed.')).toBeTruthy()

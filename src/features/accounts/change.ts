@@ -1,6 +1,7 @@
 // Changing a posted document: what a form needs to run in "change mode", the draft payload it saves, and the
 // before/after comparison the approver reads. Pure; the forms and the summary share it.
 import { isChangeable } from './docs'
+import { asObj, asRows, pick, textOf } from './liveDoc'
 import { formatCents } from './journal'
 import type { AcDraft, LedgerDocType, LiveDocument } from './types'
 
@@ -76,6 +77,40 @@ export function changeProblems(own: string[], record: Obj, before: Obj): string[
   return sameValue(record, before) ? [...own, NOTHING_CHANGED] : own
 }
 
+// --- what a change cannot carry ------------------------------------------------------------------------------
+
+const present = (v: unknown) => v !== undefined
+const isZero = (v: unknown) => Number(v) === 0
+const hasFlag = (live: LiveDocument | null): boolean => {
+  const m = asObj(live?.master)
+  return Object.keys(m).some(k => k.toLowerCase() === 'submiteinvoice' && m[k] === true)
+}
+
+/** The first thing on the live document that this form would lose or cannot keep, or null. */
+function unchangeable(live: LiveDocument): string | null {
+  const master = asObj(live.master)
+  const details = asRows(live.details)
+  const methods = asRows(live.paymentDetails)
+  if (details.some(l => { const v = pick(l, 'discount'); return present(v) && !isZero(v) })) return 'a line discount'
+  if (details.some(l => textOf(l, 'productCode') !== '')) return 'product lines'
+  if (methods.some(x => { const v = pick(x, 'bankCharge'); return present(v) && !isZero(v) })) return 'a bank charge'
+  const rates = [master, ...details, ...methods].flatMap(o => ['currencyRate', 'toBankRate', 'toAccountRate'].map(k => pick(o, k)))
+  if (rates.some(v => present(v) && Number(v) !== 1)) return 'a foreign currency'
+  const codes = [master, ...details, ...methods].map(o => textOf(o, 'currencyCode'))
+  if (codes.some(c => c !== '' && c.toUpperCase() !== 'MYR')) return 'a foreign currency'
+  return null
+}
+
+/** Why a document cannot be changed here, as a sentence, or null when it can. A change already saved is held only to the e-Invoice rule. */
+export function changeRefusal(docNo: string, live: LiveDocument | null, saved = false): string | null {
+  if (!live) return null
+  if (hasFlag(live)) return `${docNo} was submitted as an e-Invoice. Change it in AutoCount.`
+  if (saved) return null
+  if (asObj(live.master).inclusiveTax === true) return `${docNo} has tax-inclusive prices, which cannot be changed here yet.`
+  const thing = unchangeable(live)
+  return thing ? `${docNo} has ${thing}, which cannot be changed here. Change it in AutoCount.` : null
+}
+
 // --- the approver's view -------------------------------------------------------------------------------------
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
@@ -126,7 +161,7 @@ function shapeOf(type: string, r: Obj): Shape {
       ['Date', text(m.docDate).slice(0, 10)], [party, text(supplier ? m.creditorCode : m.debtorCode)], [`${party} name`, text(supplier ? m.creditorName : m.debtorName)],
       ['Credit term', text(m.creditTerm)], ['Location', text(supplier ? m.purchaseLocation : m.salesLocation)], ['Description', text(m.description)], ['Note', text(m.note)],
       ['Supplier bill number', text(m.supplierInvoiceNo)], ['Supplier credit note number', text(m.supplierCNNo)], ['Invoice being credited', text(m.ourInvoiceNo)],
-      ['Reason', text(m.reason)], ['e-Invoice', 'submitEInvoice' in m ? (m.submitEInvoice === true ? 'Submitted' : 'Not submitted') : ''],
+      ['Reason', text(m.reason)],
       ['Total before tax', formatCents(total)],
     ],
     head: ['Account', 'Description', 'Qty × price', 'Amount'],

@@ -3,8 +3,8 @@
 // and treats "already done" as posted. That read is what makes a resend after an unknown answer safe.
 import { field, type AcReply } from './client.ts'
 import {
-  DOC, TAX_FIELDS, TAX_KEYS, amendTarget, canonical, checkPayload, fingerprint, isCashDocOf, linksToTaxEntity, partyBody, taxCreateBody,
-  taxEntityLink, taxEntityMatching, voidTarget, withPushRef, type LedgerDocType,
+  DOC, STATUS_CODES, TAX_FIELDS, TAX_KEYS, amendBody, amendTarget, canonical, checkPayload, fillOwned, fingerprint, isCashDocOf,
+  linksToTaxEntity, partyBody, taxCreateBody, taxDifferences, taxEntityLink, taxEntityMatching, voidTarget, withPushRef, type LedgerDocType,
 } from './documents.ts'
 import type { DraftRow, FinishFields, Outcome, PushPorts } from './push.ts'
 
@@ -87,6 +87,40 @@ type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 const failed = (error: string): Result => ({ outcome: 'failed_validation', f: { error } })
 
+/** Our push reference, as ac_save_draft makes it: CO- and the first 20 hex digits of the draft's id. */
+const CO_REF = /^CO-[0-9a-f]{20}$/i
+
+/** Words for a quotation's or purchase order's documentStatus other than 0 (STATUS_CODES). */
+const STATUS_WORDS: Partial<Record<LedgerDocType, Record<number, string>>> = {
+  quotation: { [STATUS_CODES.quotation.success]: 'won', [STATUS_CODES.quotation.lost]: 'lost' },
+  purchase_order: { [STATUS_CODES.purchase_order.closed]: 'closed' },
+}
+
+const numeric = (v: unknown): number | null => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v)) return Number(v)
+  return null
+}
+
+/** A value that says something: non-blank text, a number other than 0, or true. */
+const said = (v: unknown) => (typeof v === 'string' ? v.trim() !== '' : typeof v === 'number' ? v !== 0 : v === true)
+
+/**
+ * Whether a live invoice's or credit note's master shows it went to MyInvois: submitEInvoice true, or any e-invoice
+ * UUID, status or validation field (by its name, letter case ignored) that says something.
+ */
+function eInvoiceSent(master: Obj): boolean {
+  if (field(master, 'submitEInvoice') === true) return true
+  return Object.entries(master).some(([k, v]) => {
+    const key = k.toLowerCase().replace(/[^a-z]/g, '')
+    return key.includes('einvoice') && ['uuid', 'status', 'validat'].some(w => key.includes(w)) && said(v)
+  })
+}
+
+/** Lines of a cash document on this account. */
+const linesOn = (lines: unknown, code: string) =>
+  !!code && (Array.isArray(lines) ? lines : []).some(l => text(field(l, 'accNo')).toUpperCase() === code)
+
 async function amendResult(ports: PushPorts, d: DraftRow): Promise<Result> {
   const problem = checkPayload('amend', d.payload)
   const target = amendTarget(d.payload)
@@ -102,28 +136,47 @@ async function amendResult(ports: PushPorts, d: DraftRow): Promise<Result> {
   if (!isCashDocOf(docType, live.body)) return failed(`${typed} is not a ${LABEL[docType]}`)
   if (field(master, 'cancelled') === true) return failed(`${typed} is void and cannot be changed`)
 
-  // A PUT replaces the whole document and our forms own only some of its fields: only what Craft OS made is safe to change.
-  if (!(spec.refField && text(field(master, spec.refField)).startsWith('CO-'))) {
-    return failed(`${typed} was not entered in Craft OS. Change it in AutoCount.`)
-  }
+  // Only what Craft OS made is safe to change: its reference is ours, exactly as ac_save_draft makes it.
+  const liveRef = spec.refField ? text(field(master, spec.refField)) : ''
+  if (!CO_REF.test(liveRef)) return failed(`${typed} was not entered in Craft OS. Change it in AutoCount.`)
   const liveLines = field(live.body, 'details')
   if (Array.isArray(liveLines) && liveLines.some(l => text(field(l, 'productCode')) !== '' || nonZero(field(l, 'discount')))) {
     return failed(`${typed} has product or discount lines, which cannot be changed here. Change it in AutoCount.`)
   }
 
   // What the create path would send, on the document's own number and with the reference that links it to its draft.
+  // Every owned field is written (fillOwned); submitEInvoice is an instruction at creation and never sent with a change.
   const docNo = text(field(master, 'docNo')) || typed
-  const built = withPushRef(docType, d.payload.record as Obj, spec.refField ? text(field(master, spec.refField)) : '')
-  const body = { ...built, master: { ...(built.master as Obj), docNo } }
+  const built = withPushRef(docType, d.payload.record as Obj, liveRef)
+  const { submitEInvoice: _ignored, ...ourMaster } = built.master as Obj
+  const ours = fillOwned(docType, { ...built, master: { ...ourMaster, docNo } })
   const posted: Result = { outcome: 'posted', f: { docNo, location: null } }
   const now = canonical(docType, live.body)
-  const wanted = canonical(docType, body)
-  if (JSON.stringify(now) === JSON.stringify(wanted)) return posted
+  const wanted = canonical(docType, ours)
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  if (same(now, wanted)) return posted
+
+  if (field(master, 'inclusiveTax') === true || (Array.isArray(liveLines) && liveLines.some(l => field(l, 'inclusiveTax') === true))) {
+    return failed(`${typed} is tax-inclusive, which cannot be changed here. Change it in AutoCount.`)
+  }
+  if ((docType === 'invoice' || docType === 'credit_note') && eInvoiceSent(master)) {
+    return failed(`${typed} was submitted as an e-Invoice. Change it in AutoCount.`)
+  }
+  const words = STATUS_WORDS[docType]
+  if (words) {
+    const status = numeric(field(master, 'documentStatus')) ?? 0
+    if (status !== 0) return failed(`${typed} is already ${words[status] ?? `in status ${status}`}. Change it in AutoCount.`)
+  }
 
   if (await fingerprint(docType, live.body) !== text(d.payload.basis)) {
     return d.needs_lookup
       ? { outcome: 'needs_review', f: { error: `AutoCount holds neither what this change started from nor what it asked for. Check ${typed} in AutoCount.` } }
       : failed(`${typed} changed in AutoCount after this was entered. Open it again and enter the change again.`)
+  }
+  // The approver's view of the change is a diff from `before`, which the browser sent: it must be the live document.
+  const before = isObj(d.payload.before) ? withPushRef(docType, d.payload.before, liveRef) : null
+  if (!before || !same(canonical(docType, before), now)) {
+    return failed(`What the approver saw is not ${typed} as it stands in AutoCount. Open it again and enter the change again.`)
   }
   // The form locks the party; this is the check that counts.
   for (const k of ['debtorCode', 'creditorCode']) {
@@ -131,8 +184,16 @@ async function amendResult(ports: PushPorts, d: DraftRow): Promise<Result> {
       return failed(`A change cannot move ${typed} to another ${k === 'debtorCode' ? 'customer' : 'supplier'}`)
     }
   }
+  if (docType === 'receipt' || docType === 'payment') {
+    // A cash document names its party only by its lines on that account: the party stays, and so do its lines.
+    const record = d.payload.record as Obj
+    const party = text(record.partyCode).toUpperCase()
+    const was = text(isObj(d.payload.before) ? d.payload.before.partyCode : '').toUpperCase()
+    const moved = party !== was || [party, was].some(c => linesOn(liveLines, c) !== linesOn(record.details, c))
+    if (moved) return failed(`A change cannot move ${typed} to another customer or supplier`)
+  }
 
-  const r = await ports.put(spec.path, { docNo }, body)
+  const r = await ports.put(spec.path, { docNo }, amendBody(live.body, ours))
   if (r.kind === 'ok') return posted
   // A refusal after an attempt whose answer we never got may be AutoCount saying that attempt worked.
   if (r.kind === 'validation' && d.needs_lookup) {
@@ -186,7 +247,10 @@ function setField(rec: Obj, name: string, value: unknown) {
  * `liveLink` is what the live record's `taxEntity` holds ('' for none). Safe to repeat: an entity already updated
  * is left alone, and one an earlier attempt created is found by its TIN or name.
  */
-async function settleTax(ports: PushPorts, payload: Obj, liveLink: string, code: string): Promise<{ link?: string } | { res: Result }> {
+async function settleTax(
+  ports: PushPorts, payload: Obj, liveLink: string, code: string, who: 'customer' | 'supplier',
+): Promise<{ link?: string } | { res: Result }> {
+  // No tax details (taxOriginal alone is the form's tax switch turned off): the link stays, nothing is read.
   if (!isObj(payload.tax)) return {}
   const tax = payload.tax
   const listed = await readTaxEntities(ports.get)
@@ -194,7 +258,19 @@ async function settleTax(ports: PushPorts, payload: Obj, liveLink: string, code:
 
   if (!liveLink) {
     const match = taxEntityMatching(listed.rows, tax)
-    if (match) return { link: taxEntityLink(match) }
+    if (match) {
+      // Another customer or supplier may use it: link it only when it already holds these details.
+      const id = field(match, 'taxEntityId')
+      if (id === undefined || id === null) return { res: UNEXPECTED }
+      const full = await ports.get('/taxentity', { taxEntityId: String(id) })
+      if (full.kind !== 'ok') return { res: refusal(full, failed(`AutoCount has no tax details for TIN ${text(tax.tin)}`)) }
+      if (!isObj(full.body)) return { res: UNEXPECTED }
+      const differ = taxDifferences(full.body, tax)
+      if (differ.length) {
+        return { res: failed(`AutoCount already has tax details for TIN ${text(tax.tin)} that differ (${differ.join(', ')}). Open the ${who} again and check them.`) }
+      }
+      return { link: taxEntityLink(match) }
+    }
     const r = await ports.create('/taxentity', taxCreateBody(tax))
     if (r.kind !== 'ok') return { res: refusal(r, failed('AutoCount has no such endpoint')) }
     const again = await readTaxEntities(ports.get)
@@ -261,7 +337,7 @@ async function partyResult(ports: PushPorts, d: DraftRow): Promise<{ res: Result
       return { res: { outcome: 'failed_validation', f: { error: `Code ${code} already exists in AutoCount` } } }
     }
     if (live.kind !== 'not_found') return { res: refusal(live, absent) }
-    const tax = await settleTax(ports, d.payload, '', code)
+    const tax = await settleTax(ports, d.payload, '', code, customer ? 'customer' : 'supplier')
     if ('res' in tax) return { res: tax.res }
     const sent = tax.link === undefined ? body : { ...body, taxEntity: tax.link }
     const r = await ports.create(path, sent)
@@ -288,7 +364,7 @@ async function partyResult(ports: PushPorts, d: DraftRow): Promise<{ res: Result
     pending = true
   }
   // The tax details are settled only once the record itself is known to be safe to change.
-  const tax = await settleTax(ports, d.payload, text(field(current, 'taxEntity')), code)
+  const tax = await settleTax(ports, d.payload, text(field(current, 'taxEntity')), code, customer ? 'customer' : 'supplier')
   if ('res' in tax) return { res: tax.res }
   if (tax.link !== undefined && norm(field(current, 'taxEntity')) !== tax.link) {
     changes.taxEntity = tax.link

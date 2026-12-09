@@ -181,10 +181,12 @@ export function prefillSettle(f: CashFormState, docNo: string): CashFormState {
   if (!row || row.outstanding <= 0 || row.amount.trim()) return f
   const amount = row.outstanding.toFixed(2)
   const first = f.lines[0]
+  const method = f.methods[0]
   return {
     ...f,
     settle: f.settle.map(s => (s === row ? { ...s, amount } : s)),
     lines: first && !first.amount.trim() ? [{ ...first, amount }, ...f.lines.slice(1)] : f.lines,
+    methods: method && !method.amount.trim() ? [{ ...method, amount }, ...f.methods.slice(1)] : f.methods,
   }
 }
 

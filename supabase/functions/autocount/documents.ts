@@ -385,8 +385,9 @@ function checkParty(payload: Obj): string | null {
     if (v.trim().length > max) return `The ${label} is over ${max} characters`
   }
   if (typeof r.isActive !== 'boolean') return 'The record does not say whether it is active'
-  if (payload.tax !== undefined) return checkTax(payload)
-  return null
+  // No tax details: the link stays as it is. An edit sends taxOriginal without tax when the form's tax switch is off.
+  if (payload.tax === undefined) return null
+  return checkTax(payload)
 }
 
 /** A customer or supplier record as sent: the eleven fields Craft OS owns, and nothing else. */
@@ -416,6 +417,18 @@ export const statusLogLine = (docType: string, docNo: string, status: string, us
 
 /** Pause between two suppliers' open-item reads: the rate limit is 100 calls a minute. */
 export const OPEN_ITEMS_GAP_MS = 150
+
+/**
+ * A pause to run before each AutoCount call of one reader: the first call goes at once, every later one waits
+ * OPEN_ITEMS_GAP_MS, as readOpenItems does. The rate limit (100 calls a minute) is shared with the push queue.
+ */
+export function pacer(sleep: (ms: number) => Promise<void>, ms = OPEN_ITEMS_GAP_MS): () => Promise<void> {
+  let first = true
+  return async () => {
+    if (first) { first = false; return }
+    await sleep(ms)
+  }
+}
 
 /**
  * What each party still owes per document, from its open items, one party at a time. A read that is refused or
@@ -468,9 +481,12 @@ export function settledBy(body: unknown): Array<{ docNo: string; date: string; a
  * last page (AutoCount's page size is not promised), so only an empty page ends it early. truncated: the last
  * page read was full, so there may be more.
  */
-export async function readPages(fetchPage: (page: number) => Promise<unknown[]>, max: number, pageSize = 100) {
+export async function readPages(
+  fetchPage: (page: number) => Promise<unknown[]>, max: number, pageSize = 100, pause?: () => Promise<void>,
+) {
   const rows: unknown[] = []
   for (let page = 1; page <= max; page++) {
+    if (page > 1 && pause) await pause()
     const data = await fetchPage(page)
     if (data.length === 0) return { rows, truncated: false }
     rows.push(...data)
@@ -750,11 +766,93 @@ export function canonical(docType: LedgerDocType, doc: unknown): Canon {
   return out
 }
 
-/** Hex SHA-256 of a live document's canonical form: what a change started from. */
-export async function fingerprint(docType: LedgerDocType, doc: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(canonical(docType, doc)))
+/**
+ * Keys AutoCount changes on a document without anyone changing it (what is still owed after a knock-off, when it was
+ * last touched, its payment status text). Left out of the fingerprint at any depth, whatever their letter case.
+ * documentStatus is not here: a quotation won or lost, or an order closed, is a change.
+ */
+export const VOLATILE_KEYS: readonly string[] = [
+  'lastModified', 'lastModifiedUserID', 'lastModifiedTime', 'lastUpdate', 'lastUpdated',
+  'outstandingAmount', 'outstanding', 'localOutstandingAmount', 'status', 'knockOffAmount', 'paidAmount',
+]
+
+const hasKey = (list: readonly string[], key: string) => list.some(k => k.toLowerCase() === key.toLowerCase())
+
+/** A value with object keys sorted and volatile keys left out, at every depth. */
+function stable(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(stable)
+  if (!isObj(v)) return v === undefined ? null : v
+  return Object.fromEntries(Object.keys(v).filter(k => !hasKey(VOLATILE_KEYS, k)).sort().map(k => [k, stable(v[k])]))
+}
+
+/**
+ * Hex SHA-256 of the whole live document (master, lines, payment methods), keys sorted, volatile keys left out:
+ * what a change started from. Any field, owned by our forms or not, changes it. `docType` is kept for the callers.
+ */
+export async function fingerprint(_docType: LedgerDocType, doc: unknown): Promise<string> {
+  const whole = { master: stable(field(doc, 'master')), details: stable(field(doc, 'details')), paymentDetails: stable(field(doc, 'paymentDetails')) }
+  const bytes = new TextEncoder().encode(JSON.stringify(whole))
   const hash = await crypto.subtle.digest('SHA-256', bytes)
   return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Keys removed from the master and the lines of a change before it is sent: computed fields AutoCount refuses on a
+ * PUT. Empty until a live test shows one (case ignored).
+ */
+export const PUT_DROP_KEYS: readonly string[] = []
+
+const objOf = (v: unknown): Obj => (isObj(v) ? v : {})
+const dropKeys = (o: Obj): Obj => Object.fromEntries(Object.entries(o).filter(([k]) => !hasKey(PUT_DROP_KEYS, k)))
+
+/** base with over laid on it; a key of over replaces base's key of any letter case. */
+function lay(base: Obj, over: Obj): Obj {
+  const out: Obj = { ...base }
+  for (const [k, v] of Object.entries(over)) {
+    for (const b of Object.keys(out)) if (b !== k && b.toLowerCase() === k.toLowerCase()) delete out[b]
+    out[k] = v
+  }
+  return out
+}
+
+/** Our lines over the live ones, one by one, when there are as many; otherwise our lines alone. */
+function layLines(live: unknown, ours: unknown): Obj[] {
+  const theirs = Array.isArray(live) ? live : []
+  const mine = (Array.isArray(ours) ? ours : []).map(objOf)
+  return (mine.length === theirs.length ? mine.map((l, i) => lay(objOf(theirs[i]), l)) : mine).map(dropKeys)
+}
+
+/**
+ * The body of a change (PUT): the live document with our fields laid over it, so what our forms do not own stays as
+ * AutoCount holds it. Master: live then ours. Lines and payment methods: line by line when their number is
+ * unchanged, else ours alone. PUT_DROP_KEYS are removed from the master and the lines. Pure.
+ */
+export function amendBody(live: unknown, ours: Obj): Obj {
+  const out: Obj = { ...ours, master: dropKeys(lay(objOf(field(live, 'master')), objOf(ours.master))), details: layLines(field(live, 'details'), ours.details) }
+  if ('paymentDetails' in ours) out.paymentDetails = layLines(field(live, 'paymentDetails'), ours.paymentDetails)
+  return out
+}
+
+const BLANK: Record<Kind, unknown> = { text: null, code: null, date: null, money: 0, qty: 0, bool: false }
+
+/** Write a blank for every owned field a row leaves out, so a change never keeps the live value by accident. */
+function fillRow(row: unknown, spec: ReadonlyArray<[string, Kind]>): Obj {
+  const out: Obj = { ...objOf(row) }
+  for (const [k, kind] of spec) if (field(out, k) === undefined) out[k] = BLANK[kind]
+  return out
+}
+
+/**
+ * A body with every field our forms own present (blank when the record left it out): laid over the live document,
+ * it can then only send what the approver saw. Its canonical form is unchanged.
+ */
+export function fillOwned(docType: LedgerDocType, body: Obj): Obj {
+  const spec = canonSpec(docType)
+  const out: Obj = { ...body, master: fillRow(body.master, spec.master), details: (Array.isArray(body.details) ? body.details : []).map(l => fillRow(l, spec.details)) }
+  if (spec.paymentDetails && 'paymentDetails' in body) {
+    out.paymentDetails = (Array.isArray(body.paymentDetails) ? body.paymentDetails : []).map(l => fillRow(l, spec.paymentDetails!))
+  }
+  return out
 }
 
 // ── Tax details (an AutoCount tax entity) ───────────────────────────────────
@@ -794,6 +892,10 @@ function checkTax(payload: Obj): string | null {
     if (text(v).length > max) return `The tax ${label} is over ${max} characters`
   }
   if (text(tax.stateCode) && !/^\d{2}$/.test(text(tax.stateCode))) return 'The tax state is not a state code'
+  // The link text is TIN:<tin>: a new TIN would be another entity, and other customers may link the old one.
+  if (isObj(payload.taxOriginal) && text(payload.taxOriginal.tin).toLowerCase() !== text(tax.tin).toLowerCase()) {
+    return 'The TIN of existing tax details cannot be changed here. Change it in AutoCount.'
+  }
   return null
 }
 
@@ -820,6 +922,16 @@ export function taxEntityMatching(rows: readonly unknown[], tax: unknown): unkno
   const tin = text(field(tax, 'tin')).toLowerCase()
   if (!tin) return undefined
   return rows.find(r => text(field(r, 'tin')).toLowerCase() === tin)
+}
+
+/**
+ * Labels of the tax fields where an entity (full record, any letter case) and these details differ, compared as
+ * they would be created (taxCreateBody): text trimmed, case ignored, blank and null alike.
+ */
+export function taxDifferences(entity: unknown, tax: unknown): string[] {
+  const mine = taxCreateBody(tax)
+  const same = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : v === null || v === undefined ? '' : String(v).toLowerCase())
+  return TAX_KEYS.filter(k => same(field(entity, k)) !== same(mine[k])).map(k => TAX_FIELDS[k].label)
 }
 
 /** A tax entity as created: our details, blanks as null, and the defaults AutoCount's own form uses. */

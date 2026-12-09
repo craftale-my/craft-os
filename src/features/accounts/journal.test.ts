@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, liveToJournal, toCents, toPayload,
+  emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, liveAmount, liveToJournal, toCents, toPayload,
   type JournalFormState,
 } from './journal'
 
@@ -163,5 +163,30 @@ describe('liveToJournal', () => {
     const f = liveToJournal(null, '2026-12-10')
     expect(f.docDate).toBe('2026-12-10')
     expect(f.lines).toHaveLength(2)
+  })
+})
+
+describe('liveAmount', () => {
+  it('keeps two decimals for a positive amount and whatever more it holds', () => {
+    expect(liveAmount(12.5)).toBe('12.50')
+    expect(liveAmount(3)).toBe('3.00')
+    expect(liveAmount(1.005)).toBe('1.005')
+  })
+  it('leaves nothing and zero blank', () => {
+    expect(liveAmount(null)).toBe('')
+    expect(liveAmount(0)).toBe('')
+    expect(liveAmount(-0)).toBe('')
+    expect(liveAmount('0.00')).toBe('')
+    expect(liveAmount('')).toBe('')
+    expect(liveAmount('abc')).toBe('')
+  })
+  it('keeps a negative amount as its decimal string, so a check can flag it', () => {
+    expect(liveAmount(-5)).toBe('-5.00')
+    expect(liveAmount(-0.125)).toBe('-0.125')
+    expect(liveAmount('-7.5')).toBe('-7.50')
+  })
+  it('reads a numeric string', () => {
+    expect(liveAmount('12.5')).toBe('12.50')
+    expect(liveAmount(' 4 ')).toBe('4.00')
   })
 })

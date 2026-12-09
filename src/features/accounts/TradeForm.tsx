@@ -159,7 +159,9 @@ function TradeForm({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
   }
 
   // A code that is not in the active list is kept as typed; Submit refuses it (tradeProblems), Save draft does not.
-  const stored = (): TradeFormState => ({ ...form, partyCode: form.partyCode.trim() })
+  // A change never touches the e-Invoice flag: it is the live document's, whatever the form holds.
+  const liveFlag = !!change && asRecord(loaded?.master).submitEInvoice === true
+  const stored = (): TradeFormState => ({ ...form, partyCode: form.partyCode.trim(), submitEInvoice: change ? liveFlag : form.submitEInvoice })
 
   const persist = async (f: TradeFormState) => (change
     ? saveDraft(changeSaveInput(draftId, { mode: change, today, record: toTradePayload(kind, f), before: loaded ?? {}, total: total / 100, partyCode: f.partyCode || null }))
@@ -311,7 +313,7 @@ function TradeForm({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
         </div>
         {w.eInvoice && (
           <label className="mt-4 flex items-center gap-2 text-sm text-brown-dark">
-            <input type="checkbox" className="h-4 w-4" disabled={!editable} checked={form.submitEInvoice} onChange={e => set({ submitEInvoice: e.target.checked })} />
+            <input type="checkbox" className="h-4 w-4" disabled={!editable || !!change} checked={change ? liveFlag : form.submitEInvoice} onChange={e => set({ submitEInvoice: e.target.checked })} />
             Submit e-Invoice to LHDN through AutoCount
           </label>
         )}

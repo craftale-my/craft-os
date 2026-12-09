@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { AcDraft } from './types'
 
 const api = vi.hoisted(() => ({
@@ -234,6 +234,27 @@ describe('CashFormPage', () => {
     type('Date', '2026-12-08')
     await waitFor(() => expect(api.fetchOpenItems).toHaveBeenCalledTimes(2))
     expect((screen.getByLabelText('Pay I-000001') as HTMLInputElement).value).toBe('40')
+  })
+
+  it('also fills the first payment method\'s amount', async () => {
+    show('/accounts/receipts/new?party=300-T001&settle=I-000001')
+    await waitFor(() => expect((screen.getByLabelText('Payment method 1 amount') as HTMLInputElement).value).toBe('100.00'))
+  })
+
+  it('prefills again when the settle link changes without leaving the page', async () => {
+    api.fetchOpenItems.mockResolvedValue([
+      { docNo: 'I-000001', docType: 'IV', docDate: '2026-12-01', amount: 100, outstanding: 100, side: 'debit' },
+      { docNo: 'I-000002', docType: 'IV', docDate: '2026-12-02', amount: 60, outstanding: 60, side: 'debit' },
+    ])
+    render(
+      <MemoryRouter initialEntries={['/accounts/receipts/new?party=300-T001&settle=I-000001']}>
+        <Link to="/accounts/receipts/new?party=300-T001&settle=I-000002">next</Link>
+        <Routes><Route path="/accounts/receipts/new" element={<CashFormPage kind="receipt" />} /></Routes>
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect((screen.getByLabelText('Pay I-000001') as HTMLInputElement).value).toBe('100.00'))
+    fireEvent.click(screen.getByText('next'))
+    await waitFor(() => expect((screen.getByLabelText('Pay I-000002') as HTMLInputElement).value).toBe('60.00'))
   })
 
   it('does nothing for a settle number AutoCount does not list, or without a party', async () => {

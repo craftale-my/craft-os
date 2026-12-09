@@ -67,6 +67,21 @@ describe('StatementPage', () => {
     api.fetchStatement.mockResolvedValue({ ...ANSWER, truncated: true })
     show('customer')
     expect(await screen.findByText('This period has more documents than can be read at once; choose a shorter period.')).toBeTruthy()
+    expect(screen.queryByText('Balance brought forward')).toBeNull()
+    expect(screen.queryByTestId('closing')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Print' })).toBeNull()
+  })
+
+  it('reads a negative closing balance as credit, with the amount unsigned', async () => {
+    api.fetchStatement.mockResolvedValue({ ...ANSWER, closing: -20 })
+    show('customer')
+    await screen.findByText('Balance brought forward')
+    expect(screen.getByTestId('closing').textContent).toBe('20.00')
+    expect(screen.getByTestId('closing').closest('tr')?.textContent).toContain('In credit')
+    cleanup()
+    show('supplier', '400-T001')
+    await screen.findByText('Balance brought forward')
+    expect(screen.getByTestId('closing').closest('tr')?.textContent).toContain('Paid in advance')
   })
 
   it('shows the function\'s refusal', async () => {

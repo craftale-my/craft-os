@@ -126,8 +126,12 @@ export function liveToJournal(doc: unknown, today: string): JournalFormState {
   }
 }
 
-/** A live amount as the form types it: two decimals, or whatever it holds when it has more (the checks then flag it). */
-export function liveAmount(n: number | null): string {
-  if (n === null || !(n > 0)) return ''
+/**
+ * A live amount as the form types it: two decimals, or whatever it holds when it has more (the checks then flag it).
+ * Zero and nothing are blank; a negative stays, so the checks can flag it rather than the form hiding it.
+ */
+export function liveAmount(v: number | string | null): string {
+  const n = typeof v === 'string' ? (v.trim() === '' ? NaN : Number(v)) : v
+  if (n === null || !Number.isFinite(n) || n === 0) return ''
   return Math.abs(n * 100 - Math.round(n * 100)) < 1e-6 ? n.toFixed(2) : String(n)
 }

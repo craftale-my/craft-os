@@ -39,6 +39,8 @@ function PartyForm({ side }: { side: PartySide }) {
   const [tax, setTax] = useState<TaxFormState | null>(null)
   const [taxOriginal, setTaxOriginal] = useState<TaxFormState | null>(null)
   const [taxOpen, setTaxOpen] = useState(false)
+  // What was typed before the switch went off, so turning it back on does not lose it.
+  const [taxKept, setTaxKept] = useState<TaxFormState | null>(null)
   const [terms, setTerms] = useState<MasterRow[]>([])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
@@ -63,7 +65,7 @@ function PartyForm({ side }: { side: PartySide }) {
           else {
             const loaded = fromPartyPayload(existing.payload)
             setDraft(existing); setMode(loaded.mode); setForm(loaded.form); setOriginal(loaded.original)
-            setTax(loaded.tax); setTaxOriginal(loaded.taxOriginal); setTaxOpen(!!loaded.tax)
+            setTax(loaded.tax ?? loaded.taxOriginal); setTaxOriginal(loaded.taxOriginal); setTaxOpen(!!loaded.tax)
           }
         } else if (live) {
           setForm(partyFromRecord(live.record)); setOriginal(partyFromRecord(live.record))
@@ -85,7 +87,7 @@ function PartyForm({ side }: { side: PartySide }) {
 
   const save = async (thenSubmit: boolean) => {
     setError(null)
-    const found = thenSubmit ? partyProblems(form, tax) : []
+    const found = thenSubmit ? partyProblems(form, tax, taxOriginal) : []
     setProblems(found)
     if (found.length) return
     setBusy(true)
@@ -116,7 +118,7 @@ function PartyForm({ side }: { side: PartySide }) {
   const taxText = (key: keyof TaxFormState, label: string) => (
     <div>
       <label className={LABEL} htmlFor={`pt-${key}`}>{label}</label>
-      <input id={`pt-${key}`} className={INPUT} disabled={!editable} value={tax ? tax[key] : ''} onChange={e => setTaxField({ [key]: e.target.value } as Partial<TaxFormState>)} />
+      <input id={`pt-${key}`} className={INPUT} disabled={!editable} readOnly={key === 'tin' && !!taxOriginal?.tin.trim()} value={tax ? tax[key] : ''} onChange={e => setTaxField({ [key]: e.target.value } as Partial<TaxFormState>)} />
     </div>
   )
 
@@ -171,17 +173,26 @@ function PartyForm({ side }: { side: PartySide }) {
           </Card>
 
           <Card className="mb-4">
-            <button type="button" aria-expanded={taxOpen} className="flex w-full items-center justify-between text-left text-sm font-medium text-brown-dark" onClick={() => setTaxOpen(o => !o)}>
-              <span>Tax details (for e-Invoice)</span>
-              <span aria-hidden className="text-xs text-brown-muted">{taxOpen ? 'Hide' : tax ? 'Show' : 'Add'}</span>
-            </button>
-            {taxOpen && (
+            {taxOriginal ? (
+              <p className="text-sm font-medium text-brown-dark">Tax details (for e-Invoice)</p>
+            ) : (
+              <button type="button" aria-expanded={taxOpen} className="flex w-full items-center justify-between text-left text-sm font-medium text-brown-dark" onClick={() => setTaxOpen(o => !o)}>
+                <span>Tax details (for e-Invoice)</span>
+                <span aria-hidden className="text-xs text-brown-muted">{taxOpen ? 'Hide' : tax ? 'Show' : 'Add'}</span>
+              </button>
+            )}
+            {(taxOpen || !!taxOriginal) && (
               <div className="mt-4">
-                <label className="flex items-center gap-2 text-sm text-brown-dark">
-                  <input type="checkbox" className="h-4 w-4" disabled={!editable} checked={!!tax}
-                    onChange={e => setTax(e.target.checked ? (taxOriginal ?? emptyTax(form.companyName.trim())) : null)} />
-                  {`This ${w.one} has tax details`}
-                </label>
+                {!taxOriginal && (
+                  <label className="flex items-center gap-2 text-sm text-brown-dark">
+                    <input type="checkbox" className="h-4 w-4" disabled={!editable} checked={!!tax}
+                      onChange={e => {
+                        if (e.target.checked) setTax(taxKept ?? emptyTax(form.companyName.trim()))
+                        else { setTaxKept(tax); setTax(null) }
+                      }} />
+                    {`This ${w.one} has tax details`}
+                  </label>
+                )}
                 {tax && (
                   <>
                     <div className="grid gap-4 sm:grid-cols-3 mt-4">

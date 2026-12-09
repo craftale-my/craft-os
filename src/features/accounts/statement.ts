@@ -69,3 +69,9 @@ export const printStatementPath = (side: PartySide, code: string, from: string, 
 export const statementDocPath = (docType: string, docNo: string): string | null => (isLedgerType(docType) ? viewPath(docType, docNo) : null)
 
 export const TRUNCATED_NOTE = 'This period has more documents than can be read at once; choose a shorter period.'
+
+/** The closing line of a statement: a negative balance is credit held, so it is named and shown without a sign. */
+export function closingWords(side: PartySide, closing: number): { label: string; cents: number } {
+  if (closing < 0) return { label: side === 'customer' ? 'In credit' : 'Paid in advance', cents: -closing }
+  return { label: side === 'customer' ? 'Balance due' : 'Balance we owe', cents: closing }
+}

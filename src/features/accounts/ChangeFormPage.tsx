@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { ButtonLink, Card, PageHeader } from '../../shared/components/ui'
 import { fetchDocument, fetchDraft } from './accountsApi'
-import { asRecord, targetOf, type ChangeMode, type ChangeTarget } from './change'
+import { asRecord, changeRefusal, targetOf, type ChangeMode, type ChangeTarget } from './change'
 import CashFormPage from './CashForm'
 import { DiscardButton } from './DiscardButton'
 import { TYPE_LABEL, isChangeable } from './docs'
@@ -15,6 +15,7 @@ import type { AcDraft } from './types'
 import { enteredHere, toViewModel } from './view'
 
 const LIST = '/accounts/changes'
+const NEW = '/accounts/changes/new'
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export default function ChangeFormPage() {
@@ -24,7 +25,7 @@ export default function ChangeFormPage() {
   return <ChangeLoader key={`${id ?? 'new'}/${params.get('type') ?? ''}/${params.get('no') ?? ''}`} />
 }
 
-type State = { kind: 'loading' } | { kind: 'error'; text: string; draft: AcDraft | null } | { kind: 'ready'; mode: ChangeMode }
+type State = { kind: 'loading' } | { kind: 'error'; text: string; draft: AcDraft | null; again?: string } | { kind: 'ready'; mode: ChangeMode }
 
 /** Finds what is being changed, reads it live, and hands the right form its change mode. */
 function ChangeLoader() {
@@ -37,7 +38,7 @@ function ChangeLoader() {
 
   useEffect(() => {
     let alive = true
-    const fail = (text: string, draft: AcDraft | null = null) => { if (alive) setState({ kind: 'error', text, draft }) }
+    const fail = (text: string, draft: AcDraft | null = null, again?: string) => { if (alive) setState({ kind: 'error', text, draft, again }) }
     ;(async () => {
       let draft: AcDraft | null = null
       let target: ChangeTarget | null = null
@@ -74,10 +75,17 @@ function ChangeLoader() {
         if (!enteredHere(vm) && (!draft || canEdit(draft, staff?.id))) {
           return fail(`${target.docNo} was not entered in Craft OS. Change it in AutoCount.`, draft)
         }
-        const master = asRecord(live.master)
-        if (!draft && master.inclusiveTax === true) return fail(`${target.docNo} has tax-inclusive prices, which cannot be changed here yet.`)
+        const editable = !draft || canEdit(draft, staff?.id)
+        const refusal = changeRefusal(target.docNo, live, !!draft)
+        if (refusal && editable) return fail(refusal, draft)
       }
+      if (!draft && !fresh) return fail('This document cannot be changed right now. Try again.')
       const stored = draft ? asRecord(draft.payload) : null
+      // The document moved on after the change was entered: its before no longer describes it.
+      if (draft && live && fresh && canEdit(draft, staff?.id) && stored?.basis !== fresh) {
+        const again = `${NEW}?type=${encodeURIComponent(target.docType)}&no=${encodeURIComponent(target.docNo)}`
+        return fail(`${target.docNo} changed in AutoCount after this change was entered. Discard this change and start again.`, draft, again)
+      }
       setState({
         kind: 'ready',
         mode: {
@@ -98,7 +106,12 @@ function ChangeLoader() {
         <PageHeader eyebrow="Accounts" title="Change" subtitle="Nothing changes in AutoCount until someone else approves it"
           actions={<ButtonLink to={LIST} variant="ghost">Back</ButtonLink>} />
         <Card className="mb-4 border border-bad/25"><p role="alert" className="text-sm text-bad">{state.text}</p></Card>
-        {state.draft && <div className="flex justify-end"><DiscardButton draft={state.draft} backTo={LIST} /></div>}
+        {state.draft && (
+          <div className="flex justify-end gap-2">
+            {state.again && <ButtonLink to={state.again} variant="secondary">Start again</ButtonLink>}
+            <DiscardButton draft={state.draft} backTo={LIST} />
+          </div>
+        )}
       </div>
     )
   }

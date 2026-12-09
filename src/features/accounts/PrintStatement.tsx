@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom'
 import { fetchCompanyProfile, fetchParty, fetchStatement, type PartySide } from './accountsApi'
 import { formatCents } from './journal'
 import { companyOf, partyAddressOf, printDate, type PrintModel } from './print'
-import { TRUNCATED_NOTE, periodProblem, toStatementModel, type StatementModel } from './statement'
+import { TRUNCATED_NOTE, closingWords, periodProblem, toStatementModel, type StatementModel } from './statement'
 import { TYPE_LABEL } from './docs'
 
 // Same page rules as the document print page: only the sheet reaches paper.
@@ -60,6 +60,8 @@ function Sheet({ side, code, from, to }: { side: PartySide; code: string; from: 
   if (error) return <p className="p-6 text-sm text-bad">{error}</p>
   if (!model || !company) return <p className="p-6 text-sm text-brown-muted">Loading…</p>
 
+  if (model.truncated) return <p className="p-6 text-sm text-bad">{TRUNCATED_NOTE}</p>
+  const closing = closingWords(side, model.closing)
   const cell = 'py-1.5 px-2 align-top'
   return (
     <div className="print-page min-h-screen bg-neutral-200 p-4 sm:p-8">
@@ -117,10 +119,9 @@ function Sheet({ side, code, from, to }: { side: PartySide; code: string; from: 
           </tfoot>
         </table>
 
-        {model.truncated && <p className="mt-3 text-xs font-bold">{TRUNCATED_NOTE}</p>}
         <div className="mt-6 flex justify-end">
           <div className="w-72 border-t border-black pt-1 font-bold flex justify-between">
-            <span>{side === 'customer' ? 'Balance due' : 'Balance we owe'}</span><span>{`RM ${formatCents(model.closing)}`}</span>
+            <span>{closing.label}</span><span>{`RM ${formatCents(closing.cents)}`}</span>
           </div>
         </div>
         <p className="mt-10 text-center text-[11px] text-neutral-500">This is a computer-generated document.</p>

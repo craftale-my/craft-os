@@ -37,6 +37,21 @@ const PARTY_FIELDS: [string, string][] = [
   ['phone1', 'Phone'], ['emailAddress', 'Email'], ['attention', 'Attention'], ['creditTerm', 'Credit term'],
 ]
 
+const TAX_FIELDS: [string, string][] = [
+  ['name', 'Tax name'], ['tin', 'TIN'], ['businessRegistrationNumber', 'Business registration no.'], ['sstRegistrationNumber', 'SST no.'],
+  ['identityType', 'Identity type'], ['identityNo', 'Identity no.'], ['address', 'Tax address'], ['postCode', 'Post code'], ['city', 'City'],
+  ['stateCode', 'State'], ['countryCode', 'Country'], ['phone', 'Tax phone'], ['emailAddress', 'Tax email'],
+]
+
+/** The tax lines of a customer or supplier draft: every filled field on a new one, only what changed beside the original. */
+function taxLines(tax: unknown, original: unknown): string[] {
+  if (tax === null || typeof tax !== 'object') return []
+  const t = tax as Row
+  if (original === null || typeof original !== 'object') return TAX_FIELDS.filter(([k]) => text(t[k])).map(([k, label]) => `${label}: ${text(t[k])}`)
+  const o = original as Row
+  return TAX_FIELDS.filter(([k]) => text(t[k]) !== text(o[k])).map(([k, label]) => `${label}: ${text(o[k]) || '(none)'} → ${text(t[k]) || '(none)'}`)
+}
+
 /** Everything in a draft that will be posted, for the person approving it. */
 export function DraftSummary({ d }: { d: AcDraft }) {
   const master = (d.payload.master ?? {}) as Row
@@ -96,6 +111,7 @@ export function DraftSummary({ d }: { d: AcDraft }) {
   if (d.doc_type === 'customer' || d.doc_type === 'supplier') {
     const record = (d.payload.record ?? {}) as Row
     const what = d.doc_type
+    const tax = taxLines(d.payload.tax, d.payload.taxOriginal)
     return (
       <div className="mt-3">
         <p className="text-sm font-medium text-brown-dark">{d.payload.mode === 'edit' ? `Change ${what}` : `New ${what}`}</p>
@@ -113,6 +129,12 @@ export function DraftSummary({ d }: { d: AcDraft }) {
             </tr>
           )}
         </tbody></table>
+        {tax.length > 0 && (
+          <div className="mt-3">
+            <p className="text-xs font-medium text-brown-muted mb-1">Tax details</p>
+            <ul className="text-sm text-brown-dark space-y-0.5">{tax.map(l => <li key={l}>{l}</li>)}</ul>
+          </div>
+        )}
       </div>
     )
   }

@@ -151,11 +151,27 @@ describe('tax details', () => {
       'Tax details: the identity no. is over 30 characters', 'Tax details: the address is over 200 characters',
       'Tax details: the post code is over 10 characters', 'Tax details: the city is over 50 characters',
       'Tax details: the state is over 50 characters', 'Tax details: the country is over 3 characters',
-      'Tax details: the phone is over 25 characters', 'Tax details: the email is over 255 characters',
+      'Tax details: the phone is over 25 characters', 'Tax details: the email is over 255 characters', 'Tax details: pick a state',
     ])
   })
 
-  it('adds tax to the payload only when there are tax details, and taxOriginal whenever some were loaded', () => {
+  it('wants a two-digit state, or none', () => {
+    expect(taxProblems(tax({ stateCode: '' }))).toEqual([])
+    expect(taxProblems(tax({ stateCode: '10' }))).toEqual([])
+    expect(taxProblems(tax({ stateCode: 'Selangor' }))).toEqual(['Tax details: pick a state'])
+    expect(taxProblems(tax({ stateCode: '1' }))).toEqual(['Tax details: pick a state'])
+    expect(taxProblems(tax({ stateCode: '100' }))).toEqual(['Tax details: pick a state'])
+  })
+
+  it('refuses a changed TIN on existing tax details, and allows one when none was there', () => {
+    expect(taxProblems(tax({ tin: 'C999' }), tax({ tin: 'C123' }))).toEqual(['Tax details: the TIN of existing tax details cannot be changed here'])
+    expect(taxProblems(tax({ tin: ' C123 ' }), tax({ tin: 'C123' }))).toEqual([])
+    expect(taxProblems(tax({ tin: 'C999' }), tax({ tin: '' }))).toEqual([])
+    expect(taxProblems(tax({ tin: 'C999' }), null)).toEqual([])
+    expect(partyProblems(ok(), tax({ tin: 'C999' }), tax({ tin: 'C123' }))).toEqual(['Tax details: the TIN of existing tax details cannot be changed here'])
+  })
+
+  it('adds tax to the payload only when there are tax details, and taxOriginal only beside it', () => {
     const f = ok()
     expect(toPartyPayload('create', f)).not.toHaveProperty('tax')
     const t = tax({ tin: ' C1 ' })
@@ -168,7 +184,7 @@ describe('tax details', () => {
     expect(edited.taxOriginal).toEqual({ ...orig })
     const off = toPartyPayload('edit', f, f, { tax: null, taxOriginal: orig })
     expect(off).not.toHaveProperty('tax')
-    expect(off.taxOriginal).toEqual({ ...orig })
+    expect(off).not.toHaveProperty('taxOriginal')
   })
 
   it('round-trips tax through a stored payload', () => {

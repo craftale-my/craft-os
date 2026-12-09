@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { toDashboardModel } from './dashboard'
+import { asOfTime, toDashboardModel } from './dashboard'
 
 const ANSWER = {
   asOf: '2026-12-10',
@@ -27,9 +27,28 @@ describe('toDashboardModel', () => {
     expect(none.sales.bars[0].pct).toBe(0)
   })
 
+  it('reads the truncated flag of sales and quotations, missing as false', () => {
+    const m = toDashboardModel(ANSWER)
+    expect(m.salesTruncated).toBe(false)
+    expect(m.quotationsTruncated).toBe(false)
+    const t = toDashboardModel({ ...ANSWER, sales: { ...ANSWER.sales, truncated: true }, quotations: { ...ANSWER.quotations, truncated: true } })
+    expect(t.salesTruncated).toBe(true)
+    expect(t.quotationsTruncated).toBe(true)
+  })
+
   it('is tolerant of a thin answer', () => {
     const m = toDashboardModel({} as never)
     expect(m.sales).toEqual({ total: 0, bars: [] })
     expect(m.quotations.pending).toEqual({ count: 0, total: 0 })
+  })
+})
+
+describe('asOfTime', () => {
+  it('gives local HH:mm for a timestamp and nothing for a bare date or rubbish', () => {
+    expect(asOfTime(new Date(2026, 11, 10, 9, 5).toISOString())).toBe('09:05')
+    expect(asOfTime(new Date(2026, 11, 10, 23, 59).toISOString())).toBe('23:59')
+    expect(asOfTime('2026-12-10')).toBe('')
+    expect(asOfTime('')).toBe('')
+    expect(asOfTime('2026-12-10Tnope')).toBe('')
   })
 })

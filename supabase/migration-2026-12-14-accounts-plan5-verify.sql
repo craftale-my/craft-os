@@ -1,6 +1,7 @@
 -- ============================================================================
 -- VERIFY accounts plan 5 (2026-12-14): a change to a posted document. Runs in one transaction and rolls back: leaves
 -- no data. Any failed check raises 'VERIFY FAIL: …'. Needs 1 active owner and 2 active staff (dev has them).
+-- Section 11 replaces ac_stamp_amended inside the transaction; the rollback restores it.
 -- Run the Plan 1–4 verifies too (migration-2026-12-09/10/11/12-…-verify.sql): they must still pass.
 -- ============================================================================
 begin;
@@ -272,6 +273,81 @@ set local role authenticated;
 select pg_temp.expect_error($q$select ac_approve('eeeeee10-eeee-4eee-8eee-eeeeeeeeeeee')$q$,
   'You need Approve accounting documents to do this.', '8 an entry-only user approving a change');
 reset role;
+
+-- ---- 9. a purchase invoice change keeps its own bill number but cannot take another's (A7) ------
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_save_draft('eeeeee20-eeee-4eee-8eee-eeeeeeeeeeee', 'purchase_invoice',
+  '{"master":{"docDate":"2026-12-10","creditorCode":"400-T001","supplierInvoiceNo":"B-VERIFY-5","description":"bill 5"},"details":[]}',
+  null, null, null, null);
+select ac_save_draft('eeeeee21-eeee-4eee-8eee-eeeeeeeeeeee', 'purchase_invoice',
+  '{"master":{"docDate":"2026-12-10","creditorCode":"400-T001","supplierInvoiceNo":"B-VERIFY-6","description":"bill 6"},"details":[]}',
+  null, null, null, null);
+reset role;
+select pg_temp.through('eeeeee20-eeee-4eee-8eee-eeeeeeeeeeee');
+select pg_temp.post('eeeeee20-eeee-4eee-8eee-eeeeeeeeeeee', 'posted', 'PI-VERIFY-5');
+select pg_temp.through('eeeeee21-eeee-4eee-8eee-eeeeeeeeeeee');
+select pg_temp.post('eeeeee21-eeee-4eee-8eee-eeeeeeeeeeee', 'posted', 'PI-VERIFY-6');
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_save_draft('eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee', 'amend',
+  '{"target":{"docType":"purchase_invoice","docNo":"pi-verify-5"},"basis":"b","docDate":"2026-12-14",
+    "record":{"master":{"docDate":"2026-12-10","creditorCode":"400-T001","supplierInvoiceNo":" b-verify-5 ","description":"bill 5 changed"},
+              "details":[]}}', null, '400-T001', 0, null);
+select pg_temp.expect_error($q$select ac_save_draft('eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee', 'amend',
+  '{"target":{"docType":"purchase_invoice","docNo":"pi-verify-5"},"basis":"b","docDate":"2026-12-14",
+    "record":{"master":{"docDate":"2026-12-10","creditorCode":" 400-t001 ","supplierInvoiceNo":" b-verify-6 ","description":"bill 5 changed"},
+              "details":[]}}', null, '400-T001', 0, null)$q$,
+  'Bill b-verify-6 from this supplier is already entered in Craft OS.', '9 a change taking another bill number of the supplier');
+reset role;
+
+-- ---- 10. a retried change waits for the guards it skipped while it was failed (A6) --------------
+select pg_temp.through('eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee');
+select pg_temp.post('eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee', 'failed_auth', null);
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_save_draft('eeeeee23-eeee-4eee-8eee-eeeeeeeeeeee', 'amend',
+  '{"target":{"docType":"purchase_invoice","docNo":"PI-VERIFY-5"},"basis":"b","docDate":"2026-12-14","record":{}}', null, null, 0, null);
+reset role;
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+select pg_temp.expect_error($q$select ac_retry('eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee')$q$,
+  'A change to pi-verify-5 is already waiting in Craft OS.', '10 a retry of a change while another change waits');
+reset role;
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_discard('eeeeee23-eeee-4eee-8eee-eeeeeeeeeeee');
+reset role;
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+select ac_retry('eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee');
+reset role;
+do $$ begin
+  if (select status from ac_drafts where id = 'eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee') <> 'approved' then
+    raise exception 'VERIFY FAIL: 10 the retried change is not approved';
+  end if;
+end $$;
+
+-- ---- 11. a stamp that fails is logged and the change still posts (M1) ---------------------------
+-- The stamp is broken on purpose inside this transaction only: the rollback below restores it.
+create or replace function ac_stamp_amended(p_amend uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  raise exception 'verify: stamp broken';
+end $$;
+select pg_temp.post('eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee', 'posted', 'PI-VERIFY-5');
+do $$ begin
+  if (select status from ac_drafts where id = 'eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee') <> 'posted' then
+    raise exception 'VERIFY FAIL: 11 a change whose stamp failed did not post';
+  end if;
+  if not exists (select 1 from ac_events where draft_id = 'eeeeee22-eeee-4eee-8eee-eeeeeeeeeeee' and action = 'stamp_failed'
+                                        and detail ->> 'error' like '%verify: stamp broken%') then
+    raise exception 'VERIFY FAIL: 11 no stamp_failed event';
+  end if;
+  if (select amended_at from ac_drafts where id = 'eeeeee20-eeee-4eee-8eee-eeeeeeeeeeee') is not null then
+    raise exception 'VERIFY FAIL: 11 the original was stamped by a broken stamp';
+  end if;
+end $$;
 
 rollback;
 select 'VERIFY accounts plan 5 OK' as result;

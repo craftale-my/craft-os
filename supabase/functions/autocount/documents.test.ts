@@ -808,7 +808,8 @@ describe('readOpenItems', () => {
 
 // ── Plan 5: change a posted document, tax details ───────────────────────────
 import {
-  AMENDABLE, TAX_KEYS, amendTarget, canonical, fingerprint, linksToTaxEntity, taxCreateBody, taxEntityLink, taxEntityMatching,
+  AMENDABLE, PUT_DROP_KEYS, TAX_KEYS, VOLATILE_KEYS, amendBody, amendTarget, canonical, fillOwned, fingerprint, linksToTaxEntity, pacer,
+  taxCreateBody, taxDifferences, taxEntityLink, taxEntityMatching,
 } from './documents.ts'
 
 const tradeRecord = (over: Record<string, unknown> = {}, lines?: unknown[]) => ({
@@ -922,13 +923,95 @@ describe('canonical', () => {
 })
 
 describe('fingerprint', () => {
-  it('is the hex SHA-256 of the canonical JSON: equal for equal documents, different otherwise', async () => {
+  it('is a hex SHA-256 of the whole live document: any field, owned or not, changes it', async () => {
     const a = await fingerprint('invoice', liveInvoice())
     expect(a).toMatch(/^[0-9a-f]{64}$/)
-    expect(await fingerprint('invoice', liveInvoice({ docNo: 'other', netTotal: 5 }))).toBe(a)
-    expect(await fingerprint('invoice', liveInvoice({ description: 'Changed' }))).not.toBe(a)
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(canonical('invoice', liveInvoice()))))
-    expect(a).toBe([...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''))
+    expect(await fingerprint('invoice', liveInvoice())).toBe(a)
+    for (const over of [{ description: 'Changed' }, { netTotal: 5 }, { docNo: 'other' }, { agent: 'X' }, { documentStatus: 1 }]) {
+      expect(await fingerprint('invoice', liveInvoice(over))).not.toBe(a)
+    }
+    expect(await fingerprint('invoice', liveInvoice({}, [{ ...liveInvoice().details[0], subTotal: 90 }]))).not.toBe(a)
+    expect(await fingerprint('receipt', { master: { docNo: 'OR-1' }, details: [], paymentDetails: [{ paymentBy: 'a' }] }))
+      .not.toBe(await fingerprint('receipt', { master: { docNo: 'OR-1' }, details: [], paymentDetails: [{ paymentBy: 'b' }] }))
+  })
+
+  it('ignores key order and the keys AutoCount changes by itself, whatever their case', async () => {
+    const a = await fingerprint('invoice', liveInvoice())
+    const m = liveInvoice().master
+    const reordered = { master: Object.fromEntries(Object.entries(m).reverse()), details: liveInvoice().details }
+    expect(await fingerprint('invoice', reordered)).toBe(a)
+    expect(VOLATILE_KEYS).toEqual(expect.arrayContaining(['lastModified', 'lastModifiedUserID', 'lastUpdate', 'outstandingAmount', 'outstanding']))
+    const noisy = liveInvoice({ LastModified: '2026-12-14T01:00:00', lastmodifieduserid: 'u', LastUpdate: 9, OutstandingAmount: 3, outstanding: 1, status: 'Partial Payment' })
+    expect(await fingerprint('invoice', noisy)).toBe(a)
+    expect(await fingerprint('invoice', liveInvoice({}, [{ ...liveInvoice().details[0], lastModified: 'x' }]))).toBe(a)
+  })
+})
+
+describe('amendBody', () => {
+  const live = {
+    master: { docNo: 'I-1', ref: 'CO-1', description: 'Old', agent: 'A1', submitEInvoice: true, NetTotal: 91 },
+    details: [{ accNo: '500', description: 'a', qty: 1, subTotal: 1, classificationCode: '022' }, { accNo: '501', description: 'b', qty: 1 }],
+    paymentDetails: [{ paymentMethod: 'CASH', paymentAmt: 2, paymentBy: 'x' }],
+    extra: 'not sent',
+  }
+  it('lays our fields over the live document, master and lines alike, keeping what we do not own', () => {
+    const ours = {
+      master: { docNo: 'I-1', ref: 'CO-1', description: 'New' }, details: [{ description: 'A', qty: 2 }, { description: 'B', qty: 3 }],
+      paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 5 }], autoFillOption: { taxCode: false }, saveApprove: null,
+    }
+    expect(amendBody(live, ours)).toEqual({
+      master: { docNo: 'I-1', ref: 'CO-1', description: 'New', agent: 'A1', submitEInvoice: true, NetTotal: 91 },
+      details: [
+        { accNo: '500', description: 'A', qty: 2, subTotal: 1, classificationCode: '022' },
+        { accNo: '501', description: 'B', qty: 3 },
+      ],
+      paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 5, paymentBy: 'x' }],
+      autoFillOption: { taxCode: false }, saveApprove: null,
+    })
+  })
+  it('sends our lines alone when their number differs from the live document\'s', () => {
+    const got = amendBody(live, { master: {}, details: [{ description: 'only' }], paymentDetails: [{ paymentMethod: 'A' }, { paymentMethod: 'B' }] })
+    expect(got.details).toEqual([{ description: 'only' }])
+    expect(got.paymentDetails).toEqual([{ paymentMethod: 'A' }, { paymentMethod: 'B' }])
+  })
+  it('replaces a live key in another letter case, and leaves paymentDetails out when we send none', () => {
+    const got = amendBody({ Master: { Description: 'Old', Note: 'n' }, Details: [] }, { master: { description: 'New' }, details: [] })
+    expect(got).toEqual({ master: { description: 'New', Note: 'n' }, details: [] })
+  })
+  it('drops the keys AutoCount refuses on a change (none yet)', () => {
+    expect(PUT_DROP_KEYS).toEqual([])
+  })
+})
+
+describe('fillOwned', () => {
+  it('writes every field our form owns, blank when the record leaves it out, so the live value never stays by accident', () => {
+    const j = fillOwned('journal', { master: { docDate: '2026-12-09' }, details: [{ accNo: '100', dr: 5 }] })
+    expect(j).toEqual({
+      master: { docDate: '2026-12-09', journalType: null, description: null, note: null },
+      details: [{ accNo: '100', dr: 5, description: null, cr: 0, taxCode: null, deptNo: null }],
+    })
+    const r = fillOwned('receipt', { master: {}, details: [], paymentDetails: [{ paymentMethod: 'CASH' }] }) as { paymentDetails: unknown[] }
+    expect(r.paymentDetails).toEqual([{ paymentMethod: 'CASH', chequeNo: null, paymentAmt: 0, bankCharge: 0 }])
+    expect((fillOwned('invoice', { master: {}, details: [] }) as { master: Record<string, unknown> }).master.inclusiveTax).toBe(false)
+  })
+  it('keeps the same canonical form', () => {
+    const body = withPushRef('invoice', tradeRecord(), 'CO-x')
+    expect(canonical('invoice', fillOwned('invoice', body))).toEqual(canonical('invoice', body))
+  })
+})
+
+describe('readPages pacing', () => {
+  it('runs the pause before every page after the first', async () => {
+    const pause = vi.fn(async () => {})
+    const pages = [[1], [2], []]
+    await readPages(async (p) => pages[p - 1], 5, 100, pause)
+    expect(pause).toHaveBeenCalledTimes(2)
+  })
+  it('a pacer lets its first call through and pauses every later one', async () => {
+    const sleep = vi.fn(async () => {})
+    const pace = pacer(sleep)
+    await pace(); await pace(); await pace()
+    expect(sleep.mock.calls).toEqual([[150], [150]])
   })
 })
 
@@ -1011,6 +1094,30 @@ describe('checkPayload (party tax details)', () => {
       expect(checkPayload('customer', partyPayload({ tax: tax({ [k]: 'x'.repeat(n + 1) }) }))).toBe(`The tax ${label} is over ${n} characters`)
     }
     expect(checkPayload('customer', partyPayload({ tax: tax({ tin: 5 }) }))).toBe('The tax TIN is not text')
+  })
+})
+
+describe('checkPayload (tax details of a linked entity)', () => {
+  it('refuses a TIN change on tax details already linked; case and spaces are no change', () => {
+    expect(checkPayload('customer', partyPayload({ mode: 'edit', original: {}, tax: tax({ tin: 'C999' }), taxOriginal: tax() })))
+      .toBe('The TIN of existing tax details cannot be changed here. Change it in AutoCount.')
+    expect(checkPayload('customer', partyPayload({ mode: 'edit', original: {}, tax: tax({ tin: ' c1234567890 ' }), taxOriginal: tax() }))).toBeNull()
+  })
+  it('takes the original tax details without new ones as "leave the link alone"', () => {
+    expect(checkPayload('customer', partyPayload({ mode: 'edit', original: {}, taxOriginal: tax() }))).toBeNull()
+  })
+})
+
+describe('taxDifferences', () => {
+  const entity = { TaxEntityId: 7, Name: 'ALPHA SDN BHD ', TIN: 'C1234567890', BusinessRegistrationNumber: '201901000001', SSTRegistrationNumber: null,
+    IdentityType: 'brn', IdentityNo: '201901000001', Address: '1 Jalan Satu', PostCode: '50000', City: 'Kuala Lumpur', StateCode: '14',
+    CountryCode: 'MYS', Phone: '03-1234', EmailAddress: 'A@alpha.test', Classification: 'B' }
+  it('finds none when only case, spaces and blank-against-null differ', () => {
+    expect(taxDifferences(entity, tax())).toEqual([])
+    expect(taxDifferences({ ...entity, CountryCode: 'MYS' }, tax({ countryCode: '' }))).toEqual([])
+  })
+  it('names each field that differs', () => {
+    expect(taxDifferences({ ...entity, City: 'Ipoh', Phone: null }, tax())).toEqual(['city', 'phone'])
   })
 })
 

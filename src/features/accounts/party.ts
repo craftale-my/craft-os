@@ -83,17 +83,22 @@ export const TAX_LIMITS: [keyof TaxFormState, string, number, boolean][] = [
   ['countryCode', 'country', 3, false], ['phone', 'phone', 25, true], ['emailAddress', 'email', 255, true],
 ]
 
-export function taxProblems(t: TaxFormState): string[] {
+/** `original` is the tax entity as AutoCount held it: its TIN cannot be changed from here. */
+export function taxProblems(t: TaxFormState, original?: TaxFormState | null): string[] {
   const out: string[] = []
   for (const [key, label, max, required] of TAX_LIMITS) {
     const v = t[key].trim()
     if (required && !v) out.push(`Tax details: the ${label} is missing`)
     else if (v.length > max) out.push(`Tax details: the ${label} is over ${max} characters`)
   }
+  const state = t.stateCode.trim()
+  if (state && !/^\d{2}$/.test(state)) out.push('Tax details: pick a state')
+  const was = original?.tin.trim() ?? ''
+  if (was && t.tin.trim() !== was) out.push('Tax details: the TIN of existing tax details cannot be changed here')
   return out
 }
 
-export function partyProblems(f: PartyFormState, tax?: TaxFormState | null): string[] {
+export function partyProblems(f: PartyFormState, tax?: TaxFormState | null, taxOriginal?: TaxFormState | null): string[] {
   const out: string[] = []
   const code = f.accNo.trim()
   if (!code) out.push('The record has no code')
@@ -105,7 +110,7 @@ export function partyProblems(f: PartyFormState, tax?: TaxFormState | null): str
   for (const [key, label, max] of PARTY_LIMITS) {
     if (String(f[key]).trim().length > max) out.push(`The ${label} is over ${max} characters`)
   }
-  if (tax) out.push(...taxProblems(tax))
+  if (tax) out.push(...taxProblems(tax, taxOriginal))
   return out
 }
 
@@ -125,7 +130,7 @@ export function toPartyPayload(
 ): Record<string, unknown> {
   return {
     mode, record: recordOf(f), ...(mode === 'edit' && original ? { original: recordOf(original) } : {}),
-    ...(extra?.tax ? { tax: taxOf(extra.tax) } : {}), ...(extra?.taxOriginal ? { taxOriginal: taxOf(extra.taxOriginal) } : {}),
+    ...(extra?.tax ? { tax: taxOf(extra.tax) } : {}), ...(extra?.tax && extra.taxOriginal ? { taxOriginal: taxOf(extra.taxOriginal) } : {}),
   }
 }
 

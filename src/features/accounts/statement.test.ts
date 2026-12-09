@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultPeriod, periodProblem, printStatementPath, statementDocPath, statementPath, toStatementModel } from './statement'
+import { closingWords, defaultPeriod, periodProblem, printStatementPath, statementDocPath, statementPath, toStatementModel } from './statement'
 
 describe('defaultPeriod', () => {
   it('runs from the first day of last month through today', () => {
@@ -49,5 +49,14 @@ describe('paths', () => {
   it('links a row to its view page only for a type that has one', () => {
     expect(statementDocPath('invoice', 'I-1')).toBe('/accounts/view/invoice/I-1')
     expect(statementDocPath('mystery', 'X')).toBeNull()
+  })
+})
+
+describe('closingWords', () => {
+  it('names a negative balance credit held, unsigned, and a positive one by side', () => {
+    expect(closingWords('customer', 12050)).toEqual({ label: 'Balance due', cents: 12050 })
+    expect(closingWords('supplier', 0)).toEqual({ label: 'Balance we owe', cents: 0 })
+    expect(closingWords('customer', -2000)).toEqual({ label: 'In credit', cents: 2000 })
+    expect(closingWords('supplier', -2000)).toEqual({ label: 'Paid in advance', cents: 2000 })
   })
 })

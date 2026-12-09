@@ -41,8 +41,8 @@ describe('openBalance', () => {
 describe('movements', () => {
   it('lists the sources of each side', () => {
     expect(STATEMENT_SOURCES).toEqual({
-      customer: ['invoice', 'credit_note', 'receipt', 'journal'],
-      supplier: ['purchase_invoice', 'purchase_return', 'payment', 'journal'],
+      customer: ['invoice', 'credit_note', 'receipt', 'payment', 'journal'],
+      supplier: ['purchase_invoice', 'purchase_return', 'payment', 'receipt', 'journal'],
     })
   })
 
@@ -58,6 +58,23 @@ describe('movements', () => {
   it('takes a receipt\'s lines on the customer\'s account down, and skips one with none', () => {
     const rows = [cash('OR-1', '2026-12-05', [['300-T001', 30], ['300-T001', 5.5], ['500-0000', 9]]), cash('OR-2', '2026-12-06', [['300-T002', 1]])]
     expect(movements('customer', '300-T001', 'receipt', rows)).toEqual([{ date: '2026-12-05', docNo: 'OR-1', docType: 'receipt', description: 'Paid', amount: -3550 }])
+  })
+
+  it('signs cash lines by what they do to the account: a receipt credits it, a payment debits it', () => {
+    // Customer (balance = what they owe): a receipt from them lowers it, a payment to them (a refund) raises it.
+    expect(movements('customer', '300-T001', 'receipt', [cash('OR-1', '2026-12-05', [['300-T001', 30]])])[0].amount).toBe(-3000)
+    expect(movements('customer', '300-T001', 'payment', [cash('PV-1', '2026-12-05', [['300-T001', 12]])])[0].amount).toBe(1200)
+    // Supplier (balance = what we owe): a payment to them lowers it, a receipt from them (a refund) raises it.
+    expect(movements('supplier', '400-T001', 'payment', [cash('PV-2', '2026-12-05', [['400-T001', 50]])])[0].amount).toBe(-5000)
+    expect(movements('supplier', '400-T001', 'receipt', [cash('OR-2', '2026-12-05', [['400-T001', 8]])])[0].amount).toBe(800)
+    // A row of the other cash type that slipped into the listing is left out.
+    expect(movements('customer', '300-T001', 'receipt', [cash('PV-3', '2026-12-05', [['300-T001', 1]], { DocType: 'PV' })])).toEqual([])
+  })
+
+  it('takes a trade document at its final total when AutoCount sends one, else its net total', () => {
+    expect(movements('customer', '300-T001', 'invoice', [inv('I-1', '2026-12-01', 100, { FinalTotal: 100.05 })])[0].amount).toBe(10005)
+    expect(movements('customer', '300-T001', 'invoice', [inv('I-2', '2026-12-01', 100, { FinalTotal: null })])[0].amount).toBe(10000)
+    expect(movements('supplier', '400-T001', 'purchase_return', [trade('PR-1', '2026-12-01', { CreditorCode: '400-T001' }, 9, { FinalTotal: '8.95' })])[0].amount).toBe(-895)
   })
 
   it('takes a journal\'s lines on the account: debit up for a customer, credit up for a supplier', () => {
@@ -116,13 +133,14 @@ describe('buildStatement', () => {
 })
 
 describe('buildDashboard', () => {
+  const none = { sales: false, receivable: false, payable: false, quotations: false }
   const aging = (outstanding: number, dueDate: string) => ({ partyCode: 'p', partyName: 'n', docNo: 'd', docDate: '', dueDate, total: outstanding, outstanding })
 
   it('shows 30 days of sales, every day present, live invoices only', () => {
     const d = buildDashboard({
       asOf: '2026-12-09T04:00:00.000Z', today: '2026-12-09',
       invoices: [inv('I-1', '2026-12-09', 10.1), inv('I-2', '2026-12-09', 5), inv('I-3', '2026-11-10', 1), inv('I-4', '2026-11-09', 99), inv('I-5', '2026-12-01', 50, { Cancelled: true })],
-      creditNotes: [], quotations: [], receivable: [], payable: [], payableTruncated: false,
+      creditNotes: [], quotations: [], receivable: [], payable: [], truncated: none,
     })
     expect(d.asOf).toBe('2026-12-09T04:00:00.000Z')
     expect(d.sales.days).toHaveLength(30)
@@ -138,7 +156,7 @@ describe('buildDashboard', () => {
       asOf: 'x', today: '2026-12-09',
       invoices: [inv('I-1', '2026-12-09', 200)],
       creditNotes: [cn('C-1', '2026-12-09', 5), cn('C-2', '2026-12-01', 3), cn('C-3', '2026-12-02', 50, { Cancelled: true }), cn('C-4', '2026-10-01', 9)],
-      quotations: [], receivable: [], payable: [], payableTruncated: false,
+      quotations: [], receivable: [], payable: [], truncated: none,
     })
     expect(d.sales.days[29]).toEqual({ date: '2026-12-09', total: 195 })
     expect(d.sales.days.find(x => x.date === '2026-12-01')).toEqual({ date: '2026-12-01', total: -3 })
@@ -150,18 +168,26 @@ describe('buildDashboard', () => {
     const d = buildDashboard({
       asOf: 'x', today: '2026-12-09', invoices: [], creditNotes: [], quotations: [],
       receivable: [aging(100, '2026-12-08'), aging(50, '2026-12-09'), aging(25.5, '')],
-      payable: [aging(10, '2026-01-01')], payableTruncated: true,
+      payable: [aging(10, '2026-01-01')], truncated: { ...none, payable: true },
     })
-    expect(d.receivable).toEqual({ total: 175.5, overdue: 100, count: 3 })
+    expect(d.receivable).toEqual({ total: 175.5, overdue: 100, count: 3, truncated: false })
     expect(d.payable).toEqual({ total: 10, overdue: 10, count: 1, truncated: true })
   })
 
   it('counts quotations by status: pending 0, won 1, lost 2, void ones left out', () => {
     const q = (no: string, status: unknown, total: number, over: Record<string, unknown> = {}) => inv(no, '2026-10-01', total, { DocumentStatus: status, ...over })
     const d = buildDashboard({
-      asOf: 'x', today: '2026-12-09', invoices: [], creditNotes: [], receivable: [], payable: [], payableTruncated: false,
+      asOf: 'x', today: '2026-12-09', invoices: [], creditNotes: [], receivable: [], payable: [], truncated: none,
       quotations: [q('Q1', 0, 10), q('Q2', 0, 5), q('Q3', 1, 100), q('Q4', '2', 7), q('Q5', 1, 1000, { Cancelled: true }), q('Q6', 9, 3)],
     })
-    expect(d.quotations).toEqual({ pending: { count: 2, total: 15 }, won: { count: 1, total: 100 }, lost: { count: 1, total: 7 } })
+    expect(d.quotations).toEqual({ pending: { count: 2, total: 15 }, won: { count: 1, total: 100 }, lost: { count: 1, total: 7 }, truncated: false })
+  })
+
+  it('says of each block whether its reading hit its cap', () => {
+    const d = buildDashboard({
+      asOf: 'x', today: '2026-12-09', invoices: [], creditNotes: [], quotations: [], receivable: [], payable: [],
+      truncated: { sales: true, receivable: true, payable: false, quotations: true },
+    })
+    expect([d.sales.truncated, d.receivable.truncated, d.payable.truncated, d.quotations.truncated]).toEqual([true, true, false, true])
   })
 })

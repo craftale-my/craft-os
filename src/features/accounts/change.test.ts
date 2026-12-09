@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  NOTHING_CHANGED, changeDiff, changeProblems, changeSaveInput, sameValue, targetOf, withoutSettle, type ChangeMode,
+  NOTHING_CHANGED, changeDiff, changeProblems, changeRefusal, changeSaveInput, sameValue, targetOf, withoutSettle, type ChangeMode,
 } from './change'
 
 const mode = { target: { docType: 'invoice', docNo: 'I-000004' }, live: {}, basis: 'abc', draft: null, before: null } as ChangeMode
@@ -85,5 +85,45 @@ describe('changeDiff', () => {
   it('finds nothing when the two are the same, or when before is missing it shows everything as new', () => {
     expect(changeDiff('invoice', trade(), trade())).toEqual({ fields: [], lines: null })
     expect(changeDiff('invoice', undefined, trade()).lines?.after).toHaveLength(1)
+  })
+})
+
+describe('changeDiff: the e-Invoice flag', () => {
+  it('never lists the flag, whatever the two sides hold', () => {
+    const doc = (flag: unknown) => ({ master: { docDate: '2026-12-01', submitEInvoice: flag }, details: [] })
+    expect(changeDiff('invoice', doc(true), doc(false)).fields).toEqual([])
+    expect(changeDiff('invoice', doc(undefined), doc(true)).fields).toEqual([])
+  })
+})
+
+describe('changeRefusal', () => {
+  const doc = (master: Record<string, unknown> = {}, details: Record<string, unknown>[] = [{ accNo: 'A', qty: 1, unitPrice: 5 }], paymentDetails?: Record<string, unknown>[]) =>
+    ({ master: { docNo: 'I-1', ...master }, details, ...(paymentDetails ? { paymentDetails } : {}) })
+  const ask = (d: unknown) => changeRefusal('I-1', d as never)
+
+  it('lets an ordinary document through, with zero or blank extras', () => {
+    expect(ask(doc())).toBeNull()
+    expect(ask(doc({ currencyCode: 'myr', currencyRate: 1 }, [{ discount: '', productCode: '  ', toAccountRate: 1 }, { discount: 0 }, { discount: '0.00' }], [{ bankCharge: 0, toBankRate: 1 }]))).toBeNull()
+    expect(ask(doc({ currencyCode: '', currencyRate: null }))).toBeNull()
+    expect(ask(null)).toBeNull()
+  })
+  it('refuses an e-Invoice and tax-inclusive prices', () => {
+    expect(ask(doc({ submitEInvoice: true }))).toBe('I-1 was submitted as an e-Invoice. Change it in AutoCount.')
+    expect(ask(doc({ inclusiveTax: true }))).toBe('I-1 has tax-inclusive prices, which cannot be changed here yet.')
+  })
+  it('holds a saved change to the e-Invoice rule only', () => {
+    expect(changeRefusal('I-1', doc({ submitEInvoice: true }) as never, true)).toBe('I-1 was submitted as an e-Invoice. Change it in AutoCount.')
+    expect(changeRefusal('I-1', doc({ inclusiveTax: true, currencyRate: 4 }) as never, true)).toBeNull()
+  })
+  it('refuses what the form cannot carry', () => {
+    const tail = ', which cannot be changed here. Change it in AutoCount.'
+    expect(ask(doc({}, [{ discount: '10%' }]))).toBe(`I-1 has a line discount${tail}`)
+    expect(ask(doc({}, [{ discount: 2 }]))).toBe(`I-1 has a line discount${tail}`)
+    expect(ask(doc({}, [{ productCode: 'P-1' }]))).toBe(`I-1 has product lines${tail}`)
+    expect(ask(doc({}, [], [{ bankCharge: 3.5 }]))).toBe(`I-1 has a bank charge${tail}`)
+    expect(ask(doc({ currencyRate: 4.5 }))).toBe(`I-1 has a foreign currency${tail}`)
+    expect(ask(doc({ currencyCode: 'USD' }))).toBe(`I-1 has a foreign currency${tail}`)
+    expect(ask(doc({}, [], [{ toBankRate: 4 }]))).toBe(`I-1 has a foreign currency${tail}`)
+    expect(ask(doc({}, [{ toAccountRate: '4' }]))).toBe(`I-1 has a foreign currency${tail}`)
   })
 })

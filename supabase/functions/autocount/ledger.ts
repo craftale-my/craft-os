@@ -5,10 +5,10 @@ import type { AgingRow, LedgerDocType } from './documents.ts'
 
 export type Side = 'customer' | 'supplier'
 
-/** The listings a statement reads, per side. */
+/** The listings a statement reads, per side. Both cash types on both sides: a refund is the other type. */
 export const STATEMENT_SOURCES: Record<Side, LedgerDocType[]> = {
-  customer: ['invoice', 'credit_note', 'receipt', 'journal'],
-  supplier: ['purchase_invoice', 'purchase_return', 'payment', 'journal'],
+  customer: ['invoice', 'credit_note', 'receipt', 'payment', 'journal'],
+  supplier: ['purchase_invoice', 'purchase_return', 'payment', 'receipt', 'journal'],
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
@@ -69,10 +69,21 @@ function onAccount(row: unknown, code: string, value: (line: unknown) => number)
   return any ? sum : null
 }
 
+/** A trade document's total: the final total (after rounding) when AutoCount sends one, else the net total. */
+const tradeTotal = (m: unknown) => {
+  const f = field(m, 'finalTotal')
+  return f === null || f === undefined || f === '' ? cents(field(m, 'netTotal')) : cents(f)
+}
+
 /**
- * How each live document of one listing moves this party's balance (cents; + raises it). Customer: invoice +,
- * credit note −, a receipt's lines on the account −, a journal's lines on it debit + credit −. Supplier: purchase
- * invoice +, purchase return −, a payment's lines on the account −, a journal's lines on it credit + debit −.
+ * How each live document of one listing moves this party's balance (cents; + raises it). A customer's balance is a
+ * debit (what they owe us), a supplier's a credit (what we owe them), as in openBalance and the journal rule.
+ * Customer: invoice +, credit note −, journal lines on the account debit + credit −. Supplier: purchase invoice +,
+ * purchase return −, journal lines on the account credit + debit −.
+ * Cash book lines are positive amounts; on the party's account a receipt (OR) line is a credit and a payment (PV)
+ * line a debit. So for a customer: receipt − (they paid), payment + (a refund paid to them, debiting their account);
+ * for a supplier: payment − (we paid), receipt + (a refund from them). A row whose own docType is the other
+ * cash type is left out.
  */
 export function movements(side: Side, code: string, docType: LedgerDocType, rows: readonly unknown[]): Movement[] {
   const out: Movement[] = []
@@ -82,15 +93,18 @@ export function movements(side: Side, code: string, docType: LedgerDocType, rows
     let c: number | null = null
     switch (docType) {
       case 'invoice': case 'credit_note':
-        if (side === 'customer' && sameCode(field(m, 'debtorCode'), code)) c = cents(field(m, 'netTotal')) * (docType === 'invoice' ? 1 : -1)
+        if (side === 'customer' && sameCode(field(m, 'debtorCode'), code)) c = tradeTotal(m) * (docType === 'invoice' ? 1 : -1)
         break
       case 'purchase_invoice': case 'purchase_return':
-        if (side === 'supplier' && sameCode(field(m, 'creditorCode'), code)) c = cents(field(m, 'netTotal')) * (docType === 'purchase_invoice' ? 1 : -1)
+        if (side === 'supplier' && sameCode(field(m, 'creditorCode'), code)) c = tradeTotal(m) * (docType === 'purchase_invoice' ? 1 : -1)
         break
       case 'receipt': case 'payment': {
-        if ((docType === 'receipt') !== (side === 'customer')) break
+        const own = text(field(m, 'docType')).toUpperCase()
+        if (own && own !== (docType === 'receipt' ? 'OR' : 'PV')) break
         const s = onAccount(row, code, l => cents(field(l, 'amount')))
-        c = s === null ? null : -s
+        if (s === null) break
+        const debit = docType === 'payment' ? s : -s
+        c = side === 'customer' ? debit : -debit
         break
       }
       case 'journal': {
@@ -140,12 +154,15 @@ export function buildStatement(a: {
   return { party: a.party, from: a.from, to: a.to, opening: amount(opening), rows, closing: amount(balance), truncated: a.truncated }
 }
 
+/** Per Overview block: its reading hit its cap, so the figure may be lower than the truth. */
+export type DashboardTruncated = Record<'sales' | 'receivable' | 'payable' | 'quotations', boolean>
+
 export interface Dashboard {
   asOf: string
-  sales: { total: number; days: Array<{ date: string; total: number }> }
-  receivable: { total: number; overdue: number; count: number }
+  sales: { total: number; days: Array<{ date: string; total: number }>; truncated: boolean }
+  receivable: { total: number; overdue: number; count: number; truncated: boolean }
   payable: { total: number; overdue: number; count: number; truncated: boolean }
-  quotations: Record<'pending' | 'won' | 'lost', { count: number; total: number }>
+  quotations: Record<'pending' | 'won' | 'lost', { count: number; total: number }> & { truncated: boolean }
 }
 
 function owed(rows: readonly AgingRow[], today: string) {
@@ -168,7 +185,7 @@ const QUOTATION_STATUS: Record<number, 'pending' | 'won' | 'lost'> = { 0: 'pendi
  */
 export function buildDashboard(a: {
   asOf: string; today: string; invoices: readonly unknown[]; creditNotes: readonly unknown[]; quotations: readonly unknown[]
-  receivable: readonly AgingRow[]; payable: readonly AgingRow[]; payableTruncated: boolean
+  receivable: readonly AgingRow[]; payable: readonly AgingRow[]; truncated: DashboardTruncated
 }): Dashboard {
   const first = addDays(a.today, -29)
   const byDay = new Map<string, number>()
@@ -195,13 +212,16 @@ export function buildDashboard(a: {
     q[status].count++
     q[status].total += cents(field(m, 'netTotal'))
   }
-  const quotations = Object.fromEntries(Object.entries(q).map(([k, v]) => [k, { count: v.count, total: amount(v.total) }])) as Dashboard['quotations']
+  const quotations = {
+    ...Object.fromEntries(Object.entries(q).map(([k, v]) => [k, { count: v.count, total: amount(v.total) }])),
+    truncated: a.truncated.quotations,
+  } as Dashboard['quotations']
 
   return {
     asOf: a.asOf,
-    sales: { total: amount(salesTotal), days },
-    receivable: owed(a.receivable, a.today),
-    payable: { ...owed(a.payable, a.today), truncated: a.payableTruncated },
+    sales: { total: amount(salesTotal), days, truncated: a.truncated.sales },
+    receivable: { ...owed(a.receivable, a.today), truncated: a.truncated.receivable },
+    payable: { ...owed(a.payable, a.today), truncated: a.truncated.payable },
     quotations,
   }
 }

@@ -9,7 +9,10 @@
 -- A3  ac_amend_waiting / ac_amend_taken: one waiting change per document, none while it is being voided or is void,
 --     and no void while a change waits.
 -- A4  ac_save_draft: the amend branch and both guards.
--- A5  ac_finish / ac_resolve: a posted change stamps the original draft (ac_stamp_amended).
+-- A5  ac_finish / ac_resolve: a posted change stamps the original draft (ac_stamp_amended). In ac_finish a stamp
+--     that fails is logged (stamp_failed) and the change still finishes: AutoCount already holds it.
+-- A6  ac_retry: a change is not put back in the queue while another change or a void of its document waits.
+-- A7  A change of a purchase invoice gets the duplicate supplier bill check of a new one, its own original excepted.
 -- ============================================================================
 
 do $$ begin
@@ -56,9 +59,25 @@ begin
 end $$;
 revoke all on function ac_amend_taken(uuid, text, text) from public, anon, authenticated;
 
+-- A7: ac_bill_taken for a change of purchase invoice p_doc_no: the draft that posted p_doc_no (the original, whose
+-- payload the change replaces) does not count. Same advisory lock as ac_bill_taken.
+create or replace function ac_amend_bill_taken(p_id uuid, p_doc_no text, p_party text, p_bill text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_party is null or coalesce(p_bill, '') = '' then return false; end if;
+  perform pg_advisory_xact_lock(hashtextextended('ac_bill|' || upper(p_party) || '|' || lower(p_bill), 0));
+  return exists (
+    select 1 from ac_drafts o
+     where o.id <> p_id and o.doc_type = 'purchase_invoice' and o.status <> 'rejected' and o.voided_at is null
+       and upper(o.party_code) = upper(p_party)
+       and upper(coalesce(o.autocount_doc_no, '')) <> upper(coalesce(p_doc_no, ''))
+       and lower(regexp_replace(coalesce(o.payload -> 'master' ->> 'supplierInvoiceNo', ''), '^\s+|\s+$', '', 'g')) = lower(p_bill));
+end $$;
+revoke all on function ac_amend_bill_taken(uuid, text, text, text) from public, anon, authenticated;
+
 -- ── A4 ──────────────────────────────────────────────────────────────────────
 -- Restated whole from migration-2026-12-12-accounts-plan4.sql. Changes: the amend type and branch, the amend guards,
--- and a void refused while a change of its target waits.
+-- a void refused while a change of its target waits, and a purchase invoice change's bill number check (A7).
 create or replace function ac_save_draft(p_id uuid, p_doc_type text, p_payload jsonb, p_doc_date date,
                                          p_party_code text, p_total numeric, p_description text) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -75,6 +94,8 @@ declare
   v_name    text;
   v_exists  boolean;
   v_record  jsonb;
+  v_amend_party text;
+  v_amend_bill  text;
 begin
   if not has_accounts_cap('accounts_entry') then
     raise exception 'You need Enter accounting documents to do this.';
@@ -173,6 +194,13 @@ begin
     v_total := coalesce(p_total, 0);
     v_desc := 'Change ' || v_tgt_no;
     v_party := nullif(trim(coalesce(p_party_code, '')), '');
+    -- A7: the supplier and bill number the changed purchase invoice will carry (the record's, not the caller's).
+    if v_tgt = 'purchase_invoice' and jsonb_typeof(v_record) = 'object' then
+      v_amend_party := nullif(regexp_replace(case when jsonb_typeof(v_record #> '{master,creditorCode}') = 'string'
+                                                  then v_record #>> '{master,creditorCode}' else '' end, '^\s+|\s+$', '', 'g'), '');
+      v_amend_bill := regexp_replace(case when jsonb_typeof(v_record #> '{master,supplierInvoiceNo}') = 'string'
+                                          then v_record #>> '{master,supplierInvoiceNo}' else '' end, '^\s+|\s+$', '', 'g');
+    end if;
   elsif p_doc_type in ('customer', 'supplier') then
     v_party := upper(regexp_replace(case when jsonb_typeof(p_payload #> '{record,accNo}') = 'string'
                                          then p_payload #>> '{record,accNo}' else '' end, '^\s+|\s+$', '', 'g'));
@@ -224,6 +252,11 @@ begin
         raise exception '% is being voided or is void.', v_tgt_no;
       end if;
       raise exception 'A change to % is already waiting in Craft OS.', v_tgt_no;
+    end if;
+    if v_tgt = 'purchase_invoice' then
+      if ac_amend_bill_taken(p_id, v_tgt_no, v_amend_party, v_amend_bill) then
+        raise exception 'Bill % from this supplier is already entered in Craft OS.', v_amend_bill;
+      end if;
     end if;
   elsif p_doc_type in ('customer', 'supplier') then
     if ac_party_taken(p_id, p_doc_type, v_party) then
@@ -286,7 +319,9 @@ end $$;
 revoke all on function ac_stamp_amended(uuid) from public, anon, authenticated;
 
 -- ac_finish and ac_resolve restated whole from migration-2026-12-12-accounts-plan4.sql. Changes: a change skips the
--- "number already used" check (its number is its target's), and a posted change stamps the original.
+-- "number already used" check (its number is its target's), and a posted change stamps the original. In ac_finish a
+-- stamp that fails is logged as stamp_failed (as a knock-off that cannot be spawned is) and the change still posts:
+-- AutoCount already holds it, and an error here would leave the draft pushing.
 create or replace function ac_finish(p_id uuid, p_outcome text, p_doc_no text, p_location text,
                                      p_error text, p_retry_at timestamptz, p_attempt integer) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -324,7 +359,11 @@ begin
     if v.doc_type = 'void' then
       perform ac_stamp_voided(p_id);
     elsif v.doc_type = 'amend' then
-      perform ac_stamp_amended(p_id);
+      begin
+        perform ac_stamp_amended(p_id);
+      exception when others then
+        perform ac_log(p_id, 'stamp_failed', jsonb_build_object('doc_no', p_doc_no, 'error', left(sqlerrm, 500)));
+      end;
     end if;
     begin
       v_child := ac_spawn_knock_off(p_id, p_doc_no, 'approved');
@@ -405,6 +444,42 @@ begin
   end if;
   perform ac_log(p_id, 'resolve_' || p_action, jsonb_strip_nulls(jsonb_build_object('doc_no', nullif(trim(coalesce(p_doc_no, '')), ''))));
 end $$;
+
+-- ── A6 ──────────────────────────────────────────────────────────────────────
+-- ac_retry restated whole from migration-2026-12-09-accounts.sql. Change: a change (amend) goes back to approved only
+-- while no other change and no void of its document waits; while it was failed, neither guard counted it.
+create or replace function ac_retry(p_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+  v_tgt    text;
+  v_tgt_no text;
+begin
+  if not has_accounts_cap('accounts_approve') then
+    raise exception 'You need Approve accounting documents to do this.';
+  end if;
+  select * into v from ac_drafts where id = p_id for update;
+  if not found then raise exception 'Document not found.'; end if;
+  if v.status <> 'failed' or v.fail_kind is distinct from 'auth' then
+    raise exception 'Only a push that failed on the API key can be retried. Edit and resubmit this one.';
+  end if;
+  if v.doc_type = 'amend' then
+    v_tgt := case when jsonb_typeof(v.payload #> '{target,docType}') = 'string' then v.payload #>> '{target,docType}' end;
+    v_tgt_no := regexp_replace(case when jsonb_typeof(v.payload #> '{target,docNo}') = 'string'
+                                    then v.payload #>> '{target,docNo}' else '' end, '^\s+|\s+$', '', 'g');
+    if ac_amend_taken(p_id, v_tgt, v_tgt_no) then
+      if ac_void_taken(p_id, v_tgt, v_tgt_no) then
+        raise exception '% is being voided or is void.', v_tgt_no;
+      end if;
+      raise exception 'A change to % is already waiting in Craft OS.', v_tgt_no;
+    end if;
+  end if;
+  update ac_drafts set status = 'approved', fail_kind = null, last_error = null, next_attempt_at = now(), updated_at = now()
+  where id = p_id;
+  perform ac_log(p_id, 'retry');
+end $$;
+revoke all on function ac_retry(uuid) from public, anon;
+grant execute on function ac_retry(uuid) to authenticated;
 
 revoke all on function ac_resolve(uuid, text, text) from public, anon;
 grant execute on function ac_resolve(uuid, text, text) to authenticated;
