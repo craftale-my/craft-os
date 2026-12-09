@@ -42,12 +42,12 @@ function liveSource(kind: TradeKind, raw: string | null): { type: 'quotation' | 
   return at > 0 && docNo && type === COPY_FROM[kind] ? { type, docNo } : null
 }
 
-// The routes of all six types render this one component, so without a key React would carry one document's state,
+// The routes of all the types render this one component, so without a key React would carry one document's state,
 // its id included, into the next (a quotation's into the invoice copied from it).
 export default function TradeFormPage({ kind }: { kind: TradeKind }) {
   const { id } = useParams()
   const [params] = useSearchParams()
-  return <TradeForm key={`${kind}/${id ?? 'new'}/${params.get('from') ?? ''}/${params.get('fromDoc') ?? ''}`} kind={kind} />
+  return <TradeForm key={`${kind}/${id ?? 'new'}/${params.get('from') ?? ''}/${params.get('fromDoc') ?? ''}/${params.get('party') ?? ''}`} kind={kind} />
 }
 
 function TradeForm({ kind }: { kind: TradeKind }) {
@@ -60,6 +60,8 @@ function TradeForm({ kind }: { kind: TradeKind }) {
   const copyFrom = COPY_FROM[kind]
   const from = !id && copyFrom ? params.get('from') : null
   const liveRaw = !id ? params.get('fromDoc') : null
+  // From a customer's or supplier's page: a new document starts with that account picked.
+  const partyParam = !id ? params.get('party')?.trim() ?? '' : ''
   const today = useMemo(() => businessDateMYT(new Date()), [])
   const [draftId] = useState(() => (id ?? crypto.randomUUID()).toLowerCase())
   const [draft, setDraft] = useState<AcDraft | null>(null)
@@ -114,6 +116,9 @@ function TradeForm({ kind }: { kind: TradeKind }) {
           if (copyFrom && source?.doc_type === copyFrom) start = (copyFrom === 'quotation' ? quotationToInvoice : orderToBill)(source.payload, today)
           else setNotice(`Could not load the ${what} to copy from.`)
         }
+        // A copy brings its own party; ?party= only fills a blank start, and only with an account the list still has.
+        const preset = !start.partyCode.trim() && partyParam ? party.find(p => p.code === partyParam) : undefined
+        if (preset) start = { ...start, partyCode: preset.code, partyName: preset.name }
         setForm({ ...start, location: start.location || (loc.length === 1 ? loc[0].code : '') })
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : String(e))
@@ -122,7 +127,7 @@ function TradeForm({ kind }: { kind: TradeKind }) {
       }
     })()
     return () => { alive = false }
-  }, [id, from, liveRaw, copyFrom, kind, today, w.partyKind, w.hasAccount])
+  }, [id, from, liveRaw, partyParam, copyFrom, kind, today, w.partyKind, w.hasAccount])
 
   const editable = draft ? canEdit(draft, staff?.id) : !id && !missing
   const total = tradeTotal(form)
@@ -189,6 +194,7 @@ function TradeForm({ kind }: { kind: TradeKind }) {
         {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}
         <ViewLink draft={draft} />
         {draft && kind === 'quotation' && <ButtonLink to={`/accounts/invoices/new?from=${draft.id}`} variant="secondary">Copy to invoice</ButtonLink>}
+        {draft && kind === 'purchase_order' && <ButtonLink to={`/accounts/bills/new?from=${draft.id}`} variant="secondary">Copy to purchase invoice</ButtonLink>}
         <ButtonLink to={list} variant="ghost">Back</ButtonLink>
       </>}
     />
@@ -249,7 +255,7 @@ function TradeForm({ kind }: { kind: TradeKind }) {
               <Options rows={locations} value={form.location} />
             </select>
           </div>
-          {kind === 'purchase_invoice' && (
+          {(kind === 'purchase_invoice' || kind === 'purchase_return') && (
             <div>
               <label className={LABEL} htmlFor="tf-bill">Supplier bill number</label>
               <input id="tf-bill" className={INPUT} maxLength={50} disabled={!editable} value={form.supplierInvoiceNo} onChange={e => set({ supplierInvoiceNo: e.target.value })} />
@@ -262,10 +268,18 @@ function TradeForm({ kind }: { kind: TradeKind }) {
             </div>
           )}
         </div>
-        {kind === 'credit_note' && (
-          <div className="mt-4">
-            <label className={LABEL} htmlFor="tf-reason">Reason</label>
-            <input id="tf-reason" className={INPUT} maxLength={80} disabled={!editable} value={form.reason} onChange={e => set({ reason: e.target.value })} />
+        {(kind === 'credit_note' || kind === 'purchase_return') && (
+          <div className={`mt-4 grid gap-4 ${kind === 'purchase_return' ? 'sm:grid-cols-2' : ''}`}>
+            <div>
+              <label className={LABEL} htmlFor="tf-reason">Reason</label>
+              <input id="tf-reason" className={INPUT} maxLength={80} disabled={!editable} value={form.reason} onChange={e => set({ reason: e.target.value })} />
+            </div>
+            {kind === 'purchase_return' && (
+              <div>
+                <label className={LABEL} htmlFor="tf-supplier-cn">Supplier credit note number</label>
+                <input id="tf-supplier-cn" className={INPUT} maxLength={50} disabled={!editable} value={form.supplierCNNo} onChange={e => set({ supplierCNNo: e.target.value })} />
+              </div>
+            )}
           </div>
         )}
         <div className="grid gap-4 sm:grid-cols-2 mt-4">

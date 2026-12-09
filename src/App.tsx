@@ -70,7 +70,11 @@ import VoidFormPage from './features/accounts/VoidForm'
 import PrintDocumentPage from './features/accounts/PrintDocument'
 import AccountsSettingsPage from './features/accounts/AccountsSettings'
 import TradeFormPage from './features/accounts/TradeForm'
-import { BillListPage, CreditNoteListPage, InvoiceListPage, QuotationListPage } from './features/accounts/TradeList'
+import { BillListPage, CreditNoteListPage, InvoiceListPage, PurchaseOrderListPage, PurchaseReturnListPage, QuotationListPage } from './features/accounts/TradeList'
+import { CustomerListPage, SupplierListPage } from './features/accounts/PartyList'
+import PartyPage from './features/accounts/PartyPage'
+import PartyFormPage from './features/accounts/PartyForm'
+import AgingPage from './features/accounts/AgingPage'
 
 function AppLayout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
@@ -386,6 +390,22 @@ function AppRoutes() {
       <Route path="/accounts/bills" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><BillListPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/bills/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_invoice" /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/bills/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_invoice" /></AppLayout></ProtectedRoute>} />
+      {/* new and drafts/:id are declared before :code so a record code can never swallow them. */}
+      <Route path="/accounts/customers" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CustomerListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/customers/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PartyFormPage side="customer" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/customers/drafts/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PartyFormPage side="customer" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/customers/:code" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PartyPage side="customer" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/suppliers" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><SupplierListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/suppliers/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PartyFormPage side="supplier" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/suppliers/drafts/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PartyFormPage side="supplier" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/suppliers/:code" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PartyPage side="supplier" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/aging" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><AgingPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/purchase-orders" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PurchaseOrderListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/purchase-orders/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_order" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/purchase-orders/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_order" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/purchase-returns" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PurchaseReturnListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/purchase-returns/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_return" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/purchase-returns/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><TradeFormPage kind="purchase_return" /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffListPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/knockoffs/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />

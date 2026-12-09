@@ -1,0 +1,167 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useAuth } from '../auth/AuthContext'
+import { businessDateMYT } from '../../shared/lib/procurement'
+import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
+import { fetchDraft, fetchMaster, fetchParty, saveDraft, submitDraft, type PartySide } from './accountsApi'
+import { DraftStatusBadge } from './DraftStatusBadge'
+import { canEdit } from './draftStatus'
+import { PARTY_WORDS, emptyParty, fromPartyPayload, partyFromRecord, partyProblems, toPartyPayload, type PartyFormState } from './party'
+import type { AcDraft, MasterRow } from './types'
+
+const INPUT = 'w-full rounded-lg border border-border-mid bg-white px-3 h-10 text-sm text-brown-dark disabled:bg-cream disabled:text-brown-muted'
+const LABEL = 'block text-xs font-medium text-brown-muted mb-1'
+
+// The new and draft routes render this one component; the key stops one record's state carrying into the next.
+export default function PartyFormPage({ side }: { side: PartySide }) {
+  const { id } = useParams()
+  const [params] = useSearchParams()
+  return <PartyForm key={`${side}/${id ?? 'new'}/${params.get('code') ?? ''}`} side={side} />
+}
+
+function PartyForm({ side }: { side: PartySide }) {
+  const { id } = useParams()
+  const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const { staff } = useAuth()
+  const w = PARTY_WORDS[side]
+  const changeCode = !id ? params.get('code')?.trim() || null : null
+  const today = useMemo(() => businessDateMYT(new Date()), [])
+  const [draftId] = useState(() => (id ?? crypto.randomUUID()).toLowerCase())
+  const [draft, setDraft] = useState<AcDraft | null>(null)
+  const [mode, setMode] = useState<'create' | 'edit'>(changeCode ? 'edit' : 'create')
+  const [form, setForm] = useState<PartyFormState>(emptyParty)
+  const [terms, setTerms] = useState<MasterRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [problems, setProblems] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const [term, existing, live] = await Promise.all([
+          fetchMaster('credit_term'),
+          id ? fetchDraft(id) : Promise.resolve(null),
+          // Changing starts from the live record: the form owns only some fields and a stale copy would overwrite the rest.
+          changeCode ? fetchParty(side, changeCode) : Promise.resolve(null),
+        ])
+        if (!alive) return
+        setTerms(term)
+        if (id) {
+          if (!existing || existing.doc_type !== w.docType) { setFailed(true); setError('This draft does not exist.') }
+          else {
+            const loaded = fromPartyPayload(existing.payload)
+            setDraft(existing); setMode(loaded.mode); setForm(loaded.form)
+          }
+        } else if (live) setForm(partyFromRecord(live))
+      } catch (e) {
+        if (alive) { setFailed(true); setError(e instanceof Error ? e.message : String(e)) }
+      } finally {
+        if (alive) setLoading(false)
+      }
+    })()
+    return () => { alive = false }
+  }, [id, changeCode, side, w.docType])
+
+  const editable = draft ? canEdit(draft, staff?.id) : !id && !failed
+  const set = (patch: Partial<PartyFormState>) => setForm(f => ({ ...f, ...patch }))
+  const list = w.base
+
+  const save = async (thenSubmit: boolean) => {
+    setError(null)
+    const found = thenSubmit ? partyProblems(form) : []
+    setProblems(found)
+    if (found.length) return
+    setBusy(true)
+    try {
+      const payload = toPartyPayload(mode, form)
+      await saveDraft({
+        id: draftId, docType: w.docType, payload, docDate: today, partyCode: (payload.record as { accNo: string }).accNo || null,
+        total: 0, description: form.companyName.trim(),
+      })
+      if (thenSubmit) await submitDraft(draftId)
+      navigate(list)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (loading) return <p className="p-6 text-sm text-brown-muted">Loading…</p>
+
+  const text = (key: keyof PartyFormState, label: string, extra: { maxLength?: number } = {}) => (
+    <div>
+      <label className={LABEL} htmlFor={`pf-${key}`}>{label}</label>
+      <input id={`pf-${key}`} className={INPUT} disabled={!editable} value={String(form[key])} onChange={e => set({ [key]: e.target.value } as Partial<PartyFormState>)} {...extra} />
+    </div>
+  )
+
+  return (
+    <div className="mx-auto max-w-3xl p-4 sm:p-6">
+      <PageHeader eyebrow="Accounts" title={mode === 'edit' ? `Change ${w.one}` : `New ${w.one}`}
+        subtitle="Saved in Craft OS until someone approves it"
+        actions={<>{draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}<ButtonLink to={list} variant="ghost">Back</ButtonLink></>} />
+
+      {draft?.status === 'rejected' && draft.reject_reason && (
+        <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad"><strong>Rejected:</strong> <span>{draft.reject_reason}</span></p></Card>
+      )}
+      {draft && (draft.status === 'failed' || draft.status === 'unknown' || draft.status === 'needs_review') && draft.last_error && (
+        <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad"><strong>AutoCount said:</strong> <span>{draft.last_error}</span></p></Card>
+      )}
+      {error && (failed || !editable) && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
+
+      {!failed && (
+        <>
+          <Card className="mb-4">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div>
+                <label className={LABEL} htmlFor="pf-accNo">Code</label>
+                <input id="pf-accNo" className={`${INPUT} uppercase`} disabled={!editable || mode === 'edit'} value={form.accNo} onChange={e => set({ accNo: e.target.value.toUpperCase() })} />
+              </div>
+              <div className="sm:col-span-2">{text('companyName', 'Name')}</div>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 mt-4">
+              {text('registerNo', 'Registration no.')}
+              <div>
+                <label className={LABEL} htmlFor="pf-creditTerm">Credit term</label>
+                <select id="pf-creditTerm" className={INPUT} disabled={!editable} value={form.creditTerm} onChange={e => set({ creditTerm: e.target.value })}>
+                  <option value="">Select…</option>
+                  {terms.map(t => <option key={t.code} value={t.code}>{t.code}</option>)}
+                  {form.creditTerm && !terms.some(t => t.code === form.creditTerm) && <option value={form.creditTerm}>{form.creditTerm}</option>}
+                </select>
+              </div>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-3 mt-4">
+              <div className="sm:col-span-2">{text('address', 'Address')}</div>
+              {text('postCode', 'Postcode')}
+            </div>
+            <div className="grid gap-4 sm:grid-cols-3 mt-4">
+              {text('phone1', 'Phone')}
+              {text('emailAddress', 'Email')}
+              {text('attention', 'Attention')}
+            </div>
+            <label className="mt-4 flex items-center gap-2 text-sm text-brown-dark">
+              <input type="checkbox" className="h-4 w-4" disabled={!editable} checked={form.isActive} onChange={e => set({ isActive: e.target.checked })} />
+              Active
+            </label>
+          </Card>
+
+          {problems.length > 0 && (
+            <Card className="mb-4 border border-bad/25"><ul role="alert" className="text-sm text-bad list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Card>
+          )}
+          {error && editable && <Card className="mb-4 border border-bad/25"><p role="alert" className="text-sm text-bad">{error}</p></Card>}
+          {editable && (
+            <div className="flex gap-3 justify-end">
+              <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
+              <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

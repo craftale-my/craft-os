@@ -474,4 +474,126 @@ describe('TradeFormPage', () => {
     expect((await screen.findByRole('link', { name: 'Open in AutoCount view' })).getAttribute('href')).toBe('/accounts/view/invoice/I-000001')
     expect(screen.getByText('Void')).toBeTruthy()
   })
+
+  it('gives a purchase return a required Reason and two optional supplier numbers, and saves them', async () => {
+    show('/accounts/purchase-returns/new', 'purchase_return')
+    await screen.findByLabelText('Supplier')
+    expect(screen.getByLabelText('Supplier bill number')).toBeTruthy()
+    expect(screen.getByLabelText('Supplier credit note number')).toBeTruthy()
+    expect(screen.queryByLabelText('Submit e-Invoice to LHDN through AutoCount')).toBeNull()
+    type('Supplier', '400-T001')
+    type('Credit term', 'C.O.D.')
+    type('Description', 'Damaged beans')
+    type('Line 1 account', '610-0000')
+    type('Line 1 description', 'Beans')
+    type('Line 1 price', '20')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('Give the reason for the purchase return')).toBeTruthy()
+    expect(api.saveDraft).not.toHaveBeenCalled()
+    type('Reason', 'Damaged')
+    type('Supplier bill number', 'SUP-7')
+    type('Supplier credit note number', 'SCN-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    await waitFor(() => expect(api.submitDraft).toHaveBeenCalledTimes(1))
+    const arg = api.saveDraft.mock.calls[0][0]
+    expect(arg).toMatchObject({ docType: 'purchase_return', partyCode: '400-T001', total: 20 })
+    expect(arg.payload.master).toMatchObject({ creditorCode: '400-T001', reason: 'Damaged', supplierInvoiceNo: 'SUP-7', supplierCNNo: 'SCN-1' })
+    expect(arg.payload.details[0]).toMatchObject({ accNo: '610-0000', qty: 1, unitPrice: 20 })
+    expect(await screen.findByText('purchase_return list')).toBeTruthy()
+  })
+
+  it('refuses over-long supplier numbers on a purchase return', async () => {
+    show('/accounts/purchase-returns/new', 'purchase_return')
+    await screen.findByLabelText('Supplier')
+    type('Reason', 'x')
+    type('Supplier bill number', 'x'.repeat(51))
+    type('Supplier credit note number', 'y'.repeat(51))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('The supplier bill number is over 50 characters')).toBeTruthy()
+    expect(screen.getByText('The supplier credit note number is over 50 characters')).toBeTruthy()
+  })
+
+  it('reopens a purchase return draft with its extra fields', async () => {
+    api.fetchDraft.mockResolvedValue(draft({
+      id: 'r1', doc_type: 'purchase_return',
+      payload: { master: { creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: 'C.O.D.', purchaseLocation: 'HQ', reason: 'Damaged', supplierInvoiceNo: 'SUP-7', supplierCNNo: 'SCN-1', description: 'x' }, details: [] },
+    }))
+    show('/accounts/purchase-returns/r1', 'purchase_return')
+    await waitFor(() => expect(value('Reason')).toBe('Damaged'))
+    expect(value('Supplier bill number')).toBe('SUP-7')
+    expect(value('Supplier credit note number')).toBe('SCN-1')
+  })
+
+  it('shows a purchase order with no account column, no extra fields and the supplier side', async () => {
+    show('/accounts/purchase-orders/new', 'purchase_order')
+    await screen.findByLabelText('Supplier')
+    expect(screen.queryByLabelText('Line 1 account')).toBeNull()
+    expect(screen.queryByLabelText('Reason')).toBeNull()
+    expect(screen.queryByLabelText('Supplier bill number')).toBeNull()
+    expect(api.fetchMaster).toHaveBeenCalledWith('creditor')
+    type('Supplier', '400-T001')
+    type('Credit term', 'C.O.D.')
+    type('Description', 'Beans')
+    type('Line 1 description', 'Beans')
+    type('Line 1 quantity', '10')
+    type('Line 1 price', '4.5')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
+    expect(api.saveDraft.mock.calls[0][0]).toMatchObject({ docType: 'purchase_order', total: 45 })
+    expect(api.saveDraft.mock.calls[0][0].payload.details).toEqual([{ description: 'Beans', qty: 10, unitPrice: 4.5, taxCode: '', deptNo: '' }])
+  })
+
+  it('offers Copy to purchase invoice on a saved purchase order, and only there', async () => {
+    api.fetchDraft.mockResolvedValue(draft({ id: 'p1', doc_type: 'purchase_order', status: 'posted', autocount_doc_no: 'PO-1', payload: {} }))
+    show('/accounts/purchase-orders/p1', 'purchase_order')
+    expect((await screen.findByRole('link', { name: 'Copy to purchase invoice' })).getAttribute('href')).toBe('/accounts/bills/new?from=p1')
+    expect(screen.queryByRole('link', { name: 'Copy to invoice' })).toBeNull()
+    cleanup()
+    show('/accounts/purchase-orders/new', 'purchase_order')
+    await screen.findByLabelText('Supplier')
+    expect(screen.queryByRole('link', { name: 'Copy to purchase invoice' })).toBeNull()
+  })
+
+  it('copies a purchase order draft end to end: the bill opens with its supplier and lines, and is saved as its own new draft', async () => {
+    const po = { master: { creditorCode: '400-T001', creditorName: 'Supplier One', creditTerm: 'C.O.D.', purchaseLocation: 'HQ', description: 'Beans' }, details: [{ description: 'Beans', qty: 10, unitPrice: 4.5 }] }
+    api.fetchDraft.mockResolvedValue(draft({ id: 'p1', doc_type: 'purchase_order', status: 'posted', payload: po }))
+    show('/accounts/bills/new?from=p1', 'purchase_invoice')
+    await waitFor(() => expect(value('Supplier')).toBe('400-T001'))
+    type('Supplier bill number', 'SUP-9')
+    type('Line 1 account', '610-0000')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
+    const arg = api.saveDraft.mock.calls[0][0]
+    expect(arg.id).not.toBe('p1')
+    expect(arg).toMatchObject({ docType: 'purchase_invoice', total: 45 })
+    expect(arg.payload.master).toMatchObject({ creditorCode: '400-T001', supplierInvoiceNo: 'SUP-9' })
+  })
+
+  it('preselects the customer named in ?party= on a new invoice, with its name', async () => {
+    show('/accounts/invoices/new?party=300-T002')
+    await waitFor(() => expect(value('Customer')).toBe('300-T002'))
+    expect(value('Customer name')).toBe('Customer Two')
+  })
+
+  it('preselects the supplier on a new purchase invoice, and ignores a code that is not in the active list', async () => {
+    show('/accounts/bills/new?party=400-T001', 'purchase_invoice')
+    await waitFor(() => expect(value('Supplier')).toBe('400-T001'))
+    expect(value('Supplier name')).toBe('Supplier One')
+    cleanup()
+    show('/accounts/bills/new?party=NOPE', 'purchase_invoice')
+    await screen.findByLabelText('Supplier')
+    expect(value('Supplier')).toBe('')
+  })
+
+  it('does not let ?party= change a document that is already saved', async () => {
+    api.fetchDraft.mockResolvedValue(draft({ payload: QUOTE }))
+    show('/accounts/invoices/d1?party=300-T002')
+    await waitFor(() => expect(value('Customer')).toBe('300-T001'))
+  })
+
+  it('lets a copy win over ?party=', async () => {
+    api.fetchDraft.mockResolvedValue(draft({ id: 'q1', doc_type: 'quotation', status: 'posted', payload: QUOTE }))
+    show('/accounts/invoices/new?from=q1&party=300-T002')
+    await waitFor(() => expect(value('Customer')).toBe('300-T001'))
+  })
 })

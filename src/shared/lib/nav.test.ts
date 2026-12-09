@@ -99,9 +99,9 @@ describe('visibleNav', () => {
       const g = visibleNav(can).find(e => e.id === 'accounts')
       return g && isGroup(g) ? g.children.map(c => c.id) : []
     }
-    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-bills', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-voids'])
+    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-voids'])
     expect(pages(canWith('accounts_approve'))).toEqual(['acc-approvals', 'acc-settings'])
-    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-bills', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-voids', 'acc-approvals', 'acc-settings'])
+    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-voids', 'acc-approvals', 'acc-settings'])
   })
 
   it('highlights the deepest Accounts page', () => {
@@ -117,6 +117,12 @@ describe('visibleNav', () => {
     expect(activeEntry(nav, '/accounts/quotations/q1')).toEqual({ leafId: 'acc-quotations', groupId: 'accounts' })
     expect(activeEntry(nav, '/accounts/credit-notes')).toEqual({ leafId: 'acc-credit-notes', groupId: 'accounts' })
     expect(activeEntry(nav, '/accounts/bills/new')).toEqual({ leafId: 'acc-bills', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/customers/300-T001')).toEqual({ leafId: 'acc-customers', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/customers/drafts/d1')).toEqual({ leafId: 'acc-customers', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/suppliers/new')).toEqual({ leafId: 'acc-suppliers', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/purchase-orders/new')).toEqual({ leafId: 'acc-purchase-orders', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/purchase-returns/p1')).toEqual({ leafId: 'acc-purchase-returns', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/aging')).toEqual({ leafId: 'acc-aging', groupId: 'accounts' })
   })
 
   it('names the purchase and sales pages and sends them to their lists', () => {
@@ -126,6 +132,11 @@ describe('visibleNav', () => {
     expect(leaf('acc-quotations')).toMatchObject({ label: 'Quotations', to: '/accounts/quotations', cap: 'accounts_entry' })
     expect(leaf('acc-credit-notes')).toMatchObject({ label: 'Credit Notes', to: '/accounts/credit-notes', cap: 'accounts_entry' })
     expect(leaf('acc-bills')).toMatchObject({ label: 'Purchase Invoices', to: '/accounts/bills', cap: 'accounts_entry' })
+    expect(leaf('acc-customers')).toMatchObject({ label: 'Customers', to: '/accounts/customers', cap: 'accounts_entry' })
+    expect(leaf('acc-suppliers')).toMatchObject({ label: 'Suppliers', to: '/accounts/suppliers', cap: 'accounts_entry' })
+    expect(leaf('acc-purchase-orders')).toMatchObject({ label: 'Purchase Orders', to: '/accounts/purchase-orders', cap: 'accounts_entry' })
+    expect(leaf('acc-purchase-returns')).toMatchObject({ label: 'Purchase Returns', to: '/accounts/purchase-returns', cap: 'accounts_entry' })
+    expect(leaf('acc-aging')).toMatchObject({ label: 'Aging', to: '/accounts/aging', cap: 'accounts_entry' })
   })
 })
 

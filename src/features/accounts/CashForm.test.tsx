@@ -204,4 +204,22 @@ describe('CashFormPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
     expect(await screen.findByText('I-000077: 50.00 is more than the 0.00 still open')).toBeTruthy()
   })
+
+  it('preselects the customer named in ?party= on a new receipt and lists its open invoices', async () => {
+    show('/accounts/receipts/new?party=300-T001')
+    await waitFor(() => expect((screen.getByLabelText('Customer (optional)') as HTMLInputElement).value).toBe('300-T001'))
+    expect((screen.getByLabelText('Received from') as HTMLInputElement).value).toBe('Customer One')
+    expect((screen.getByLabelText('Line 1 account') as HTMLInputElement).value).toBe('300-T001')
+    expect(await screen.findByLabelText('Pay I-000001')).toBeTruthy()
+    expect(api.fetchOpenItems).toHaveBeenCalledWith('300-T001', expect.any(String))
+  })
+
+  it('preselects the supplier on a new payment, and ignores a code that is not in the list', async () => {
+    show('/accounts/payments/new?party=400-T001', 'payment')
+    await waitFor(() => expect((screen.getByLabelText('Supplier (optional)') as HTMLInputElement).value).toBe('400-T001'))
+    cleanup()
+    show('/accounts/payments/new?party=NOPE', 'payment')
+    await screen.findByLabelText('Supplier (optional)')
+    expect((screen.getByLabelText('Supplier (optional)') as HTMLInputElement).value).toBe('')
+  })
 })

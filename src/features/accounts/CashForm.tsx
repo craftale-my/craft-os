@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
@@ -20,10 +20,12 @@ const LIST: Record<CashKind, string> = { receipt: '/accounts/receipts', payment:
 
 export default function CashFormPage({ kind }: { kind: CashKind }) {
   const { id } = useParams()
+  const [params] = useSearchParams()
   const navigate = useNavigate()
   const { staff } = useAuth()
   const w = CASH_WORDS[kind]
   const today = useMemo(() => businessDateMYT(new Date()), [])
+  const partyParam = params.get('party')?.trim() ?? ''
   const [draftId] = useState(() => id ?? crypto.randomUUID())
   const [draft, setDraft] = useState<AcDraft | null>(null)
   const [form, setForm] = useState<CashFormState>(() => emptyCash(today))
@@ -51,6 +53,11 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
         setParties(party); setAccounts(acc); setMethods(pm)
         if (id && (!existing || existing.doc_type !== kind)) setError('This document does not exist.')
         else if (existing) { setDraft(existing); setForm(fromCashPayload(existing.payload, today)) }
+        else if (!id && partyParam) {
+          // From a customer's or supplier's page: start with that account picked, as picking it by hand would.
+          const found = party.find(p => p.code === partyParam)
+          if (found) setForm(f => ({ ...f, partyCode: found.code, dealWith: found.name, lines: [{ ...f.lines[0], accNo: found.code }, ...f.lines.slice(1)] }))
+        }
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : String(e))
       } finally {
@@ -58,7 +65,7 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
       }
     })()
     return () => { alive = false }
-  }, [id, kind, today])
+  }, [id, kind, today, partyParam])
 
   const editable = draft ? canEdit(draft, staff?.id) : !id
   const party = form.partyCode.trim()

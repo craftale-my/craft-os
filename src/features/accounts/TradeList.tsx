@@ -29,3 +29,17 @@ export function BillListPage() {
       newPath="/accounts/bills/new" newLabel="New purchase invoice" noun="purchase invoices" footnote={VOID_NOTE} />
   )
 }
+
+export function PurchaseOrderListPage() {
+  return (
+    <DocumentList docType="purchase_order" title="Purchase Orders" subtitle="Orders placed with suppliers, in Craft OS and in AutoCount"
+      newPath="/accounts/purchase-orders/new" newLabel="New purchase order" noun="purchase orders" footnote={VOID_NOTE} />
+  )
+}
+
+export function PurchaseReturnListPage() {
+  return (
+    <DocumentList docType="purchase_return" title="Purchase Returns" subtitle="Goods sent back to suppliers, in Craft OS and in AutoCount"
+      newPath="/accounts/purchase-returns/new" newLabel="New purchase return" noun="purchase returns" footnote={VOID_NOTE} />
+  )
+}

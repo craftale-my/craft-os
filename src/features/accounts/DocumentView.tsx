@@ -6,6 +6,7 @@ import { fetchDocument, fetchDraftByDocNo, fetchStaffNames, setDocStatus, type D
 import { Attachments } from './Attachments'
 import { TYPE_LABEL, draftPath, isLedgerType, listPath, printPath, viewPath } from './docs'
 import { formatCents } from './journal'
+import { PARTY_WORDS } from './party'
 import type { AcDraft, DocumentResult, LedgerDocType } from './types'
 import { isPrintable } from './print'
 import { toViewModel, viewActions, type ViewModel } from './view'
@@ -16,6 +17,12 @@ const TH = 'p-3 text-xs text-brown-muted font-normal'
 const PARTY_LABEL: Partial<Record<LedgerDocType, string>> = {
   quotation: 'Customer', invoice: 'Customer', credit_note: 'Customer', purchase_invoice: 'Supplier', purchase_order: 'Supplier',
   purchase_return: 'Supplier', receipt: 'Received from', payment: 'Paid to', knock_off: 'Account',
+}
+
+// A knock-off's account could be either side, so it is shown without a link.
+const PARTY_SIDE: Partial<Record<LedgerDocType, 'customer' | 'supplier'>> = {
+  quotation: 'customer', invoice: 'customer', credit_note: 'customer', receipt: 'customer',
+  purchase_invoice: 'supplier', purchase_order: 'supplier', purchase_return: 'supplier', payment: 'supplier',
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -152,7 +159,8 @@ function DocumentView({ docType, docNo }: { docType: LedgerDocType; docNo: strin
     )
   }
 
-  const party = [vm.partyCode, vm.partyName].filter(Boolean).join(' · ')
+  const partySide = PARTY_SIDE[docType]
+  const party = vm.partyCode || vm.partyName
   return (
     <div className="mx-auto max-w-5xl p-4 sm:p-6">
       {header}
@@ -168,7 +176,14 @@ function DocumentView({ docType, docNo }: { docType: LedgerDocType; docNo: strin
           {vm.docDate && <Field label="Date">{vm.docDate}</Field>}
           {vm.dueDate && <Field label="Due date">{vm.dueDate}</Field>}
           {vm.creditTerm && <Field label="Credit term">{vm.creditTerm}</Field>}
-          {party && <Field label={PARTY_LABEL[docType] ?? 'Party'}>{party}</Field>}
+          {party && (
+            <Field label={PARTY_LABEL[docType] ?? 'Party'}>
+              {vm.partyCode && partySide
+                ? <Link className="underline-offset-2 hover:underline" to={`${PARTY_WORDS[partySide].base}/${encodeURIComponent(vm.partyCode)}`}>{vm.partyCode}</Link>
+                : vm.partyCode}
+              {vm.partyCode && vm.partyName ? ` · ${vm.partyName}` : vm.partyName}
+            </Field>
+          )}
           {vm.description && <Field label="Description">{vm.description}</Field>}
           {vm.note && <Field label="Note">{vm.note}</Field>}
           {vm.ref && <Field label="Our reference">{vm.ref}</Field>}
