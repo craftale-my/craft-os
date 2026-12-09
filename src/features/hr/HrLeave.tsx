@@ -5,6 +5,7 @@ import type { Staff, LeaveRequest, LeaveEntitlement, LeaveType, PhReplacement } 
 import { LEAVE_TYPE_LABELS, MONTHS_FULL, isAutoPhCredit } from '../../shared/types'
 import { calcAlBalance, pickPhGrantsFifo } from '../../shared/lib/leave'
 import { Avatar } from '../../shared/components/Avatar'
+import { PhCreditsModal } from './PhCreditsModal'
 
 const inputCls = 'w-full px-3 py-2 rounded-lg border border-[#D4C5B0] bg-white text-sm text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
 const labelCls = 'block text-xs font-semibold text-brown-medium mb-1'
@@ -458,7 +459,12 @@ function TeamCalendar({ approvedLeave, allStaff }: { approvedLeave: LeaveRequest
   )
 }
 
-function ManagerLeaveView({ allStaff, managerId }: { allStaff: Staff[]; managerId: string | undefined }) {
+function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
+  allStaff: Staff[]
+  managerId: string | undefined
+  /** Removing a PH credit is manager tier (remove_ph_credit checks the same). */
+  canRemovePh: boolean
+}) {
   const [requests, setRequests] = useState<LeaveRequest[]>([])
   const [entitlements, setEntitlements] = useState<LeaveEntitlement[]>([])
   const [accrualLogs, setAccrualLogs] = useState<{ staff_id: string; amount: number }[]>([])
@@ -467,6 +473,7 @@ function ManagerLeaveView({ allStaff, managerId }: { allStaff: Staff[]; managerI
   const [approving, setApproving] = useState<string | null>(null)
   const [approveError, setApproveError] = useState('')
   const [showGrantPh, setShowGrantPh] = useState(false)
+  const [phTarget, setPhTarget] = useState<Staff | null>(null)
 
   async function load() {
     const { data } = await supabase.from('leave_requests').select('*, staff:staff!leave_requests_staff_id_fkey(id,name,avatar)').order('created_at', { ascending: false })
@@ -598,7 +605,17 @@ function ManagerLeaveView({ allStaff, managerId }: { allStaff: Staff[]; managerI
                     <td className="px-3 py-2">{alBalanceFor(s.id).toFixed(1)}</td>
                     <td className="px-3 py-2">{ent ? `${ent.medical_entitled - ent.medical_used}/${ent.medical_entitled}` : '—'}</td>
                     <td className="px-3 py-2">{ent?.unpaid_used ?? 0}</td>
-                    <td className="px-3 py-2">{phCountFor(s.id)}</td>
+                    <td className="px-3 py-2">
+                      {phCountFor(s.id) > 0 ? (
+                        <button
+                          onClick={() => setPhTarget(s)}
+                          aria-label={`PH credits of ${s.name}`}
+                          className="font-semibold text-[#C4813A] underline underline-offset-2 hover:text-[#A86C2C]"
+                        >
+                          {phCountFor(s.id)}
+                        </button>
+                      ) : 0}
+                    </td>
                   </tr>
                 )
               })}
@@ -609,6 +626,10 @@ function ManagerLeaveView({ allStaff, managerId }: { allStaff: Staff[]; managerI
 
       {rejectTarget && (
         <RejectLeaveModal request={rejectTarget} reviewerId={managerId} onClose={() => setRejectTarget(null)} onDone={load} />
+      )}
+
+      {phTarget && (
+        <PhCreditsModal staff={phTarget} canRemove={canRemovePh} onClose={() => setPhTarget(null)} onChanged={load} />
       )}
 
       {showGrantPh && (
@@ -624,6 +645,7 @@ export default function HrLeavePage() {
   const { staff } = useAuth()
   const [allStaff, setAllStaff] = useState<Staff[]>([])
   const isManager = staff?.rank === 'supervisor' || staff?.rank === 'manager'
+  const canRemovePh = !!staff && (staff.rank === 'manager' || ['manager', 'admin', 'owner'].includes(staff.system_role))
 
   useEffect(() => {
     if (isManager) supabase.from('staff').select('*').order('name').then(({ data }) => { if (data) setAllStaff(data as Staff[]) })
@@ -644,7 +666,7 @@ export default function HrLeavePage() {
         {isManager && (
           <section>
             <h2 className="text-base font-bold text-brown-dark mb-4">Team Leave Management</h2>
-            <ManagerLeaveView allStaff={allStaff} managerId={staff.id} />
+            <ManagerLeaveView allStaff={allStaff} managerId={staff.id} canRemovePh={canRemovePh} />
           </section>
         )}
       </div>
