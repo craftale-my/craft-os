@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
+import { useCan, canManageHrRecords } from '../../shared/lib/permissions'
 import type { Claim, ClaimType } from '../../shared/types'
 import { CLAIM_TYPE_LABELS } from '../../shared/types'
 import { toCSV, downloadCSV } from '../../shared/lib/csv'
@@ -354,7 +355,8 @@ function ManagerClaimsView({ managerId }: { managerId: string | undefined }) {
 
 export default function HrClaimsPage() {
   const { staff } = useAuth()
-  const isManager = staff?.rank === 'supervisor' || staff?.rank === 'manager'
+  const { can } = useCan()
+  const isManager = canManageHrRecords(staff, can)
 
   if (!staff) return null
 

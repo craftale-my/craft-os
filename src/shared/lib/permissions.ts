@@ -124,3 +124,39 @@ export function creatableRanks(
 ): readonly Rank[] {
   return isManagerTier(staff) ? ALL_RANKS : LOW_RANKS
 }
+
+type CanFn = (cap: Capability) => boolean
+type GateStaff = Pick<Staff, 'rank' | 'system_role'> | null | undefined
+
+// System roles the HR-records RLS accepts (leave_requests, leave_entitlements,
+// leave_accrual_log, ph_replacements, claims, attendance) and the narrower set
+// for salary_records. Source: supabase/migration-2026-07-08-rls-system-role.sql.
+const HR_RECORDS_RLS_ROLES: readonly SystemRole[] = ['hr', 'supervisor', 'manager', 'admin', 'owner']
+const SALARY_RLS_ROLES: readonly SystemRole[] = ['hr', 'manager', 'admin', 'owner']
+
+/**
+ * Who sees the team view on the Leave and Claims pages (approve / reject, grant
+ * PH replacement, mark paid). Rank supervisor/manager keeps the access it always
+ * had (RLS accepts those ranks directly); otherwise the `manage_hr` capability
+ * decides, limited to the system roles RLS lets through — the Owner's matrix
+ * can take the view away from a role, but granting it to a role RLS refuses
+ * would only show an empty table whose buttons silently do nothing.
+ * UI gate only — RLS is the real boundary.
+ */
+export function canManageHrRecords(staff: GateStaff, can: CanFn): boolean {
+  if (!staff) return false
+  if (staff.rank === 'supervisor' || staff.rank === 'manager') return true
+  return can('manage_hr') && HR_RECORDS_RLS_ROLES.includes(effectiveSystemRole(staff))
+}
+
+/**
+ * Who sees the all-staff salary table instead of their own payslips. Rank
+ * manager as before; otherwise `view_salary`, limited to the system roles the
+ * salary_records RLS accepts (supervisors are deliberately not among them).
+ * UI gate only — RLS is the real boundary.
+ */
+export function canManageSalary(staff: GateStaff, can: CanFn): boolean {
+  if (!staff) return false
+  if (staff.rank === 'manager') return true
+  return can('view_salary') && SALARY_RLS_ROLES.includes(effectiveSystemRole(staff))
+}

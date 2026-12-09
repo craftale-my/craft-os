@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
+import { useCan, canManageSalary } from '../../shared/lib/permissions'
 import type { Staff, SalaryRecord } from '../../shared/types'
 import { MONTHS_FULL } from '../../shared/types'
 import { toCSV, downloadCSV } from '../../shared/lib/csv'
@@ -367,7 +368,8 @@ function MySalaryView({ staffId }: { staffId: string }) {
 export default function HrSalaryPage() {
   const { staff } = useAuth()
   const [allStaff, setAllStaff] = useState<Staff[]>([])
-  const isManager = staff?.rank === 'manager'
+  const { can } = useCan()
+  const isManager = canManageSalary(staff, can)
 
   useEffect(() => {
     if (isManager) supabase.from('staff').select('*').order('name').then(({ data }) => { if (data) setAllStaff(data as Staff[]) })
