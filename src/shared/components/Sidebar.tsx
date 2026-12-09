@@ -95,12 +95,15 @@ function NavLink({ leaf, active, onNavigate, badge = 0 }: {
 
 // Not a route in this app: opens Craft Marketing (the inbox) in a new tab,
 // already signed in. Lives outside NAV because it's gated by staff.cs_role,
-// not by a system-role capability.
-function CustomerServiceLink({ onNavigate }: { onNavigate: () => void }) {
+// not by a system-role capability. Shown as the last tile of the module
+// switcher; in the flat sidebar (no switcher) it sits with the pinned items.
+function useCustomerService(onOpened: () => void) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
 
-  async function handleClick() {
+  // openCustomerService() must be called synchronously from the click, or the
+  // pop-up blocker stops the new tab. Keep this handler free of awaits before it.
+  async function open() {
     if (busy) return
     setMessage(null)
     setBusy(true)
@@ -111,22 +114,55 @@ function CustomerServiceLink({ onNavigate }: { onNavigate: () => void }) {
       setBusy(false)
     }
     if (problem) { setMessage(problem); return }
-    onNavigate()
+    onOpened()
   }
 
+  return { busy, message, open }
+}
+
+type CustomerService = ReturnType<typeof useCustomerService>
+
+function CustomerServiceLink({ cs }: { cs: CustomerService }) {
   return (
     <div>
       <button
-        onClick={handleClick}
-        disabled={busy}
+        onClick={cs.open}
+        disabled={cs.busy}
         className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm text-[#D4C4B0] hover:bg-[#5A3A22] hover:text-[#F5F0E8] transition-colors disabled:opacity-60"
       >
         <Headset size={16} className="flex-shrink-0" />
         <span className="truncate">Customer Service</span>
         <ExternalLink size={12} className="ml-auto flex-shrink-0 opacity-60" />
       </button>
-      {message && (
-        <p role="alert" className="px-3 pt-1 text-[11px] leading-snug text-[#F0C9A0]">{message}</p>
+      {cs.message && (
+        <p role="alert" className="px-3 pt-1 text-[11px] leading-snug text-[#F0C9A0]">{cs.message}</p>
+      )}
+    </div>
+  )
+}
+
+/** The switcher tile for Customer Service. Opens a new tab instead of switching module. */
+function CustomerServiceTile({ cs, wide }: { cs: CustomerService; wide: boolean }) {
+  return (
+    <div className={wide ? 'sm:col-span-2' : undefined}>
+      <button
+        onClick={cs.open}
+        disabled={cs.busy}
+        className="flex items-center gap-3 w-full px-3 py-2.5 min-h-[60px] rounded-xl text-left transition-colors hover:bg-[#F8F2E8] disabled:opacity-60"
+      >
+        <span className="flex items-center justify-center w-10 h-10 rounded-lg flex-shrink-0 bg-[#F0E6D6] text-[#4A2E1A]">
+          <Headset size={20} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block type-semicondensed text-[15px] font-bold text-[#2B1A0E]">Customer Service</span>
+          <span className="block text-xs text-[#6B5A4A]">
+            {cs.busy ? 'Signing you in…' : 'Customer messages inbox, opens in a new tab'}
+          </span>
+        </span>
+        <ExternalLink size={14} className="flex-shrink-0 text-[#6B5A4A]" />
+      </button>
+      {cs.message && (
+        <p role="alert" className="px-3 pt-1 text-xs leading-snug text-[#A8452B]">{cs.message}</p>
       )}
     </div>
   )
@@ -145,11 +181,13 @@ function storeModule(id: string) {
  * 模块切换面板。桌面是贴着侧栏的浮层,手机是底部抽屉 —— 手机侧栏只有
  * 240px 宽,两栏格子塞不进去。
  */
-function ModuleSwitcher({ modules, currentId, onPick, onClose }: {
+function ModuleSwitcher({ modules, currentId, onPick, onClose, cs }: {
   modules: NavGroup[]
   currentId: string | null
   onPick: (id: string) => void
   onClose: () => void
+  /** Present only for staff with cs_role. */
+  cs: CustomerService | null
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -192,6 +230,8 @@ function ModuleSwitcher({ modules, currentId, onPick, onClose }: {
               </button>
             )
           })}
+          {/* Alone on the last row when the modules fill theirs: let it span both columns. */}
+          {cs && <CustomerServiceTile cs={cs} wide={modules.length % 2 === 0} />}
         </div>
       </div>
     </>
@@ -228,6 +268,10 @@ export function SidebarContent({ onNavigate, onClose }: {
 
   // 选模块只换侧栏列出的页面,不跳转:手机上一跳转抽屉就关了,
   // 用户还得再打开一次才能选到真正要去的那一页。
+  const cs = useCustomerService(() => { setSwitcherOpen(false); onNavigate() })
+  const hasCs = !!staff?.cs_role
+  const switcher = !flat && !!current
+
   function pickModule(id: string) {
     setPicked(id)
     storeModule(id)
@@ -278,6 +322,7 @@ export function SidebarContent({ onNavigate, onClose }: {
               currentId={current.id}
               onPick={pickModule}
               onClose={() => setSwitcherOpen(false)}
+              cs={hasCs ? cs : null}
             />
           )}
         </div>
@@ -324,7 +369,7 @@ export function SidebarContent({ onNavigate, onClose }: {
             badge={leaf.id === 'feedback' ? newFeedback : 0}
           />
         ))}
-        {staff?.cs_role && <CustomerServiceLink onNavigate={onNavigate} />}
+        {hasCs && !switcher && <CustomerServiceLink cs={cs} />}
         <button
           onClick={() => { signOut(); onNavigate() }}
           className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-sm text-[#D4C4B0] hover:bg-[#5A3A22] hover:text-[#F5F0E8] transition-colors"
