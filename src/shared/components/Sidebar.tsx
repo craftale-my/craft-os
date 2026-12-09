@@ -6,7 +6,7 @@ import {
   CalendarCheck, Wallet, Palmtree, Receipt, CalendarDays, Network,
   ShoppingBasket, Truck, Package, ShoppingCart, PackageCheck, Boxes, Trash2, ArrowLeftRight,
   ChefHat, Headset, ExternalLink, MessageSquare,
-  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck,
+  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck, BookText,
   Landmark, LayoutDashboard, BookOpen, Stamp, Plug, ArrowDownToLine, ArrowUpFromLine, Link2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -65,6 +65,8 @@ const ICONS: Record<string, LucideIcon> = {
   menu: UtensilsCrossed,
   'pos-settings': Printer,
   'pos-einvoice': FileCheck,
+  handbook: BookOpen,
+  'handbook-articles': BookText,
   settings: Settings,
   feedback: MessageSquare,
 }

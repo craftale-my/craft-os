@@ -7,8 +7,9 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../../features/auth/AuthContext', () => ({ useAuth: () => ({ staff: null }) }))
 vi.mock('./lookups', () => ({ useLookups: () => ({ roleCaps: {} }) }))
 
-import { canReviewStaff, canReadStaffPrivate, isManagerTier, creatableRanks } from './permissions'
-import type { Rank, SystemRole, Staff } from '../types'
+import { canReviewStaff, canReadStaffPrivate, isManagerTier, creatableRanks, canManageHrRecords, canManageSalary } from './permissions'
+import { DEFAULT_SYSTEM_ROLE_CAPS, SYSTEM_ROLES } from '../types'
+import type { Capability, Rank, SystemRole, Staff } from '../types'
 
 type Me = Pick<Staff, 'rank' | 'system_role' | 'department' | 'branch' | 'branch_id'>
 type Target = Pick<Staff, 'rank' | 'department' | 'branch' | 'branch_id'>
@@ -148,5 +149,100 @@ describe('isManagerTier / creatableRanks', () => {
     expect(creatableRanks(who('supervisor', 'supervisor'))).toEqual(['trainee', 'junior', 'senior'])
     expect(creatableRanks(who('senior', 'hr'))).toEqual(['trainee', 'junior', 'senior'])
     expect(creatableRanks(null)).toEqual(['trainee', 'junior', 'senior'])
+  })
+})
+
+// ─── Leave / Claims / Salary team-view gates ────────────────────────────────
+
+const RANKS: Rank[] = ['trainee', 'junior', 'senior', 'supervisor', 'manager']
+type Caps = Partial<Record<SystemRole, Partial<Record<Capability, boolean>>>>
+/** can() as useCan() builds it: the role's row of the (possibly overridden) matrix. */
+const canFor = (role: SystemRole, overrides: Caps = {}) => (cap: Capability) =>
+  !!({ ...DEFAULT_SYSTEM_ROLE_CAPS[role], ...(overrides[role] ?? {}) })[cap]
+const who = (rank: Rank, system_role: SystemRole) => ({ rank, system_role })
+
+describe('canManageHrRecords (Leave + Claims team view)', () => {
+  it('is false with no staff', () => {
+    expect(canManageHrRecords(null, () => true)).toBe(false)
+  })
+
+  it('low-rank hr / admin / owner / manager / supervisor roles see the team view', () => {
+    for (const role of ['hr', 'admin', 'owner', 'manager', 'supervisor'] as SystemRole[]) {
+      expect(canManageHrRecords(who('junior', role), canFor(role)), role).toBe(true)
+    }
+  })
+
+  it('plain staff do not', () => {
+    for (const rank of ['trainee', 'junior', 'senior'] as Rank[]) {
+      expect(canManageHrRecords(who(rank, 'staff'), canFor('staff')), rank).toBe(false)
+    }
+  })
+
+  it('nobody loses the view they had by rank, whatever their system role or the matrix says', () => {
+    const noHr: Caps = Object.fromEntries(SYSTEM_ROLES.map(r => [r, { manage_hr: false }]))
+    for (const rank of ['supervisor', 'manager'] as Rank[]) {
+      for (const role of SYSTEM_ROLES) {
+        expect(canManageHrRecords(who(rank, role), canFor(role, noHr)), `${rank}/${role}`).toBe(true)
+      }
+    }
+  })
+
+  it('the Owner can take manage_hr away from a role', () => {
+    expect(canManageHrRecords(who('senior', 'hr'), canFor('hr', { hr: { manage_hr: false } }))).toBe(false)
+  })
+
+  it('granting manage_hr to the staff role does not open a view RLS would leave empty', () => {
+    expect(canManageHrRecords(who('senior', 'staff'), canFor('staff', { staff: { manage_hr: true } }))).toBe(false)
+  })
+
+  it('falls back to the rank-derived role when system_role is missing', () => {
+    const legacy = { rank: 'junior', system_role: undefined } as unknown as Pick<Staff, 'rank' | 'system_role'>
+    expect(canManageHrRecords(legacy, canFor('staff'))).toBe(false)
+  })
+
+  it('with default caps, matches the RLS rule for every rank x role', () => {
+    for (const rank of RANKS) for (const role of SYSTEM_ROLES) {
+      const rls = rank === 'supervisor' || rank === 'manager'
+        || ['hr', 'supervisor', 'manager', 'admin', 'owner'].includes(role)
+      expect(canManageHrRecords(who(rank, role), canFor(role)), `${rank}/${role}`).toBe(rls)
+    }
+  })
+})
+
+describe('canManageSalary (all-staff salary table)', () => {
+  it('is false with no staff', () => {
+    expect(canManageSalary(null, () => true)).toBe(false)
+  })
+
+  it('low-rank hr / manager / admin / owner roles see the table', () => {
+    for (const role of ['hr', 'manager', 'admin', 'owner'] as SystemRole[]) {
+      expect(canManageSalary(who('junior', role), canFor(role)), role).toBe(true)
+    }
+  })
+
+  it('rank manager keeps it whatever the system role or matrix', () => {
+    for (const role of SYSTEM_ROLES) {
+      expect(canManageSalary(who('manager', role), canFor(role, { [role]: { view_salary: false } })), role).toBe(true)
+    }
+  })
+
+  it('supervisors and staff see only their own payslips', () => {
+    expect(canManageSalary(who('supervisor', 'supervisor'), canFor('supervisor'))).toBe(false)
+    expect(canManageSalary(who('senior', 'staff'), canFor('staff'))).toBe(false)
+  })
+
+  it('granting view_salary to supervisor does not open a table RLS would leave empty', () => {
+    expect(canManageSalary(who('supervisor', 'supervisor'), canFor('supervisor', { supervisor: { view_salary: true } }))).toBe(false)
+  })
+
+  it('the Owner can take view_salary away from hr', () => {
+    expect(canManageSalary(who('senior', 'hr'), canFor('hr', { hr: { view_salary: false } }))).toBe(false)
+  })
+
+  it('with default caps, matches the RLS rule for every rank x role', () => {
+    for (const rank of RANKS) for (const role of SYSTEM_ROLES) {
+      const rls = rank === 'manager' || ['hr', 'manager', 'admin', 'owner'].includes(role)
+      expect(canManageSalary(who(rank, role), canFor(role)), `${rank}/${role}`).toBe(rls)
+    }
   })
 })

@@ -60,6 +60,7 @@ export type Capability =
   | 'use_procurement'     // raise POs, receive goods, view inventory
   | 'accounts_entry'      // enter and submit accounting drafts (SQL: has_accounts_cap)
   | 'accounts_approve'    // approve drafts for AutoCount, retry pushes, Accounts Settings (SQL: has_accounts_cap)
+  | 'manage_handbook'     // write, publish and delete Handbook articles and categories (SQL: has_handbook_cap)
 
 export const CAPABILITIES: { key: Capability; label: string }[] = [
   { key: 'view_team',           label: 'View Team' },
@@ -79,6 +80,7 @@ export const CAPABILITIES: { key: Capability; label: string }[] = [
   { key: 'use_procurement',     label: 'Use Procurement' },
   { key: 'accounts_entry',      label: 'Enter accounting documents' },
   { key: 'accounts_approve',    label: 'Approve accounting documents' },
+  { key: 'manage_handbook',     label: 'Manage Handbook' },
 ]
 
 type CapMap = Partial<Record<Capability, boolean>>
@@ -94,6 +96,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: true, use_procurement: true,
     accounts_entry: true, accounts_approve: true,
+    manage_handbook: true,
   },
   admin: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -104,6 +107,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: true, use_procurement: true,
     accounts_entry: true, accounts_approve: false,
+    manage_handbook: true,
   },
   hr: {
     view_team: true, manage_staff: true, manage_schedule: false, conduct_reviews: false,
@@ -114,6 +118,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: false,
     manage_procurement: false, use_procurement: false,
     accounts_entry: false, accounts_approve: false,
+    manage_handbook: true,
   },
   manager: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -124,6 +129,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: true, use_procurement: true,
     accounts_entry: false, accounts_approve: false,
+    manage_handbook: false,
   },
   supervisor: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -135,6 +141,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     // Supervisors raise POs and receive goods, but don't own the master data.
     manage_procurement: false, use_procurement: true,
     accounts_entry: false, accounts_approve: false,
+    manage_handbook: false,
   },
   staff: {
     view_team: false, manage_staff: false, manage_schedule: false, conduct_reviews: false,
@@ -145,6 +152,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: false, use_procurement: false,
     accounts_entry: false, accounts_approve: false,
+    manage_handbook: false,
   },
 }
 
@@ -651,6 +659,8 @@ export interface Attendance {
   late_excused: boolean
   late_excused_by: string | null
   late_excused_at: string | null
+  /** Set by the hourly flag_missed_clock_outs() job: clocked in, never clocked out. */
+  missed_clock_out?: boolean
   notes: string | null
   recorded_by: string | null
   created_at: string
@@ -743,7 +753,12 @@ export interface LeaveRequest {
   start_date: string
   end_date: string
   total_days: number
+  /** 'am' / 'pm' for half a day; null for full days. */
+  half_day?: 'am' | 'pm' | null
+  /** Emergency Leave only: days taken out of annual leave at approval. */
+  al_days?: number
   reason: string | null
+  /** Path inside the private leave-attachments bucket (old rows: a full URL). */
   attachment_url: string | null
   status: 'pending' | 'approved' | 'rejected' | 'cancelled'
   reviewed_by: string | null

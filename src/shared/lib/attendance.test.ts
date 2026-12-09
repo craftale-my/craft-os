@@ -3,6 +3,7 @@ import {
   calcLateness,
   isOvernightShift,
   localDateStr,
+  manualClockOutIso,
   prevDateStr,
   resolveAttendanceDate,
   shiftDurationHours,
@@ -201,5 +202,23 @@ describe('resolveAttendanceDate', () => {
     // starting a NEW shift, even if 31 Jul was never clocked out.
     expect(r(new Date(2026, 7, 1, 17, 0, 0), NIGHT, OPEN)).toBe('2026-08-01')
     expect(r(new Date(2026, 7, 1, 9, 0, 0), null, OPEN)).toBe('2026-08-01')
+  })
+})
+
+describe('manualClockOutIso', () => {
+  it('reads the time as Malaysia time on the attendance day', () => {
+    expect(manualClockOutIso('2026-12-09', '18:30', '2026-12-09T01:00:00.000Z')).toBe('2026-12-09T10:30:00.000Z')
+  })
+  it('rolls a night shift clock-out to the next day', () => {
+    // clocked in 5:02pm MYT, left 1:00am
+    expect(manualClockOutIso('2026-12-09', '01:00', '2026-12-09T09:02:00.000Z')).toBe('2026-12-09T17:00:00.000Z')
+  })
+  it('works without a clock-in', () => {
+    expect(manualClockOutIso('2026-12-09', '09:00', null)).toBe('2026-12-09T01:00:00.000Z')
+  })
+  it('rejects anything that is not HH:MM', () => {
+    expect(manualClockOutIso('2026-12-09', '25:00', null)).toBeNull()
+    expect(manualClockOutIso('2026-12-09', '', null)).toBeNull()
+    expect(manualClockOutIso('9 Dec', '10:00', null)).toBeNull()
   })
 })
