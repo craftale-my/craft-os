@@ -1,0 +1,106 @@
+import { supabase } from '../../shared/lib/supabase'
+import type { AcDraft, DocType, DraftStatus, MasterKind, MasterRow } from './types'
+
+const DRAFT_COLUMNS = 'id, push_ref, doc_type, status, payload, doc_date, party_code, total, description, created_by, created_at, ' +
+  'updated_at, submitted_at, approved_by, approved_at, reject_reason, fail_kind, autocount_doc_no, last_error'
+
+export async function fetchDrafts(opts: { docType?: DocType; statuses?: DraftStatus[]; limit?: number } = {}): Promise<AcDraft[]> {
+  let q = supabase.from('ac_drafts').select(DRAFT_COLUMNS).order('updated_at', { ascending: false }).limit(opts.limit ?? 200)
+  if (opts.docType) q = q.eq('doc_type', opts.docType)
+  if (opts.statuses?.length) q = q.in('status', opts.statuses)
+  const { data, error } = await q
+  if (error) throw new Error(`Loading documents failed: ${error.message}`)
+  return (data ?? []) as unknown as AcDraft[]
+}
+
+export async function fetchDraft(id: string): Promise<AcDraft | null> {
+  const { data, error } = await supabase.from('ac_drafts').select(DRAFT_COLUMNS).eq('id', id).maybeSingle()
+  if (error) throw new Error(`Loading the document failed: ${error.message}`)
+  return data as unknown as AcDraft | null
+}
+
+export interface SaveInput {
+  id: string
+  docType: DocType
+  payload: Record<string, unknown>
+  docDate: string
+  partyCode: string | null
+  total: number
+  description: string
+}
+
+const rpc = async (fn: string, args: Record<string, unknown>): Promise<void> => {
+  const { error } = await supabase.rpc(fn, args)
+  if (error) throw new Error(error.message)
+}
+
+export const saveDraft = (i: SaveInput) => rpc('ac_save_draft', {
+  p_id: i.id, p_doc_type: i.docType, p_payload: i.payload, p_doc_date: i.docDate,
+  p_party_code: i.partyCode, p_total: i.total, p_description: i.description,
+})
+export const submitDraft = (id: string) => rpc('ac_submit', { p_id: id })
+export const approveDraft = (id: string) => rpc('ac_approve', { p_id: id })
+export const rejectDraft = (id: string, reason: string) => rpc('ac_reject', { p_id: id, p_reason: reason })
+export const retryDraft = (id: string) => rpc('ac_retry', { p_id: id })
+
+export async function fetchMaster(kind: MasterKind, activeOnly = true): Promise<MasterRow[]> {
+  let q = supabase.from('ac_master').select('kind, code, name, is_active, source').eq('kind', kind).order('code').limit(5000)
+  if (activeOnly) q = q.eq('is_active', true)
+  const { data, error } = await q
+  if (error) throw new Error(`Loading ${kind} list failed: ${error.message}`)
+  return (data ?? []) as MasterRow[]
+}
+
+export async function saveManual(kind: MasterKind, code: string, name: string): Promise<void> {
+  const { error } = await supabase.from('ac_master')
+    .upsert({ kind, code: code.trim(), name: name.trim(), source: 'manual', is_active: true }, { onConflict: 'kind,code' })
+  if (error) throw new Error(error.message)
+}
+
+export async function deleteManual(kind: MasterKind, code: string): Promise<void> {
+  const { error } = await supabase.from('ac_master').delete().eq('kind', kind).eq('code', code).eq('source', 'manual')
+  if (error) throw new Error(error.message)
+}
+
+/** How many active rows each synced list holds, and when the newest row was copied. */
+export async function fetchSyncSummary(kinds: readonly MasterKind[]): Promise<{ counts: Record<string, number>; lastSync: string | null }> {
+  const counts: Record<string, number> = {}
+  for (const kind of kinds) {
+    const { count, error } = await supabase.from('ac_master').select('code', { count: 'exact', head: true }).eq('kind', kind).eq('is_active', true)
+    if (error) throw new Error(error.message)
+    counts[kind] = count ?? 0
+  }
+  const { data } = await supabase.from('ac_master').select('synced_at').eq('source', 'autocount')
+    .order('synced_at', { ascending: false }).limit(1)
+  return { counts, lastSync: (data?.[0]?.synced_at as string | undefined) ?? null }
+}
+
+export async function fetchStaffNames(ids: string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(ids.filter(Boolean))]
+  if (!unique.length) return {}
+  const { data, error } = await supabase.from('staff').select('id, name').in('id', unique)
+  if (error) throw new Error(error.message)
+  return Object.fromEntries((data ?? []).map(s => [s.id as string, s.name as string]))
+}
+
+export type CallResult<T> = { ok: true; data: T } | { ok: false; error: string }
+
+/** POST to the `autocount` Edge Function; a non-2xx answer's reason is in its body. */
+export async function callAutocount<T = Record<string, unknown>>(body: Record<string, unknown>): Promise<CallResult<T>> {
+  const { data, error } = await supabase.functions.invoke('autocount', { body })
+  if (error) {
+    let detail = error.message
+    const ctx = (error as { context?: Response }).context
+    if (ctx && typeof ctx.json === 'function') {
+      try {
+        const parsed = await ctx.json()
+        if (parsed?.error) detail = parsed.error
+      } catch {
+        // not JSON — keep the generic message
+      }
+    }
+    return { ok: false, error: detail }
+  }
+  if (data?.error) return { ok: false, error: data.error }
+  return { ok: true, data: data as T }
+}
