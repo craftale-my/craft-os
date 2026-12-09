@@ -5,7 +5,7 @@ describe('ACTIONS', () => {
   it('names who may call each action', () => {
     expect(ACTIONS).toEqual({
       test_connection: 'approve', sync_master: 'approve', push: 'approve',
-      list_documents: 'any', get_document: 'any',
+      list_documents: 'any', get_document: 'any', open_items: 'any',
       push_queue: 'job', sync_job: 'job',
     })
   })

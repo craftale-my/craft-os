@@ -8,6 +8,7 @@ export const ACTIONS: Record<string, Access> = {
   push: 'approve',
   list_documents: 'any',
   get_document: 'any',
+  open_items: 'any',
   push_queue: 'job',
   sync_job: 'job',
 }
