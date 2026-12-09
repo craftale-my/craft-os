@@ -88,6 +88,28 @@ describe('visibleNav', () => {
     visibleNav(canWith())
     expect(JSON.stringify(NAV)).toBe(before)
   })
+
+  it('hides Accounts from anyone without an accounts capability', () => {
+    expect(ids(visibleNav(canWith()))).not.toContain('accounts')
+    expect(ids(visibleNav(canWith('access_settings', 'view_team')))).not.toContain('accounts')
+  })
+
+  it('shows entry pages to accounts_entry and approval pages to accounts_approve', () => {
+    const pages = (can: (c: Capability) => boolean) => {
+      const g = visibleNav(can).find(e => e.id === 'accounts')
+      return g && isGroup(g) ? g.children.map(c => c.id) : []
+    }
+    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-journal'])
+    expect(pages(canWith('accounts_approve'))).toEqual(['acc-approvals', 'acc-settings'])
+    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-journal', 'acc-approvals', 'acc-settings'])
+  })
+
+  it('highlights the deepest Accounts page', () => {
+    const nav = visibleNav(canWith('accounts_entry', 'accounts_approve'))
+    expect(activeEntry(nav, '/accounts')).toEqual({ leafId: 'acc-overview', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/journal/new')).toEqual({ leafId: 'acc-journal', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/approvals')).toEqual({ leafId: 'acc-approvals', groupId: 'accounts' })
+  })
 })
 
 describe('activeEntry', () => {
@@ -207,10 +229,10 @@ describe('navShell', () => {
     expect(shell.pinned.map(p => p.id)).toEqual(['profile', 'feedback'])
   })
 
-  it('全权限时五个模块进切换器,固定项单独列出', () => {
+  it('全权限时六个模块进切换器,固定项单独列出', () => {
     const shell = navShell(visibleNav(() => true))
     expect(shell.flat).toBe(false)
-    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'work', 'inventory', 'pos'])
+    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'work', 'inventory', 'pos', 'accounts'])
     expect(shell.pinned.map(p => p.id)).toEqual(['profile', 'settings', 'feedback'])
   })
 

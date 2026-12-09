@@ -108,6 +108,17 @@ export const NAV: NavEntry[] = [
       { id: 'pos-einvoice', label: 'E-invoice',         to: '/pos/einvoice', cap: 'access_settings' },
     ],
   },
+  {
+    id: 'accounts',
+    label: 'Accounts',
+    desc: 'Accounting documents on AutoCount',
+    children: [
+      { id: 'acc-overview',  label: 'Overview',  to: '/accounts',           cap: 'accounts_entry' },
+      { id: 'acc-journal',   label: 'Journal',   to: '/accounts/journal',   cap: 'accounts_entry' },
+      { id: 'acc-approvals', label: 'Approvals', to: '/accounts/approvals', cap: 'accounts_approve' },
+      { id: 'acc-settings',  label: 'Accounts Settings', to: '/accounts/settings', cap: 'accounts_approve' },
+    ],
+  },
   { id: 'profile', label: 'Profile', to: '/profile' },
   { id: 'settings', label: 'Settings', to: '/settings', cap: 'access_settings' },
   { id: 'feedback', label: 'Feedback', to: '/feedback' },
