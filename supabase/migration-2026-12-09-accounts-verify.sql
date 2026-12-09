@@ -128,6 +128,49 @@ set local role authenticated;
 select pg_temp.expect_error($q$select ac_retry('aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaaa')$q$,
   'Only a push that failed on the API key can be retried. Edit and resubmit this one.', '6 retry a validation failure');
 
+-- ---- 6b. a refusal after an unknown answer keeps needs_lookup, through retry -------
+reset role;
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_save_draft('aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'journal', '{"master":{},"details":[]}', '2026-12-09', null, 7, 'verify four');
+select ac_submit('aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+reset role;
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+select ac_approve('aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+reset role;
+do $$ declare v ac_drafts; begin
+  select * into v from ac_claim('aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  perform ac_finish(v.id, 'unknown', null, null, 'timeout', null);
+  update ac_drafts set next_attempt_at = now() - interval '1 second' where id = v.id;
+  select * into v from ac_claim('aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  perform ac_finish(v.id, 'failed_auth', null, null, '401 Unauthorized.', null);
+  if not (select needs_lookup from ac_drafts where id = v.id) then raise exception 'VERIFY FAIL: 6b failed_auth cleared needs_lookup'; end if;
+  begin
+    perform ac_finish(v.id, 'posted', null, null, null, null);
+    raise exception 'VERIFY FAIL: 6b finish accepted on a document that is not being pushed';
+  exception when others then
+    if sqlerrm like 'VERIFY FAIL%' then raise; end if;
+  end;
+end $$;
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+select ac_retry('aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+reset role;
+do $$ declare v ac_drafts; begin
+  select * into v from ac_claim('aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  if v.id is null or not v.needs_lookup then raise exception 'VERIFY FAIL: 6b retry lost needs_lookup'; end if;
+  begin
+    perform ac_finish(v.id, 'posted', ' ', null, null, null);
+    raise exception 'VERIFY FAIL: 6b posted without a document number';
+  exception when others then
+    if sqlerrm like 'VERIFY FAIL%' then raise; end if;
+    if sqlerrm <> 'ac_finish: a posted document needs its AutoCount number' then raise exception 'VERIFY FAIL: 6b unexpected error: %', sqlerrm; end if;
+  end;
+end $$;
+select pg_temp.act_as(owner_id) from _v;
+set local role authenticated;
+
 -- ---- 7. master data: manual rows by approvers only, synced rows by no user --------
 insert into ac_master (kind, code, name, source) values ('journal_type', 'VERIFY', 'Verify', 'manual');
 select pg_temp.expect_error($q$insert into ac_master (kind, code, name, source) values ('account', '999-VERIFY', 'x', 'autocount')$q$,

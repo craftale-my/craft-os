@@ -159,7 +159,7 @@ begin
   if v.status not in ('draft', 'rejected', 'failed') then
     raise exception 'This document can no longer be edited.';
   end if;
-  if v.doc_type <> p_doc_type then
+  if v.doc_type is distinct from p_doc_type then
     raise exception 'A draft cannot change its document type.';
   end if;
   update ac_drafts set
@@ -239,6 +239,8 @@ begin
   perform ac_log(p_id, 'retry');
 end $$;
 
+-- needs_lookup is cleared only by 'posted'. A refusal (validation, API key) says nothing about an EARLIER attempt
+-- whose answer was never known, so the next claim must still look the document up before sending.
 -- Claim one draft for pushing. needs_lookup turns true whenever the previous attempt's answer is not known
 -- (status unknown, or a push that started over 5 minutes ago and never finished).
 create or replace function ac_claim(p_id uuid default null) returns setof ac_drafts
@@ -268,15 +270,18 @@ begin
     raise exception 'ac_finish: document % is not being pushed', p_id;
   end if;
   if p_outcome = 'posted' then
+    if length(trim(coalesce(p_doc_no, ''))) = 0 then
+      raise exception 'ac_finish: a posted document needs its AutoCount number';
+    end if;
     update ac_drafts set status = 'posted', autocount_doc_no = p_doc_no, autocount_location = p_location,
                          needs_lookup = false, fail_kind = null, last_error = null, next_attempt_at = null, updated_at = now()
     where id = p_id;
   elsif p_outcome = 'failed_validation' then
     update ac_drafts set status = 'failed', fail_kind = 'validation', last_error = left(p_error, 1000),
-                         needs_lookup = false, next_attempt_at = null, updated_at = now() where id = p_id;
+                         next_attempt_at = null, updated_at = now() where id = p_id;
   elsif p_outcome = 'failed_auth' then
     update ac_drafts set status = 'failed', fail_kind = 'auth', last_error = left(p_error, 1000),
-                         needs_lookup = false, next_attempt_at = null, updated_at = now() where id = p_id;
+                         next_attempt_at = null, updated_at = now() where id = p_id;
   elsif p_outcome = 'rate_limited' then
     update ac_drafts set status = 'approved', next_attempt_at = coalesce(p_retry_at, now() + interval '1 minute'),
                          updated_at = now() where id = p_id;
