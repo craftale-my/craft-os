@@ -148,7 +148,7 @@ async function actionList(cfg: AcConfig, body: Record<string, unknown>) {
   const list = Array.isArray(data) ? data : []
   const rows = list.map((row) => {
     const m = field(row, 'master')
-    const total = [field(m, 'netTotal'), field(m, 'localNetTotal'), field(m, 'total')].find(v => typeof v === 'number')
+    const total = [field(m, 'netTotal'), field(m, 'netTotalDR'), field(m, 'localNetTotal'), field(m, 'localNetTotalDR'), field(m, 'total'), field(m, 'totalDR')].find(v => typeof v === 'number')
     return {
       docNo: str(field(m, 'docNo')), docDate: str(field(m, 'docDate')).slice(0, 10), description: str(field(m, 'description')),
       total: num(total), cancelled: field(m, 'cancelled') === true, ref: spec.refField ? str(field(m, spec.refField)) : '',
