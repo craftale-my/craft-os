@@ -6,6 +6,7 @@ import type { MemberLedger, MemberPage } from './membersApi'
 const h = vi.hoisted(() => ({
   owner: false,
   search: vi.fn(), ledger: vi.fn(), adjust: vi.fn(), del: vi.fn(), settings: vi.fn(), saveSettings: vi.fn(), failures: vi.fn(), resolve: vi.fn(),
+  saveRewardSettings: vi.fn(), birthday: vi.fn(), rewards: vi.fn(), stats: vi.fn(),
 }))
 vi.mock('../../../shared/lib/permissions', () => ({ useCan: () => ({ can: () => true, isOwner: h.owner }) }))
 vi.mock('./membersApi', () => ({
@@ -18,7 +19,14 @@ vi.mock('./membersApi', () => ({
   saveMemberSettings: (s: unknown) => h.saveSettings(s),
   fetchEarnFailures: () => h.failures(),
   resolveEarnFailure: (id: string) => h.resolve(id),
+  saveRewardSettings: (s: unknown) => h.saveRewardSettings(s),
+  setMemberBirthday: (id: string, d: number | null, m: number | null) => h.birthday(id, d, m),
+  fetchRewards: () => h.rewards(),
+  saveReward: vi.fn(),
+  fetchReturningStats: () => h.stats(),
+  importReturning: vi.fn(),
 }))
+vi.mock('../menu/menuEditorApi', () => ({ fetchLookups: async () => ({ categories: [], catalogs: [], groups: [], addOns: [] }) }))
 
 import MembersPage, { SEARCH_DEBOUNCE_MS } from './MembersPage'
 
@@ -30,13 +38,13 @@ const PAGE: MemberPage = {
   ],
 }
 const LEDGER: MemberLedger = {
-  member: { ...PAGE.rows[0], deletedAt: null },
+  member: { ...PAGE.rows[0], deletedAt: null, birthdayDay: 14, birthdayMonth: 3 },
   entries: [
     { id: 'e2', at: '2026-11-22T10:00:00Z', kind: 'refund', points: -5, billId: 'b1', billNo: '261122-004', branchName: 'Craft Cafe Cheras', reason: null, staffName: null },
     { id: 'e1', at: '2026-11-22T09:00:00Z', kind: 'earn', points: 125, billId: 'b1', billNo: '261122-004', branchName: 'Craft Cafe Cheras', reason: null, staffName: null },
   ],
 }
-const SETTINGS = { rate: 1, qrEnabled: true, smsDailyCap: 300, smsSentToday: 4 }
+const SETTINGS = { rate: 1, qrEnabled: true, smsDailyCap: 300, smsSentToday: 4, rewardsEnabled: false, welcomePoints: 30, returningPoints: 50, expiryMonths: 12 }
 
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); await Promise.resolve() })
@@ -61,6 +69,10 @@ beforeEach(() => {
   h.saveSettings.mockReset().mockImplementation(async (s: object) => ({ ...SETTINGS, ...s }))
   h.failures.mockReset().mockResolvedValue([])
   h.resolve.mockReset().mockResolvedValue(undefined)
+  h.saveRewardSettings.mockReset().mockImplementation(async (s: object) => ({ ...SETTINGS, ...s }))
+  h.birthday.mockReset().mockResolvedValue(undefined)
+  h.rewards.mockReset().mockResolvedValue([])
+  h.stats.mockReset().mockResolvedValue({ total: 0, joined: 0 })
 })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
@@ -68,8 +80,9 @@ describe('MembersPage', () => {
   it('loading, then the list: full number, joined, points, last visit', async () => {
     let resolve: (p: MemberPage) => void = () => {}
     h.search.mockReturnValue(new Promise<MemberPage>((r) => { resolve = r }))
+    h.rewards.mockReturnValue(new Promise(() => {}))        // the rewards list below loads too
     render(<MembersPage />)
-    expect(screen.getByText('Loading…')).toBeTruthy()
+    expect(screen.getAllByText('Loading…')).toHaveLength(2)
     await act(async () => { resolve(PAGE) })
     await settle()
     expect(h.search).toHaveBeenCalledWith('', 0)
@@ -334,6 +347,93 @@ describe('MembersPage', () => {
     fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
     await settle()
     expect(h.saveSettings).toHaveBeenCalledWith({ rate: 2, qrEnabled: false, smsDailyCap: 300 })
+    expect(h.saveRewardSettings).not.toHaveBeenCalled()
     expect(within(section).getByRole('status').textContent).toBe('Saved')
+  })
+
+  it('the owner: the reward settings load, are checked, and save with member_reward_settings_set', async () => {
+    h.owner = true
+    await openPage()
+    const section = screen.getByRole('region', { name: 'Member settings' })
+    const sw = within(section).getByRole('switch', { name: 'Rewards' }) as HTMLInputElement
+    expect(sw.checked).toBe(false)
+    expect((within(section).getByLabelText('Welcome points') as HTMLInputElement).value).toBe('30')
+    expect((within(section).getByLabelText('Returning member points') as HTMLInputElement).value).toBe('50')
+    const months = within(section).getByLabelText('Points expire after (months)') as HTMLInputElement
+    expect(months.value).toBe('12')
+    expect(within(section).getByText('0 = never')).toBeTruthy()
+    fireEvent.change(months, { target: { value: '121' } })
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    expect(within(section).getByRole('alert').textContent).toBe('Points expire after 0 to 120 months.')
+    expect(h.saveRewardSettings).not.toHaveBeenCalled()
+    fireEvent.change(months, { target: { value: '0' } })
+    fireEvent.click(sw)
+    fireEvent.change(within(section).getByLabelText('Welcome points'), { target: { value: '40' } })
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    await settle()
+    expect(h.saveRewardSettings).toHaveBeenCalledWith({ rewardsEnabled: true, welcomePoints: 40, returningPoints: 50, expiryMonths: 0 })
+    expect(h.saveSettings).not.toHaveBeenCalled()
+    expect(within(section).getByRole('status').textContent).toBe('Saved')
+    expect((within(section).getByRole('switch', { name: 'Rewards' }) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('the rewards list shows for everyone; returning members for the owner only', async () => {
+    await openPage()
+    expect(screen.getByRole('region', { name: 'Rewards' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Returning members' })).toBeNull()
+    expect(h.stats).not.toHaveBeenCalled()
+    cleanup()
+    h.owner = true
+    await openPage()
+    expect(screen.getByRole('region', { name: 'Returning members' })).toBeTruthy()
+  })
+
+  it('the member panel: the new ledger kinds and the birthday, with Change for the owner only', async () => {
+    h.ledger.mockResolvedValue({ ...LEDGER, entries: [
+      { id: 'e4', at: '2026-12-09T10:00:00Z', kind: 'redeem', points: -150, billId: 'b2', billNo: '261209-001', branchName: 'Craft Cafe Cheras', reason: 'Any drink', staffName: 'Ana' },
+      { id: 'e3', at: '2026-12-09T09:00:00Z', kind: 'bonus', points: 30, billId: null, billNo: null, branchName: null, reason: 'welcome', staffName: null },
+    ] })
+    await openPage()
+    let panel = await openMember()
+    const rows = within(within(panel).getByRole('table', { name: 'Ledger' })).getAllByRole('row')
+    expect(rows[1].textContent).toContain('Reward')
+    expect(rows[1].textContent).toContain('261209-001 · Any drink')
+    expect(rows[2].textContent).toContain('Bonus')
+    expect(panel.textContent).toContain('Birthday 14 March')
+    expect(within(panel).queryByRole('button', { name: 'Change' })).toBeNull()
+    cleanup()
+    h.owner = true
+    await openPage()
+    panel = await openMember()
+    expect(within(panel).getByRole('button', { name: 'Change' })).toBeTruthy()
+  })
+
+  it('the owner changes a birthday: a real date is checked, then sent, then the ledger reloads', async () => {
+    h.owner = true
+    await openPage()
+    const panel = await openMember()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Change' }))
+    const day = within(panel).getByLabelText('Day') as HTMLSelectElement
+    const month = within(panel).getByLabelText('Month') as HTMLSelectElement
+    expect(day.value).toBe('14')
+    expect(month.value).toBe('3')
+    fireEvent.change(day, { target: { value: '31' } })
+    fireEvent.change(month, { target: { value: '4' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save birthday' }))
+    expect(within(panel).getByRole('alert').textContent).toBe('That birthday is not a real date.')
+    expect(h.birthday).not.toHaveBeenCalled()
+    fireEvent.change(day, { target: { value: '30' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save birthday' }))
+    await settle()
+    expect(h.birthday).toHaveBeenCalledWith('m1', 30, 4)
+    expect(h.ledger).toHaveBeenCalledTimes(2)
+    expect(within(panel).queryByLabelText('Day')).toBeNull()
+  })
+
+  it('a member without a birthday says so', async () => {
+    h.ledger.mockResolvedValue({ ...LEDGER, member: { ...LEDGER.member, birthdayDay: null, birthdayMonth: null } })
+    await openPage()
+    const panel = await openMember()
+    expect(panel.textContent).toContain('Birthday not set')
   })
 })
