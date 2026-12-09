@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DOC, PUSHABLE, STATUS_CODES, agingRows, checkPayload, partyBody, readPages, settledBy, statusBody, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, rowsCarryRef, withPushRef,
+  DOC, PUSHABLE, STATUS_CODES, agingRows, agingUnknownParties, checkPayload, partyBody, readPages, settledBy, statusBody, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, rowsCarryRef, withPushRef,
 } from './documents.ts'
 
 const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number; description?: unknown }>, master: Record<string, unknown> = {}) => ({
@@ -729,5 +729,21 @@ describe('statusBody', () => {
     expect(statusBody('quotation', 'toString')).toEqual({ error: 'status must be one of: pending, success, lost' })
     expect(statusBody('quotation', 'lost', ' ')).toEqual({ error: 'A lost quotation needs a reason' })
     expect(statusBody('quotation', 'lost', 'x'.repeat(101))).toEqual({ error: 'The lost reason is over 100 characters' })
+  })
+})
+
+describe('aging without an outstanding amount (purchase invoices)', () => {
+  const rows = [
+    { master: { docNo: 'PI-1', docDate: '2026-11-01', creditorCode: '400-A', creditorName: 'A', netTotal: 9, outstandingAmount: null, status: 'Due Today' } },
+    { master: { docNo: 'PI-2', docDate: '2026-11-01', creditorCode: '400-B', creditorName: 'B', netTotal: 5, outstandingAmount: null, status: 'Full Payment' } },
+    { master: { docNo: 'PI-3', docDate: '2026-11-01', creditorCode: '400-C', creditorName: 'C', netTotal: 5, outstandingAmount: null, status: 'Overdue', cancelled: true } },
+    { master: { docNo: 'PI-4', docDate: '2026-11-01', creditorCode: '400-A', creditorName: 'A', netTotal: 7, outstandingAmount: null, status: 'Partial Payment' } },
+  ]
+  it('names the parties whose open items must be read', () => {
+    expect(agingUnknownParties('supplier', rows)).toEqual(['400-A'])
+  })
+  it('fills the amount from the open items and leaves out what it cannot fill', () => {
+    const got = agingRows('supplier', rows, new Map([['PI-1', 4]]))
+    expect(got.map(r => [r.docNo, r.outstanding])).toEqual([['PI-1', 4]])
   })
 })

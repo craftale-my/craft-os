@@ -30,7 +30,7 @@ import { resolveSecretKey } from '../_shared/secretKey.ts'
 import { ACTIONS, decide, secretMatches } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
 import {
-  DOC, HAS_KNOCKOFF_DETAILS, agingRows, isLedger, readPages, settledBy, statusBody, voidTarget, type LedgerDocType,
+  DOC, HAS_KNOCKOFF_DETAILS, agingRows, agingUnknownParties, isLedger, readPages, settledBy, statusBody, voidTarget, type LedgerDocType,
 } from './documents.ts'
 import { pushOne, pushQueue, pushSettlement, type DraftRow, type PushPorts } from './push.ts'
 import { syncAll, type SyncPorts } from './sync.ts'
@@ -267,6 +267,8 @@ const side = (v: unknown): 'customer' | 'supplier' => {
 const todayMy = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
 
 const AGING_MAX_PAGES = 20
+/** One AutoCount call per supplier with unpaid bills; the rate limit is 100 a minute. */
+const AGING_MAX_PARTIES = 60
 
 async function actionAging(cfg: AcConfig, body: Record<string, unknown>) {
   const s = side(body.side)
@@ -282,7 +284,17 @@ async function actionAging(cfg: AcConfig, body: Record<string, unknown>) {
       if (!Array.isArray(data)) throw new Refusal('AutoCount sent an unexpected listing', 502)
       return data
     }, AGING_MAX_PAGES)
-    return { rows: agingRows(s, rows), truncated }
+    // A purchase invoice carries no outstanding amount: read the open items of each supplier that has unpaid ones.
+    const parties = agingUnknownParties(s, rows)
+    const open = new Map<string, number>()
+    for (const accNo of parties.slice(0, AGING_MAX_PARTIES)) {
+      const r = mustBeOk(await acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo, docDate: to } }))
+      for (const row of Array.isArray(r.body) ? r.body : []) {
+        const left = Math.round((Math.abs(num(field(row, 'amount'))) - Math.abs(num(field(row, 'knockOffAmount')))) * 100) / 100
+        open.set(str(field(row, 'docNo')), left)
+      }
+    }
+    return { rows: agingRows(s, rows, open), truncated: truncated || parties.length > AGING_MAX_PARTIES }
   })
 }
 

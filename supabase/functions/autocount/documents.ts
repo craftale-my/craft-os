@@ -438,23 +438,42 @@ export interface AgingRow {
   partyCode: string; partyName: string; docNo: string; docDate: string; dueDate: string; total: number; outstanding: number
 }
 
-/** Invoice (customer) or purchase invoice (supplier) listing rows that are live and not fully paid. */
-export function agingRows(side: 'customer' | 'supplier', rows: unknown[]): AgingRow[] {
+/**
+ * Invoice (customer) or purchase invoice (supplier) listing rows that are live and not fully paid.
+ * AutoCount sends no outstanding amount on a purchase invoice: `open` (document number to amount still owed,
+ * read from the supplier's open items) fills it in, and a row it cannot fill is left out.
+ */
+export function agingRows(side: 'customer' | 'supplier', rows: unknown[], open?: ReadonlyMap<string, number>): AgingRow[] {
   const code = side === 'customer' ? 'debtorCode' : 'creditorCode'
   const name = side === 'customer' ? 'debtorName' : 'creditorName'
   const out: AgingRow[] = []
   for (const row of rows) {
     const m = field(row, 'master')
     if (field(m, 'cancelled') === true) continue
-    const outstanding = numberOrNull(field(m, 'outstandingAmount'))
+    const docNo = text(field(m, 'docNo'))
+    const outstanding = numberOrNull(field(m, 'outstandingAmount')) ?? open?.get(docNo) ?? null
     if (outstanding === null || outstanding <= 0) continue
     out.push({
-      partyCode: text(field(m, code)), partyName: text(field(m, name)), docNo: text(field(m, 'docNo')),
+      partyCode: text(field(m, code)), partyName: text(field(m, name)), docNo,
       docDate: text(field(m, 'docDate')).slice(0, 10), dueDate: text(field(m, 'dueDate')).slice(0, 10),
       total: numberOrNull(field(m, 'netTotal')) ?? numberOrNull(field(m, 'finalTotal')) ?? 0, outstanding,
     })
   }
   return out
+}
+
+/** Party codes whose live, not fully paid documents carry no outstanding amount, so their open items must be read. */
+export function agingUnknownParties(side: 'customer' | 'supplier', rows: unknown[]): string[] {
+  const code = side === 'customer' ? 'debtorCode' : 'creditorCode'
+  const out = new Set<string>()
+  for (const row of rows) {
+    const m = field(row, 'master')
+    if (field(m, 'cancelled') === true || numberOrNull(field(m, 'outstandingAmount')) !== null) continue
+    if (text(field(m, 'status')).toLowerCase() === 'full payment') continue
+    const c = text(field(m, code))
+    if (c) out.add(c)
+  }
+  return [...out]
 }
 
 /**
