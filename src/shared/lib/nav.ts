@@ -71,8 +71,10 @@ export const NAV: NavEntry[] = [
   {
     id: 'work',
     label: 'Work',
-    desc: 'Tasks and projects',
+    desc: 'Calendar, tasks and projects',
     children: [
+      // No cap: every staff member reads the Calendar. Writing is manage_calendar + RLS.
+      { id: 'calendar',     label: 'Calendar', to: '/calendar' },
       { id: 'team-tasks',   label: 'Tasks',    to: '/team/tasks',    cap: 'view_team' },
       { id: 'team-projects',label: 'Projects', to: '/team/projects', cap: 'view_team' },
     ],
@@ -139,8 +141,9 @@ export function visibleNav(can: (cap: Capability) => boolean, posLive = true): N
   return out
 }
 
-/** 模块页面总数不超过这个数,就不值得多一层切换器。 */
-export const FLAT_NAV_MAX = 8
+/** 模块页面总数不超过这个数,就不值得多一层切换器。店员:Org Chart + Time & Pay 五项 +
+ *  Calendar + Register + Handbook = 9。 */
+export const FLAT_NAV_MAX = 9
 
 export interface NavShell {
   /** 切换器里的模块,已按 capability 过滤。 */
@@ -149,7 +152,7 @@ export interface NavShell {
   pinned: NavLeaf[]
   /**
    * true ⇒ 不出切换器,所有模块的页面平铺成一张清单。一般店员只有
-   * Org Chart + Time & Pay 六项,多一层只会让他们多点一下。看页面数而不是
+   * Org Chart + Time & Pay 五项 + Calendar、Register、Handbook 共九页,多一层只会让他们多点一下。看页面数而不是
    * 看角色:Owner 在 Settings 里给某个角色加了权限,侧栏会自己跟着变。
    */
   flat: boolean

@@ -10,10 +10,12 @@ const ids = (entries: ReturnType<typeof visibleNav>) => entries.map(e => e.id)
 describe('visibleNav', () => {
   it('无任何 capability 的店员只看到 People(仅 Org Chart)、Time & Pay、POS(仅 Register)与固定项', () => {
     const nav = visibleNav(canWith())
-    // POS 模块的 Register 不带 cap,店员也看得到。
-    expect(ids(nav)).toEqual(['people', 'time-pay', 'pos', 'handbook', 'profile', 'feedback'])
+    // POS 模块的 Register 不带 cap,店员也看得到。Work 现在有人人可见的 Calendar。
+    expect(ids(nav)).toEqual(['people', 'time-pay', 'work', 'pos', 'handbook', 'profile', 'feedback'])
     const people = nav.find(e => e.id === 'people')!
     expect(isGroup(people) && people.children.map(c => c.id)).toEqual(['org-chart'])
+    const work = nav.find(e => e.id === 'work')!
+    expect(isGroup(work) && work.children.map(c => c.id)).toEqual(['calendar'])
   })
 
   it('shows Org Chart to staff with no capabilities at all', () => {
@@ -35,7 +37,7 @@ describe('visibleNav', () => {
     const people = nav.find(e => e.id === 'people')!
     expect(isGroup(people) && people.children.map(c => c.id)).toEqual(['directory', 'org-chart'])
     const work = nav.find(e => e.id === 'work')!
-    expect(isGroup(work) && work.children.map(c => c.id)).toEqual(['team-tasks', 'team-projects'])
+    expect(isGroup(work) && work.children.map(c => c.id)).toEqual(['calendar', 'team-tasks', 'team-projects'])
   })
 
   it('shows Projects to anyone who can see the team area', () => {
@@ -46,22 +48,22 @@ describe('visibleNav', () => {
     expect(work && isGroup(work) ? work.children.map(c => c.id) : []).toContain('team-projects')
   })
 
-  it('hides Projects from staff, along with the whole Work module', () => {
-    const nav = visibleNav(() => false)
-    expect(nav.find(e => e.id === 'work')).toBeUndefined()
+  it('hides Tasks and Projects from staff; Work keeps only Calendar', () => {
+    const work = visibleNav(() => false).find(e => e.id === 'work')
+    expect(work && isGroup(work) ? work.children.map(c => c.id) : []).toEqual(['calendar'])
   })
 
   it('子项被 capability 全部过滤掉时整个大类消失', () => {
     // Reviews 要 view_team + conduct_reviews 两个都有;只有后者时不该冒出来,
-    // Work 模块也因为子项全被滤掉而整个消失。
+    // Work 里的 Tasks / Projects 被滤掉,但 Calendar 人人可见,所以 Work 仍在。
     const nav = visibleNav(canWith('conduct_reviews'))
-    expect(ids(nav)).toEqual(['people', 'time-pay', 'pos', 'handbook', 'profile', 'feedback'])
+    expect(ids(nav)).toEqual(['people', 'time-pay', 'work', 'pos', 'handbook', 'profile', 'feedback'])
     const people = nav.find(e => e.id === 'people')!
     expect(isGroup(people) && people.children.map(c => c.id)).toEqual(['org-chart'])
   })
 
   it('access_settings 控制 Settings 叶子项', () => {
-    expect(ids(visibleNav(canWith('access_settings')))).toEqual(['people', 'time-pay', 'pos', 'handbook', 'profile', 'settings', 'feedback'])
+    expect(ids(visibleNav(canWith('access_settings')))).toEqual(['people', 'time-pay', 'work', 'pos', 'handbook', 'profile', 'settings', 'feedback'])
   })
 
   it('POS groups the register, reports, menu, POS settings, devices and E-invoice; staff see only the register', () => {
@@ -81,6 +83,11 @@ describe('visibleNav', () => {
     expect(ids(none).slice(-1)).toEqual(['feedback'])
     expect(ids(all).slice(-1)).toEqual(['feedback'])
     expect(activeEntry(all, '/feedback')).toEqual({ leafId: 'feedback', groupId: null })
+  })
+
+  it('Calendar needs no capability and highlights on /calendar', () => {
+    const nav = visibleNav(canWith())
+    expect(activeEntry(nav, '/calendar')).toEqual({ leafId: 'calendar', groupId: 'work' })
   })
 
   it('不修改原始 NAV', () => {
@@ -203,7 +210,7 @@ describe('navShell', () => {
   it('店员页面少,平铺不出切换器', () => {
     const shell = navShell(visibleNav(canWith()))
     expect(shell.flat).toBe(true)
-    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'pos', 'handbook'])
+    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'work', 'pos', 'handbook'])
     expect(shell.pinned.map(p => p.id)).toEqual(['profile', 'feedback'])
   })
 

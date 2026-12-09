@@ -61,6 +61,7 @@ import RecipeDetailPage from './features/procurement/RecipeDetail'
 import ProducePage from './features/procurement/Produce'
 import MenuCostingPage from './features/procurement/MenuCosting'
 import MenuRecipeEditorPage from './features/procurement/MenuRecipeEditor'
+import CalendarPage from './features/calendar/Calendar'
 import InventoryPage from './features/procurement/Inventory'
 import InventoryDetailPage from './features/procurement/InventoryDetail'
 
@@ -260,6 +261,10 @@ function AppRoutes() {
         element={<ProtectedRoute requireCap="manage_handbook"><AppLayout><Suspense fallback={null}><HandbookEditorPage /></Suspense></AppLayout></ProtectedRoute>}
       />
 
+      <Route
+        path="/calendar"
+        element={<ProtectedRoute><AppLayout><CalendarPage /></AppLayout></ProtectedRoute>}
+      />
       <Route
         path="/org-chart"
         element={

@@ -59,6 +59,7 @@ export type Capability =
   | 'manage_procurement'  // supplier & item master data
   | 'use_procurement'     // raise POs, receive goods, view inventory
   | 'manage_handbook'     // write, publish and delete Handbook articles and categories (SQL: has_handbook_cap)
+  | 'manage_calendar'     // add, edit and delete Calendar meetings and outlet events (SQL: has_calendar_cap)
 
 export const CAPABILITIES: { key: Capability; label: string }[] = [
   { key: 'view_team',           label: 'View Team' },
@@ -77,6 +78,7 @@ export const CAPABILITIES: { key: Capability; label: string }[] = [
   { key: 'manage_procurement',  label: 'Manage Procurement' },
   { key: 'use_procurement',     label: 'Use Procurement' },
   { key: 'manage_handbook',     label: 'Manage Handbook' },
+  { key: 'manage_calendar',     label: 'Manage Calendar' },
 ]
 
 type CapMap = Partial<Record<Capability, boolean>>
@@ -92,6 +94,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: true, use_procurement: true,
     manage_handbook: true,
+    manage_calendar: true,
   },
   admin: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -102,6 +105,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: true, use_procurement: true,
     manage_handbook: true,
+    manage_calendar: true,
   },
   hr: {
     view_team: true, manage_staff: true, manage_schedule: false, conduct_reviews: false,
@@ -112,6 +116,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: false,
     manage_procurement: false, use_procurement: false,
     manage_handbook: true,
+    manage_calendar: true,
   },
   manager: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -122,6 +127,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: true, use_procurement: true,
     manage_handbook: false,
+    manage_calendar: true,
   },
   supervisor: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -133,6 +139,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     // Supervisors raise POs and receive goods, but don't own the master data.
     manage_procurement: false, use_procurement: true,
     manage_handbook: false,
+    manage_calendar: false,
   },
   staff: {
     view_team: false, manage_staff: false, manage_schedule: false, conduct_reviews: false,
@@ -143,6 +150,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     pos_login: true,
     manage_procurement: false, use_procurement: false,
     manage_handbook: false,
+    manage_calendar: false,
   },
 }
 
