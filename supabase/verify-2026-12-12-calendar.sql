@@ -92,6 +92,7 @@ begin
 
   -- E2. a deactivated or resigned staff member gets nothing
   perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claims', '', true);  -- no caller: staff guards treat this as the database itself
   update staff set is_active = false where id = v_staff;
   perform set_config('role', 'authenticated', true);
   perform set_config('request.jwt.claims', json_build_object('sub', v_staff, 'role', 'authenticated')::text, true);
@@ -102,6 +103,7 @@ begin
   if has_calendar_cap('manage_calendar') then raise exception 'FAIL E2: a deactivated staff member has manage_calendar'; end if;
 
   perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claims', '', true);  -- no caller: staff guards treat this as the database itself
   update staff set is_active = true, status = 'resigned' where id = v_staff;
   perform set_config('role', 'authenticated', true);
   perform set_config('request.jwt.claims', json_build_object('sub', v_staff, 'role', 'authenticated')::text, true);
@@ -113,6 +115,7 @@ begin
 
   -- E3. a deactivated manager cannot write
   perform set_config('role', 'postgres', true);
+  perform set_config('request.jwt.claims', '', true);  -- no caller: staff guards treat this as the database itself
   update staff set is_active = false where id = v_mgr;
   perform set_config('role', 'authenticated', true);
   perform set_config('request.jwt.claims', json_build_object('sub', v_mgr, 'role', 'authenticated')::text, true);
