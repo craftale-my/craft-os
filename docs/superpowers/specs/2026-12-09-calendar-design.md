@@ -57,9 +57,10 @@ Rules for the read-only layers:
   only, the item names them.
 - **Task due / Project due.** Only rows the viewer can already read under the
   existing RLS; the calendar adds no access. Tasks that are done or archived
-  and projects that are completed are left out. A viewer with `view_team` can
-  click through to the task or project; others see the title only, because the
-  Tasks and Projects pages are closed to them.
+  and projects that are completed or cancelled are left out. Today that RLS
+  lets only a viewer with `view_team` read tasks and projects, so other staff
+  see neither layer; the page does not ask for them. An item links to the
+  Tasks page or to the project.
 - **Birthday.** Active staff only. A 29 February birthday shows on 28 February
   in a year without one.
 - **Work anniversary.** Active staff with a `joined_at`, on the same day and
@@ -122,14 +123,14 @@ a new event. There is no "this and following" option.
 | `title` | text | not blank |
 | `branch_id` | uuid null → `branches` | null = all outlets; `on delete set null` |
 | `starts_on` | date | first (or only) day |
-| `ends_on` | date null | ≥ `starts_on`; must be null when `repeat` ≠ `none` |
+| `ends_on` | date null | ≥ `starts_on`; must be null when `repeat_rule` ≠ `none` |
 | `all_day` | boolean | default true |
 | `start_time` | time null | required when `all_day` is false, null when true |
 | `end_time` | time null | null when `all_day` is true |
 | `location` | text null | |
 | `notes` | text null | |
-| `repeat` | text | `none`, `weekly`, `biweekly`, `monthly` |
-| `repeat_until` | date null | ≥ `starts_on`; null when `repeat` = `none` |
+| `repeat_rule` | text | `none`, `weekly`, `biweekly`, `monthly` |
+| `repeat_until` | date null | ≥ `starts_on`; null when `repeat_rule` = `none` |
 | `created_by` | uuid null → `staff` | `on delete set null` |
 | `created_at`, `updated_at` | timestamptz | |
 
