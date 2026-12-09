@@ -95,6 +95,56 @@ describe('visibleNav', () => {
     visibleNav(canWith())
     expect(JSON.stringify(NAV)).toBe(before)
   })
+
+  it('hides Accounts from anyone without an accounts capability', () => {
+    expect(ids(visibleNav(canWith()))).not.toContain('accounts')
+    expect(ids(visibleNav(canWith('access_settings', 'view_team')))).not.toContain('accounts')
+  })
+
+  it('shows entry pages to accounts_entry and approval pages to accounts_approve', () => {
+    const pages = (can: (c: Capability) => boolean) => {
+      const g = visibleNav(can).find(e => e.id === 'accounts')
+      return g && isGroup(g) ? g.children.map(c => c.id) : []
+    }
+    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-changes', 'acc-voids'])
+    expect(pages(canWith('accounts_approve'))).toEqual(['acc-approvals', 'acc-settings'])
+    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-customers', 'acc-invoices', 'acc-quotations', 'acc-credit-notes', 'acc-suppliers', 'acc-purchase-orders', 'acc-bills', 'acc-purchase-returns', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-aging', 'acc-changes', 'acc-voids', 'acc-approvals', 'acc-settings'])
+  })
+
+  it('highlights the deepest Accounts page', () => {
+    const nav = visibleNav(canWith('accounts_entry', 'accounts_approve'))
+    expect(activeEntry(nav, '/accounts')).toEqual({ leafId: 'acc-overview', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/journal/new')).toEqual({ leafId: 'acc-journal', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/approvals')).toEqual({ leafId: 'acc-approvals', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/receipts/new')).toEqual({ leafId: 'acc-receipts', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/knockoffs/new')).toEqual({ leafId: 'acc-knockoffs', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/voids/new')).toEqual({ leafId: 'acc-voids', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/documents')).toEqual({ leafId: 'acc-overview', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/invoices/new')).toEqual({ leafId: 'acc-invoices', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/quotations/q1')).toEqual({ leafId: 'acc-quotations', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/credit-notes')).toEqual({ leafId: 'acc-credit-notes', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/bills/new')).toEqual({ leafId: 'acc-bills', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/customers/300-T001')).toEqual({ leafId: 'acc-customers', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/customers/drafts/d1')).toEqual({ leafId: 'acc-customers', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/suppliers/new')).toEqual({ leafId: 'acc-suppliers', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/purchase-orders/new')).toEqual({ leafId: 'acc-purchase-orders', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/purchase-returns/p1')).toEqual({ leafId: 'acc-purchase-returns', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/aging')).toEqual({ leafId: 'acc-aging', groupId: 'accounts' })
+  })
+
+  it('names the purchase and sales pages and sends them to their lists', () => {
+    const g = NAV.find(e => e.id === 'accounts')
+    const leaf = (id: string) => (g && isGroup(g) ? g.children.find(c => c.id === id) : undefined)
+    expect(leaf('acc-invoices')).toMatchObject({ label: 'Invoices', to: '/accounts/invoices', cap: 'accounts_entry' })
+    expect(leaf('acc-quotations')).toMatchObject({ label: 'Quotations', to: '/accounts/quotations', cap: 'accounts_entry' })
+    expect(leaf('acc-credit-notes')).toMatchObject({ label: 'Credit Notes', to: '/accounts/credit-notes', cap: 'accounts_entry' })
+    expect(leaf('acc-bills')).toMatchObject({ label: 'Purchase Invoices', to: '/accounts/bills', cap: 'accounts_entry' })
+    expect(leaf('acc-customers')).toMatchObject({ label: 'Customers', to: '/accounts/customers', cap: 'accounts_entry' })
+    expect(leaf('acc-suppliers')).toMatchObject({ label: 'Suppliers', to: '/accounts/suppliers', cap: 'accounts_entry' })
+    expect(leaf('acc-purchase-orders')).toMatchObject({ label: 'Purchase Orders', to: '/accounts/purchase-orders', cap: 'accounts_entry' })
+    expect(leaf('acc-purchase-returns')).toMatchObject({ label: 'Purchase Returns', to: '/accounts/purchase-returns', cap: 'accounts_entry' })
+    expect(leaf('acc-aging')).toMatchObject({ label: 'Aging', to: '/accounts/aging', cap: 'accounts_entry' })
+  })
 })
 
 describe('activeEntry', () => {
@@ -214,10 +264,10 @@ describe('navShell', () => {
     expect(shell.pinned.map(p => p.id)).toEqual(['profile', 'feedback'])
   })
 
-  it('全权限时五个模块进切换器,固定项单独列出', () => {
+  it('全权限时七个模块进切换器,固定项单独列出', () => {
     const shell = navShell(visibleNav(() => true))
     expect(shell.flat).toBe(false)
-    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'work', 'inventory', 'pos', 'handbook'])
+    expect(shell.modules.map(m => m.id)).toEqual(['people', 'time-pay', 'work', 'inventory', 'pos', 'accounts', 'handbook'])
     expect(shell.pinned.map(p => p.id)).toEqual(['profile', 'settings', 'feedback'])
   })
 

@@ -1,0 +1,137 @@
+diff --git a/supabase/functions/autocount/access.ts b/supabase/functions/autocount/access.ts
+index 04cbac8..f62c3c8 100644
+--- a/supabase/functions/autocount/access.ts
++++ b/supabase/functions/autocount/access.ts
+@@ -8,6 +8,7 @@ export const ACTIONS: Record<string, Access> = {
+   push: 'approve',
+   list_documents: 'any',
+   get_document: 'any',
++  open_items: 'any',
+   push_queue: 'job',
+   sync_job: 'job',
+ }
+diff --git a/supabase/functions/autocount/index.ts b/supabase/functions/autocount/index.ts
+index 6dd602e..a2a14e7 100644
+--- a/supabase/functions/autocount/index.ts
++++ b/supabase/functions/autocount/index.ts
+@@ -9,6 +9,7 @@
+ //   push            — (approve) { draftId }  send one approved draft
+ //   list_documents  — (any)     { docType, from, to, page }  live documents in AutoCount, cached 60 s
+ //   get_document    — (any)     { docType, docNo }  one live document
++//   open_items      — (any)     { accNo, date }  a customer's or supplier's open documents on that date
+ //   push_queue      — (job)     send every draft that is waiting, one per second, at most 20 per run
+ //   sync_job        — (job)     the nightly master-data sync
+ // (approve) / (any) = a Craft OS login with accounts_approve / either accounts capability, checked here
+@@ -102,6 +103,13 @@ function pushPorts(admin: SupabaseClient, cfg: AcConfig): PushPorts {
+   return {
+     create: (path, body) => acRequest(cfg, fetch, 'POST', path, { body }),
+     list: (path, body) => acRequest(cfg, fetch, 'POST', path, { body }),
++    takenDocNos: async (type, exceptDraftId) => {
++      const { data, error } = await admin.from('ac_drafts').select('autocount_doc_no')
++        .eq('doc_type', type).neq('id', exceptDraftId).not('autocount_doc_no', 'is', null)
++        .order('updated_at', { ascending: false }).limit(2000)
++      if (error) throw error
++      return (data ?? []).map(r => String(r.autocount_doc_no))
++    },
+     finish: async (id, outcome, f, attempt) => {
+       const { error } = await admin.rpc('ac_finish', {
+         p_id: id, p_outcome: outcome, p_doc_no: f.docNo ?? null, p_location: f.location ?? null,
+@@ -125,7 +133,40 @@ async function actionPush(admin: SupabaseClient, cfg: AcConfig, body: Record<str
+   if (!id) throw new Refusal('draftId is required')
+   const d = await claim(admin, id)
+   if (!d) throw new Refusal('This document is not waiting to be sent', 409)
+-  return { outcome: await pushOne(pushPorts(admin, cfg), d) }
++  const ports = pushPorts(admin, cfg)
++  const outcome = await pushOne(ports, d)
++  if (outcome !== 'posted') return { outcome }
++  // A receipt or payment that settles invoices left a knock-off draft behind (SQL ac_finish): send it now.
++  const { data: children, error } = await admin.from('ac_drafts').select('id').eq('parent_id', id).eq('status', 'approved')
++  if (error) throw error
++  let settlement: string | null = null
++  for (const c of children ?? []) {
++    await sleep(1000)
++    const child = await claim(admin, String(c.id))
++    if (child) settlement = await pushOne(ports, child)
++  }
++  return { outcome, settlement }
++}
++
++/** Open items of a customer or supplier account on a date: what a knock-off or a settlement can use. */
++async function actionOpenItems(cfg: AcConfig, body: Record<string, unknown>) {
++  const accNo = str(body.accNo)
++  const date = str(body.date)
++  if (!accNo) throw new Refusal('accNo is required')
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Refusal('date is a date (YYYY-MM-DD)')
++  const r = mustBeOk(await acRequest(cfg, fetch, 'GET', '/knockoffentry/outstandingtransactions', { query: { accNo, docDate: date } }))
++  const list = Array.isArray(r.body) ? r.body : []
++  const rows = list.map((row) => {
++    const amount = num(field(row, 'amount'))
++    const knocked = num(field(row, 'knockOffAmount'))
++    // AutoCount signs the amount (invoice +, receipt -) and reports what is already knocked off as a positive figure.
++    const outstanding = Math.round((Math.abs(amount) - Math.abs(knocked)) * 100) / 100
++    return {
++      docNo: str(field(row, 'docNo')), docType: str(field(row, 'sourceType')), docDate: str(field(row, 'docDate')).slice(0, 10),
++      amount, outstanding, side: amount >= 0 ? 'debit' : 'credit',
++    }
++  }).filter(x => x.docNo && x.outstanding > 0)
++  return { rows }
+ }
+ 
+ const cache = new Map<string, { at: number; value: unknown }>()
+@@ -151,6 +192,7 @@ async function actionList(cfg: AcConfig, body: Record<string, unknown>) {
+     const total = [field(m, 'netTotal'), field(m, 'netTotalDR'), field(m, 'localNetTotal'), field(m, 'localNetTotalDR'), field(m, 'total'), field(m, 'totalDR')].find(v => typeof v === 'number')
+     return {
+       docNo: str(field(m, 'docNo')), docDate: str(field(m, 'docDate')).slice(0, 10), description: str(field(m, 'description')),
++      party: str(field(m, 'dealWith')) || str(field(m, 'companyName')),
+       total: num(total), cancelled: field(m, 'cancelled') === true, ref: spec.refField ? str(field(m, spec.refField)) : '',
+     }
+   })
+@@ -220,6 +262,7 @@ Deno.serve(async (req) => {
+       case 'push_queue': return json(await pushQueue(pushPorts(admin, cfg), () => claim(admin, null)))
+       case 'list_documents': return json(await actionList(cfg, body))
+       case 'get_document': return json(await actionGet(cfg, body))
++      case 'open_items': return json(await actionOpenItems(cfg, body))
+       default: return json({ error: 'Unknown action' }, 400)
+     }
+   } catch (e) {
+diff --git a/supabase/functions/autocount/push.ts b/supabase/functions/autocount/push.ts
+index 6fbd7db..d4e0f88 100644
+--- a/supabase/functions/autocount/push.ts
++++ b/supabase/functions/autocount/push.ts
+@@ -4,7 +4,7 @@
+ import type { AcReply } from './client.ts'
+ import { field } from './client.ts'
+ import {
+-  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findByRef, listingBody, withPushRef, type DocType,
++  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findLive, listingBody, withPushRef, type DocType,
+ } from './documents.ts'
+ 
+ export interface DraftRow {
+@@ -26,6 +26,8 @@ export interface PushPorts {
+   create(path: string, body: unknown): Promise<AcReply>
+   list(path: string, body: unknown): Promise<AcReply>
+   finish(id: string, outcome: Outcome, f: FinishFields, attempt: number): Promise<void>
++  /** AutoCount numbers other drafts of this type already own. Only asked for knock-offs, which carry no reference. */
++  takenDocNos(docType: DocType, exceptDraftId: string): Promise<string[]>
+   sleep(ms: number): Promise<void>
+ }
+ 
+@@ -52,15 +54,16 @@ type Lookup =
+ /** Search documents created since a day before the draft was created (wide on purpose: the match is on a unique reference). */
+ async function lookup(ports: PushPorts, d: DraftRow): Promise<Lookup> {
+   const from = new Date(new Date(d.created_at).getTime() - DAY_MS).toISOString()
++  const taken = d.doc_type === 'knock_off' ? await ports.takenDocNos(d.doc_type, d.id) : []
+   let seen = 0
+   for (let page = 1; page <= MAX_LOOKUP_PAGES; page++) {
+-    const r = await ports.list(`${DOC[d.doc_type].path}/listing`, listingBody(d.doc_type, page, from))
++    const r = await ports.list(`${DOC[d.doc_type].path}/listing`, listingBody(d.doc_type, page, from, d.payload))
+     if (r.kind === 'auth') return { state: 'auth', message: r.message }
+     if (r.kind === 'rate_limited') return { state: 'rate_limited', retryAt: r.retryAt }
+     if (r.kind !== 'ok') return { state: 'error', message: r.kind === 'not_found' ? 'HTTP 404' : r.message }
+     const data = field(r.body, 'data')
+     if (!Array.isArray(data)) return { state: 'error', message: 'unexpected listing reply' }
+-    const docNo = findByRef(d.doc_type, data, d.push_ref)
++    const docNo = findLive(d.doc_type, data, d.push_ref, d.payload, taken)
+     if (docNo) return { state: 'found', docNo }
+     seen += data.length
+     const total = field(r.body, 'totalCount')

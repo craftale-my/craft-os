@@ -1,0 +1,209 @@
+diff --git a/supabase/functions/autocount/documents.ts b/supabase/functions/autocount/documents.ts
+index 33b71f9..06ce20b 100644
+--- a/supabase/functions/autocount/documents.ts
++++ b/supabase/functions/autocount/documents.ts
+@@ -1,5 +1,5 @@
+ // What differs between AutoCount document types: where each is created, which master field carries
+-// our reference (push_ref), and what we check before sending. Plans 2 and 3 add checks for the other types.
++// our reference (push_ref), and what we check before sending. Plan 3 adds the sales and purchase types.
+ import { field } from './client.ts'
+ 
+ export type DocType =
+@@ -17,7 +17,7 @@ export const DOC: Record<DocType, { path: string; refField: 'docNo2' | 'ref' | n
+ }
+ 
+ /** Document types this build will push. The rest are refused until their plan lands. */
+-export const PUSHABLE: readonly DocType[] = ['journal']
++export const PUSHABLE: readonly DocType[] = ['journal', 'receipt', 'payment', 'knock_off']
+ 
+ type Obj = Record<string, unknown>
+ const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+@@ -44,9 +44,34 @@ function journalBody(payload: Obj, pushRef: string): Obj {
+   }
+ }
+ 
++const CASH_MASTER = ['docDate', 'currencyCode', 'currencyRate', 'journalType', 'dealWith', 'description', 'note'] as const
++const CASH_LINE = ['accNo', 'toAccountRate', 'description', 'amount', 'taxCode', 'deptNo', 'inclusiveTax'] as const
++const CASH_METHOD = ['paymentMethod', 'chequeNo', 'paymentAmt', 'toBankRate', 'bankCharge'] as const
++
++/** A receipt (OR) or payment voucher (PV) as sent. The payload's `settle` list is ours alone and never sent. */
++function cashBody(docType: 'receipt' | 'payment', payload: Obj, pushRef: string): Obj {
++  return {
++    master: { ...pick(payload.master, CASH_MASTER), docType: DOC[docType].cashDocType, docNo: null, docNo2: pushRef },
++    details: (Array.isArray(payload.details) ? payload.details : []).map(l => pick(l, CASH_LINE)),
++    paymentDetails: (Array.isArray(payload.paymentDetails) ? payload.paymentDetails : []).map(l => pick(l, CASH_METHOD)),
++    autoFillOption: { taxCode: false, tariffCode: false },
++    saveApprove: null,
++  }
++}
++
++/** A knock-off entry as sent. Its master has no reference field: findKnockOff matches it by account and lines. */
++function knockOffBody(payload: Obj): Obj {
++  return {
++    master: { ...pick(payload.master, ['accNo', 'docDate']), docNo: null },
++    details: (Array.isArray(payload.details) ? payload.details : []).map(l => pick(l, ['docNo', 'docType', 'knockOffAmount'])),
++  }
++}
++
+ /** The payload as sent: our reference in the master, and AutoCount picks the document number. */
+ export function withPushRef(docType: DocType, payload: Obj, pushRef: string): Obj {
+   if (docType === 'journal') return journalBody(payload, pushRef)
++  if (docType === 'receipt' || docType === 'payment') return cashBody(docType, payload, pushRef)
++  if (docType === 'knock_off') return knockOffBody(payload)
+   const master: Obj = { ...(isObj(payload.master) ? payload.master : {}), docNo: null }
+   const ref = DOC[docType].refField
+   if (ref) master[ref] = pushRef
+@@ -80,10 +105,102 @@ function checkJournal(payload: Obj): string | null {
+   return null
+ }
+ 
++/** Document types a receipt may settle (customer invoices) and a payment may settle (supplier bills). */
++export const SETTLES: Record<'receipt' | 'payment', string> = { receipt: 'IV', payment: 'PI' }
++
++function checkCash(docType: 'receipt' | 'payment', payload: Obj): string | null {
++  const what = docType === 'receipt' ? 'receipt' : 'payment'
++  const master = isObj(payload.master) ? payload.master : {}
++  if (!text(master.docDate)) return `The ${what} has no date`
++  if (!text(master.journalType)) return `The ${what} has no journal type`
++  if (master.currencyCode !== 'MYR' || master.currencyRate !== 1) return `The ${what} must be in MYR at rate 1`
++  if (!text(master.dealWith)) return `The ${what} does not say who it is ${docType === 'receipt' ? 'from' : 'to'}`
++  if (text(master.dealWith).length > 100) return 'The name is over 100 characters'
++  if (text(master.description).length > 80) return `The ${what} description is over 80 characters`
++  const lines = Array.isArray(payload.details) ? payload.details : []
++  if (lines.length < 1) return `The ${what} has no lines`
++  let total = 0
++  const byAccount = new Map<string, number>()
++  for (const [i, raw] of lines.entries()) {
++    const line = isObj(raw) ? raw : {}
++    if (!text(line.accNo)) return `Line ${i + 1} has no account`
++    if (text(line.description).length > 100) return `Line ${i + 1} description is over 100 characters`
++    const a = cents(line.amount)
++    if (a <= 0) return `Line ${i + 1} has no amount`
++    total += a
++    byAccount.set(text(line.accNo), (byAccount.get(text(line.accNo)) ?? 0) + a)
++  }
++  const methods = Array.isArray(payload.paymentDetails) ? payload.paymentDetails : []
++  if (methods.length < 1) return `The ${what} has no payment method`
++  let paid = 0
++  for (const [i, raw] of methods.entries()) {
++    const m = isObj(raw) ? raw : {}
++    if (!text(m.paymentMethod)) return `Payment method ${i + 1} is not chosen`
++    if (text(m.chequeNo).length > 20) return `Payment method ${i + 1}: the cheque number is over 20 characters`
++    const a = cents(m.paymentAmt)
++    if (a <= 0) return `Payment method ${i + 1} has no amount`
++    paid += a
++  }
++  if (paid !== total) return `The lines (${money(total)}) and the payment methods (${money(paid)}) differ`
++
++  const settle = Array.isArray(payload.settle) ? payload.settle : []
++  if (settle.length) {
++    const party = text(payload.partyCode)
++    if (!party) return 'Settling invoices needs a customer or supplier'
++    let settled = 0
++    const seen = new Set<string>()
++    for (const [i, raw] of settle.entries()) {
++      const s = isObj(raw) ? raw : {}
++      if (!text(s.docNo)) return `Settlement ${i + 1} has no document number`
++      if (s.docType !== SETTLES[docType]) return `Settlement ${i + 1} is not a ${docType === 'receipt' ? 'customer invoice' : 'supplier bill'}`
++      if (seen.has(text(s.docNo))) return `Settlement ${i + 1} repeats ${text(s.docNo)}`
++      seen.add(text(s.docNo))
++      const a = cents(s.amount)
++      if (a <= 0) return `Settlement ${i + 1} has no amount`
++      settled += a
++    }
++    const onParty = byAccount.get(party) ?? 0
++    if (settled > onParty) return `The settlements (${money(settled)}) are more than the amount on ${party} (${money(onParty)})`
++  }
++  return null
++}
++
++/** Sign AutoCount requires per document type in a knock-off: 1 debit only, -1 credit only, 0 either. */
++export const KO_SIGN: Record<string, 1 | -1 | 0> = { IV: 1, PR: 1, PI: -1, CN: -1, JE: 0, PV: 0, OR: 0 }
++
++function checkKnockOff(payload: Obj): string | null {
++  const master = isObj(payload.master) ? payload.master : {}
++  if (!text(master.accNo)) return 'The knock-off has no account'
++  if (!text(master.docDate)) return 'The knock-off has no date'
++  const lines = Array.isArray(payload.details) ? payload.details : []
++  if (lines.length < 2) return 'A knock-off needs at least two documents'
++  let debit = 0
++  let credit = 0
++  const seen = new Set<string>()
++  for (const [i, raw] of lines.entries()) {
++    const l = isObj(raw) ? raw : {}
++    const type = text(l.docType)
++    if (!text(l.docNo)) return `Line ${i + 1} has no document number`
++    if (!(type in KO_SIGN)) return `Line ${i + 1} has an unknown document type`
++    const key = `${type}|${text(l.docNo)}`
++    if (seen.has(key)) return `Line ${i + 1} repeats ${text(l.docNo)}`
++    seen.add(key)
++    const a = cents(l.knockOffAmount)
++    if (a === 0) return `Line ${i + 1} has no amount`
++    if (KO_SIGN[type] !== 0 && Math.sign(a) !== KO_SIGN[type]) return `Line ${i + 1}: ${text(l.docNo)} is on the wrong side`
++    if (a > 0) debit += a
++    else credit -= a
++  }
++  if (debit !== credit) return `Debits (${money(debit)}) and credits (${money(credit)}) differ`
++  return null
++}
++
+ /** Why this document must not be sent, or null. The browser runs the same checks; this is the one that counts. */
+ export function checkPayload(docType: DocType, payload: unknown): string | null {
+   if (!isObj(payload)) return 'The document is empty'
+   if (docType === 'journal') return checkJournal(payload)
++  if (docType === 'receipt' || docType === 'payment') return checkCash(docType, payload)
++  if (docType === 'knock_off') return checkKnockOff(payload)
+   return null
+ }
+ 
+@@ -109,9 +226,15 @@ export function docNoFromBody(body: unknown): string | null {
+   return null
+ }
+ 
+-export function listingBody(docType: DocType, page: number, createdFromIso: string): Obj {
++/** The lookup's listing search. A knock-off is searched within its own account (it carries no reference). */
++export function listingBody(docType: DocType, page: number, createdFromIso: string, payload?: Obj): Obj {
+   const cash = DOC[docType].cashDocType
+-  return { page, ...(cash ? { docType: cash } : {}), filter: { createdDate: { from: createdFromIso } } }
++  const filter: Obj = { createdDate: { from: createdFromIso } }
++  if (docType === 'knock_off') {
++    const accNo = text(isObj(payload) && isObj(payload.master) ? payload.master.accNo : '')
++    if (accNo) filter.accNo = { multiSelect: [accNo] }
++  }
++  return { page, ...(cash ? { docType: cash } : {}), filter }
+ }
+ 
+ /** The AutoCount number of the live document that carries pushRef, or null. */
+@@ -126,3 +249,32 @@ export function findByRef(docType: DocType, rows: unknown[], pushRef: string): s
+   }
+   return null
+ }
++
++const koKey = (docNo: unknown, docType: unknown, amount: unknown) => `${text(docType)}|${text(docNo)}|${cents(amount)}`
++
++/**
++ * The AutoCount number of the live knock-off that has exactly this payload's account and lines, or null.
++ * `taken` are knock-off numbers other drafts already own: two identical knock-offs must not share one document.
++ */
++export function findKnockOff(rows: unknown[], payload: Obj, taken: readonly string[]): string | null {
++  const master = isObj(payload.master) ? payload.master : {}
++  const want = (Array.isArray(payload.details) ? payload.details : [])
++    .map(l => koKey(field(l, 'docNo'), field(l, 'docType'), field(l, 'knockOffAmount'))).sort().join(';')
++  if (!want) return null
++  for (const row of rows) {
++    const m = field(row, 'master')
++    const docNo = field(m, 'docNo')
++    if (typeof docNo !== 'string' || !docNo || taken.includes(docNo)) continue
++    if (text(field(m, 'accNo')) !== text(master.accNo)) continue
++    const lines = field(row, 'details')
++    const have = (Array.isArray(lines) ? lines : [])
++      .map(l => koKey(field(l, 'docNo'), field(l, 'sourceType') ?? field(l, 'docType'), field(l, 'knockOffAmount'))).sort().join(';')
++    if (have === want) return docNo
++  }
++  return null
++}
++
++/** The live document a draft became: by reference, or for a knock-off by account and lines. */
++export function findLive(docType: DocType, rows: unknown[], pushRef: string, payload: Obj, taken: readonly string[]): string | null {
++  return docType === 'knock_off' ? findKnockOff(rows, payload, taken) : findByRef(docType, rows, pushRef)
++}

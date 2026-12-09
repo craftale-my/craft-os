@@ -6,7 +6,8 @@ import {
   CalendarCheck, Wallet, Palmtree, Receipt, CalendarDays, Network,
   ShoppingBasket, Truck, Package, ShoppingCart, PackageCheck, Boxes, Trash2, ArrowLeftRight,
   ChefHat, Headset, ExternalLink, MessageSquare,
-  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck, BookOpen, BookText, CalendarRange,
+  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck, BookText, CalendarRange,
+  Landmark, LayoutDashboard, BookOpen, Stamp, Plug, ArrowDownToLine, ArrowUpFromLine, Link2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useAuth } from '../../features/auth/AuthContext'
@@ -43,6 +44,14 @@ const ICONS: Record<string, LucideIcon> = {
   salary: Wallet,
   inventory: ShoppingBasket,
   'proc-suppliers': Truck,
+  accounts: Landmark,
+  'acc-overview': LayoutDashboard,
+  'acc-journal': BookOpen,
+  'acc-approvals': Stamp,
+  'acc-settings': Plug,
+  'acc-receipts': ArrowDownToLine,
+  'acc-payments': ArrowUpFromLine,
+  'acc-knockoffs': Link2,
   'proc-items': Package,
   'proc-orders': ShoppingCart,
   'proc-receiving': PackageCheck,

@@ -1,0 +1,104 @@
+diff --git a/supabase/functions/autocount/access.test.ts b/supabase/functions/autocount/access.test.ts
+index 65a08ed..a033c56 100644
+--- a/supabase/functions/autocount/access.test.ts
++++ b/supabase/functions/autocount/access.test.ts
+@@ -5,7 +5,7 @@ describe('ACTIONS', () => {
+   it('names who may call each action', () => {
+     expect(ACTIONS).toEqual({
+       test_connection: 'approve', sync_master: 'approve', push: 'approve',
+-      list_documents: 'any', get_document: 'any',
++      list_documents: 'any', get_document: 'any', open_items: 'any',
+       push_queue: 'job', sync_job: 'job',
+     })
+   })
+diff --git a/supabase/functions/autocount/push.test.ts b/supabase/functions/autocount/push.test.ts
+index ad2e0cc..611d372 100644
+--- a/supabase/functions/autocount/push.test.ts
++++ b/supabase/functions/autocount/push.test.ts
+@@ -22,6 +22,7 @@ function ports(over: Partial<PushPorts> = {}) {
+     create: vi.fn(async (): Promise<AcReply> => created),
+     list: vi.fn(async (): Promise<AcReply> => page([])),
+     finish: vi.fn(async () => {}),
++    takenDocNos: vi.fn(async (): Promise<string[]> => []),
+     sleep: vi.fn(async () => {}),
+     ...over,
+   }
+@@ -241,3 +242,78 @@ describe('pushQueue', () => {
+     expect(r.pushed).toBe(3)
+   })
+ })
++
++// ── Plan 2: receipts, payments and knock-offs ────────────────────────────────
++describe('pushOne (cash book and knock-off)', () => {
++  const receiptDraft = (over: Partial<DraftRow> = {}) => draft({
++    doc_type: 'receipt',
++    payload: {
++      master: { docDate: '2026-12-09', currencyCode: 'MYR', currencyRate: 1, journalType: 'BANK', dealWith: 'Customer One', description: 'Payment received' },
++      details: [{ accNo: '300-T001', amount: 130 }],
++      paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 130 }],
++    },
++    ...over,
++  })
++  const koPayload = { master: { accNo: '300-T001', docDate: '2026-12-09' }, details: [
++    { docNo: 'I-000001', docType: 'IV', knockOffAmount: 130 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -130 },
++  ] }
++  const liveKo = (docNo: string) => ({ master: { accNo: '300-T001', docNo }, details: [
++    { docNo: 'I-000001', sourceType: 'IV', knockOffAmount: 130 }, { docNo: 'OR-000001', sourceType: 'OR', knockOffAmount: -130 },
++  ] })
++
++  it('creates a receipt at /payment as an OR', async () => {
++    const p = ports({ create: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 201, body: null, location: 'https://x/1/payment?docNo=OR-000009' })) })
++    expect(await pushOne(p, receiptDraft())).toBe('posted')
++    const [path, body] = p.create.mock.calls[0] as unknown as [string, { master: Record<string, unknown> }]
++    expect(path).toBe('/payment')
++    expect(body.master.docType).toBe('OR')
++    expect(body.master.docNo2).toBe(REF)
++    expect(p.takenDocNos).not.toHaveBeenCalled()
++  })
++
++  it('looks a receipt up among ORs only', async () => {
++    const p = ports({ list: vi.fn(async () => page([{ master: { docNo: 'OR-000009', docNo2: REF } }])) })
++    expect(await pushOne(p, receiptDraft({ needs_lookup: true }))).toBe('posted')
++    const [path, body] = p.list.mock.calls[0] as unknown as [string, Record<string, unknown>]
++    expect(path).toBe('/payment/listing')
++    expect(body.docType).toBe('OR')
++    expect(p.create).not.toHaveBeenCalled()
++  })
++
++  it('creates a knock-off and reads its number from the reply', async () => {
++    const p = ports({ create: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 201, body: null, location: 'https://x/1/knockoffentry?docNo=KO-000003' })) })
++    expect(await pushOne(p, draft({ doc_type: 'knock_off', payload: koPayload }))).toBe('posted')
++    const [path, body] = p.create.mock.calls[0] as unknown as [string, Record<string, unknown>]
++    expect(path).toBe('/knockoffentry')
++    expect(body).toEqual({ master: { accNo: '300-T001', docDate: '2026-12-09', docNo: null }, details: koPayload.details })
++  })
++
++  it('finds an earlier knock-off by its account and lines, and does not send it again', async () => {
++    const p = ports({ list: vi.fn(async () => page([liveKo('KO-000003')])) })
++    expect(await pushOne(p, draft({ doc_type: 'knock_off', payload: koPayload, needs_lookup: true }))).toBe('posted')
++    const [path, body] = p.list.mock.calls[0] as unknown as [string, { filter: Record<string, unknown> }]
++    expect(path).toBe('/knockoffentry/listing')
++    expect(body.filter.accNo).toEqual({ multiSelect: ['300-T001'] })
++    expect(p.takenDocNos).toHaveBeenCalledWith('knock_off', 'd1')
++    expect(p.create).not.toHaveBeenCalled()
++    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'KO-000003', location: null }, 1)
++  })
++
++  it('does not take a knock-off that belongs to another draft: it sends its own', async () => {
++    const p = ports({
++      list: vi.fn(async () => page([liveKo('KO-000003')])),
++      takenDocNos: vi.fn(async () => ['KO-000003']),
++      create: vi.fn(async (): Promise<AcReply> => ({ kind: 'ok', status: 201, body: null, location: 'https://x/1/knockoffentry?docNo=KO-000004' })),
++    })
++    expect(await pushOne(p, draft({ doc_type: 'knock_off', payload: koPayload, needs_lookup: true }))).toBe('posted')
++    expect(p.create).toHaveBeenCalledTimes(1)
++    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'KO-000004', location: 'https://x/1/knockoffentry?docNo=KO-000004' }, 1)
++  })
++
++  it('refuses an unbalanced knock-off before sending', async () => {
++    const p = ports()
++    const bad = { ...koPayload, details: [koPayload.details[0], { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -100 }] }
++    expect(await pushOne(p, draft({ doc_type: 'knock_off', payload: bad }))).toBe('failed_validation')
++    expect(p.create).not.toHaveBeenCalled()
++  })
++})
