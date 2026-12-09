@@ -19,7 +19,7 @@ spec.loader.exec_module(sops)
 
 A = []
 REFRESH = {2, 5, 15, 16}   # see main(): rewritten in place on the 2026-12-10 refresh
-REFRESH_2 = {2}            # rewritten again on the 2026-12-11 refresh
+REFRESH_2 = {5}            # rewritten again on the 2026-12-11 refresh
 
 
 def art(n, audience, zh, en):
