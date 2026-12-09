@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest'
+import {
+  TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
+  type TradeFormState, type TradeKind, type TradeLine,
+} from './trade'
+
+const line = (over: Partial<TradeLine> = {}): TradeLine => ({ ...emptyTradeLine(), accNo: '500-0000', description: 'Coffee service', unitPrice: '100.00', ...over })
+
+const form = (over: Partial<TradeFormState> = {}): TradeFormState => ({
+  ...emptyTrade('2026-12-10'), partyCode: '300-T001', partyName: 'Customer One', creditTerm: 'C.O.D.', location: 'HQ',
+  description: 'December service', lines: [line()], ...over,
+})
+
+const KINDS: TradeKind[] = ['purchase_invoice', 'quotation', 'invoice', 'credit_note']
+
+describe('TRADE_WORDS', () => {
+  it('knows each type\'s party, whether lines carry an account and whether it can go to LHDN', () => {
+    expect(TRADE_WORDS.purchase_invoice).toEqual({ one: 'purchase invoice', party: 'Supplier', partyKind: 'creditor', hasAccount: true, eInvoice: false })
+    expect(TRADE_WORDS.quotation).toEqual({ one: 'quotation', party: 'Customer', partyKind: 'debtor', hasAccount: false, eInvoice: false })
+    expect(TRADE_WORDS.invoice).toEqual({ one: 'invoice', party: 'Customer', partyKind: 'debtor', hasAccount: true, eInvoice: true })
+    expect(TRADE_WORDS.credit_note).toEqual({ one: 'credit note', party: 'Customer', partyKind: 'debtor', hasAccount: true, eInvoice: true })
+  })
+})
+
+describe('emptyTrade', () => {
+  it('starts on today with one line of quantity 1 and e-Invoice off', () => {
+    const f = emptyTrade('2026-12-10')
+    expect(f.docDate).toBe('2026-12-10')
+    expect(f.submitEInvoice).toBe(false)
+    expect(f.lines).toEqual([{ accNo: '', description: '', qty: '1', unitPrice: '', taxCode: '', deptNo: '' }])
+  })
+})
+
+describe('lineCents and tradeTotal', () => {
+  it('rounds each line, then adds', () => {
+    const f = form({ lines: [line({ qty: '3', unitPrice: '33.33' }), line({ qty: '1', unitPrice: '0.01' })] })
+    expect(lineCents(f.lines[0])).toBe(9999)
+    expect(tradeTotal(f)).toBe(10000)
+  })
+
+  it('rounds a half cent up, whatever binary floating point makes of it', () => {
+    expect(lineCents(line({ qty: '1.005', unitPrice: '1.00' }))).toBe(101)
+    expect(lineCents(line({ qty: '0.3333', unitPrice: '10' }))).toBe(333)
+    expect(lineCents(line({ qty: '1,000', unitPrice: '1,234.50' }))).toBe(123450000)
+  })
+
+  it('has no amount for a quantity or price that is not a number, and leaves it out of the total', () => {
+    expect(lineCents(line({ qty: 'two' }))).toBeNull()
+    expect(lineCents(line({ qty: '1.00001' }))).toBeNull()
+    expect(lineCents(line({ qty: '' }))).toBeNull()
+    expect(lineCents(line({ unitPrice: '1.999' }))).toBeNull()
+    expect(lineCents(line({ unitPrice: '' }))).toBe(0)
+    expect(tradeTotal(form({ lines: [line(), line({ qty: 'x' })] }))).toBe(10000)
+  })
+})
+
+describe('tradeProblems', () => {
+  it('finds nothing wrong with a complete document of each type', () => {
+    expect(tradeProblems('invoice', form())).toEqual([])
+    expect(tradeProblems('quotation', form({ lines: [line({ accNo: '' })] }))).toEqual([])
+    expect(tradeProblems('credit_note', form({ reason: 'Returned goods' }))).toEqual([])
+    expect(tradeProblems('purchase_invoice', form({ partyCode: '400-T001', partyName: 'Supplier One', supplierInvoiceNo: 'SUP-1' }))).toEqual([])
+  })
+
+  it('lists every reason an invoice cannot be submitted', () => {
+    const bad = form({
+      docDate: '', partyCode: ' ', partyName: '', creditTerm: '', location: '', description: '',
+      lines: [
+        line({ accNo: '', description: '' }), line({ qty: '0' }), line({ qty: 'x', unitPrice: 'y' }), line({ unitPrice: '' }),
+      ],
+    })
+    expect(tradeProblems('invoice', bad)).toEqual([
+      'Pick a date',
+      'Pick the customer',
+      'Enter the customer\'s name',
+      'Pick a credit term',
+      'Pick a location',
+      'Add a description',
+      'Line 1: pick an account',
+      'Line 1: add a description',
+      'Line 2: the quantity is not a number above 0',
+      'Line 3: the quantity is not a number above 0',
+      'Line 3: the price is not a number',
+      'Line 4: enter a price',
+    ])
+  })
+
+  it('wants a line, and a description of 80 characters at most', () => {
+    expect(tradeProblems('invoice', form({ lines: [emptyTradeLine()], description: 'x'.repeat(81) })))
+      .toEqual(['Description is over 80 characters', 'Add at least one line'])
+  })
+
+  it('asks a purchase invoice for the supplier and the supplier\'s bill number', () => {
+    expect(tradeProblems('purchase_invoice', form({ partyCode: '', partyName: '' })))
+      .toEqual(['Pick the supplier', 'Enter the supplier\'s name', 'Enter the supplier\'s bill number'])
+    expect(tradeProblems('invoice', form())).not.toContain('Enter the supplier\'s bill number')
+  })
+
+  it('asks a credit note for its reason', () => {
+    expect(tradeProblems('credit_note', form())).toEqual(['Give the reason for the credit note'])
+  })
+
+  it('lets a quotation go to someone who is not a customer yet, and has no accounts', () => {
+    expect(tradeProblems('quotation', form({ partyCode: '', partyName: 'Prospect Sdn Bhd', lines: [line({ accNo: '' })] }))).toEqual([])
+    expect(tradeProblems('quotation', form({ partyCode: '', partyName: '' }))).toEqual(['Enter the customer\'s name'])
+  })
+
+  it('refuses text longer than AutoCount stores', () => {
+    expect(tradeProblems('purchase_invoice', form({ partyName: 'n'.repeat(101), supplierInvoiceNo: 's'.repeat(51), lines: [line({ description: 'd'.repeat(101) })] })))
+      .toEqual(['The name is over 100 characters', 'The supplier bill number is over 50 characters', 'Line 1: description is over 100 characters'])
+    expect(tradeProblems('credit_note', form({ reason: 'r'.repeat(81), ourInvoiceNo: 'i'.repeat(51) })))
+      .toEqual(['The reason is over 80 characters', 'The invoice number is over 50 characters'])
+  })
+})
+
+describe('toTradePayload', () => {
+  it('builds an invoice exactly as the contract says, dropping blank lines', () => {
+    const f = form({ note: ' thanks ', submitEInvoice: true, lines: [line({ qty: '2.5', unitPrice: '12.50', taxCode: 'SV-8', deptNo: 'HQ' }), emptyTradeLine()] })
+    expect(toTradePayload('invoice', f)).toEqual({
+      master: {
+        docDate: '2026-12-10', debtorCode: '300-T001', debtorName: 'Customer One', salesLocation: 'HQ', creditTerm: 'C.O.D.',
+        currencyRate: 1, description: 'December service', note: 'thanks', inclusiveTax: false, submitEInvoice: true,
+      },
+      details: [{ accNo: '500-0000', description: 'Coffee service', qty: 2.5, unitPrice: 12.5, taxCode: 'SV-8', deptNo: 'HQ' }],
+    })
+  })
+
+  it('builds a purchase invoice with the supplier, its location and the bill number', () => {
+    const f = form({ partyCode: '400-T001', partyName: 'Supplier One', supplierInvoiceNo: ' SUP-1 ', submitEInvoice: true, reason: 'ignored', ourInvoiceNo: 'ignored' })
+    expect(toTradePayload('purchase_invoice', f)).toEqual({
+      master: {
+        docDate: '2026-12-10', creditorCode: '400-T001', creditorName: 'Supplier One', purchaseLocation: 'HQ', creditTerm: 'C.O.D.',
+        currencyRate: 1, description: 'December service', note: '', inclusiveTax: false, supplierInvoiceNo: 'SUP-1',
+      },
+      details: [{ accNo: '500-0000', description: 'Coffee service', qty: 1, unitPrice: 100, taxCode: '', deptNo: '' }],
+    })
+  })
+
+  it('builds a credit note with its reason and the invoice it credits', () => {
+    const p = toTradePayload('credit_note', form({ reason: 'Returned goods', ourInvoiceNo: 'I-000002' })) as { master: Record<string, unknown> }
+    expect(p.master).toMatchObject({ debtorCode: '300-T001', reason: 'Returned goods', ourInvoiceNo: 'I-000002', submitEInvoice: false })
+    expect(p.master).not.toHaveProperty('supplierInvoiceNo')
+  })
+
+  it('gives a quotation no account and no e-Invoice flag', () => {
+    const p = toTradePayload('quotation', form({ partyCode: '', submitEInvoice: true })) as { master: Record<string, unknown>; details: Record<string, unknown>[] }
+    expect(p.master.debtorCode).toBe('')
+    expect(p.master).not.toHaveProperty('submitEInvoice')
+    expect(p.master).not.toHaveProperty('reason')
+    expect(p.details).toEqual([{ description: 'Coffee service', qty: 1, unitPrice: 100, taxCode: '', deptNo: '' }])
+  })
+})
+
+describe('fromTradePayload', () => {
+  it('reads back what toTradePayload wrote, for every type', () => {
+    const base = form({ note: 'thanks', lines: [line({ qty: '2.5', unitPrice: '12.50', taxCode: 'SV-8', deptNo: 'HQ' }), line({ qty: '3', unitPrice: '33.33' })] })
+    const each: Record<TradeKind, TradeFormState> = {
+      purchase_invoice: { ...base, supplierInvoiceNo: 'SUP-1' },
+      quotation: { ...base, lines: base.lines.map(l => ({ ...l, accNo: '' })) },
+      invoice: { ...base, submitEInvoice: true },
+      credit_note: { ...base, reason: 'Returned goods', ourInvoiceNo: 'I-000002', submitEInvoice: true },
+    }
+    for (const kind of KINDS) expect(fromTradePayload(kind, toTradePayload(kind, each[kind]), '2026-01-01')).toEqual(each[kind])
+  })
+
+  it('starts empty from nothing, and with one line from a payload without lines', () => {
+    expect(fromTradePayload('invoice', null, '2026-12-10')).toEqual(emptyTrade('2026-12-10'))
+    expect(fromTradePayload('invoice', { master: { docDate: '2026-12-01T00:00:00' } }, '2026-12-10')).toEqual({ ...emptyTrade('2026-12-10'), docDate: '2026-12-01' })
+  })
+})
+
+describe('quotationToInvoice', () => {
+  it('keeps the customer, term, location, description and lines, blanks the accounts and dates it today', () => {
+    const q = toTradePayload('quotation', form({ docDate: '2026-11-01', note: 'valid 30 days', lines: [line({ qty: '2', unitPrice: '55.00', taxCode: 'SV-8' })] }))
+    expect(quotationToInvoice(q, '2026-12-10')).toEqual({
+      ...emptyTrade('2026-12-10'), partyCode: '300-T001', partyName: 'Customer One', creditTerm: 'C.O.D.', location: 'HQ', description: 'December service',
+      lines: [{ accNo: '', description: 'Coffee service', qty: '2', unitPrice: '55.00', taxCode: 'SV-8', deptNo: '' }],
+    })
+  })
+})
