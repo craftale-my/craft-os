@@ -101,19 +101,22 @@ const TRADE: Record<TradeType, {
 const isTrade = (t: DocType): t is TradeType => Object.hasOwn(TRADE, t)
 
 const TRADE_MASTER = ['docDate', 'creditTerm', 'currencyRate', 'description', 'note', 'inclusiveTax'] as const
-const blankToNull = (v: unknown) => (text(v) ? v : null)
 
 /** A purchase or sales document as sent: only the fields Craft OS sets. Blank codes go as null, not ''. */
 function tradeBody(docType: TradeType, payload: Obj, pushRef: string): Obj {
   const t = TRADE[docType]
   const m = isObj(payload.master) ? payload.master : {}
   const master: Obj = pick(m, [...TRADE_MASTER, t.code, t.partyName, t.location, ...t.extra, ...(t.eInvoice ? ['submitEInvoice'] : [])])
-  if (t.code in master) master[t.code] = blankToNull(master[t.code])
+  // Text goes out trimmed and only as text; codes and optional numbers that are blank go as null.
+  for (const k of ['docDate', 'creditTerm', 'description', 'note', t.partyName, t.location, 'supplierInvoiceNo', 'reason']) if (k in master) master[k] = text(master[k])
+  for (const k of [t.code, 'ourInvoiceNo']) if (k in master) master[k] = text(master[k]) || null
+  if ('inclusiveTax' in master) master.inclusiveTax = false
   return {
     master: { ...master, docNo: null, ref: pushRef },
     details: (Array.isArray(payload.details) ? payload.details : []).map((l) => {
       const line = pick(l, [...(t.lineAccount ? ['accNo'] : []), 'description', 'qty', 'unitPrice', 'taxCode', 'deptNo'])
-      return { ...line, taxCode: blankToNull(line.taxCode), deptNo: blankToNull(line.deptNo) }
+      for (const k of ['accNo', 'description']) if (k in line) line[k] = text(line[k])
+      return { ...line, taxCode: text(line.taxCode) || null, deptNo: text(line.deptNo) || null }
     }),
     autoFillOption: { ...t.autoFill },
     saveApprove: null,
@@ -256,6 +259,7 @@ function checkTrade(docType: TradeType, payload: Obj): string | null {
   const t = TRADE[docType]
   const master = isObj(payload.master) ? payload.master : {}
   if (!text(master.docDate)) return `The ${t.name} has no date`
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text(master.docDate))) return `The ${t.name} date is not a date (YYYY-MM-DD)`
   if (master.currencyRate !== 1) return `The ${t.name} must be in MYR at rate 1`
   if (t.codeRequired && !text(master[t.code])) return `The ${t.name} has no ${t.party}`
   if (!text(master[t.partyName])) return `The ${t.name} has no ${t.party} name`
@@ -273,7 +277,7 @@ function checkTrade(docType: TradeType, payload: Obj): string | null {
     if (text(master.ourInvoiceNo).length > 50) return 'The invoice number is over 50 characters'
   }
   if (t.eInvoice && typeof master.submitEInvoice !== 'boolean') return `The ${t.name} does not say whether to submit an e-Invoice`
-  if (master.inclusiveTax === true) return 'Prices that include tax are not supported'
+  if (master.inclusiveTax !== undefined && master.inclusiveTax !== false) return 'Prices that include tax are not supported'
   const lines = Array.isArray(payload.details) ? payload.details : []
   if (lines.length < 1) return `The ${t.name} has no lines`
   for (const [i, raw] of lines.entries()) {
@@ -283,9 +287,11 @@ function checkTrade(docType: TradeType, payload: Obj): string | null {
     if (text(line.description).length > 100) return `Line ${i + 1} description is over 100 characters`
     const qty = line.qty
     if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0) return `Line ${i + 1} has no quantity`
+    if (qty > 1e7) return `Line ${i + 1} quantity is too large`
     if (subTenThousandth(qty)) return `Line ${i + 1} quantity has more than 4 decimal places`
     const price = typeof line.unitPrice === 'number' && Number.isFinite(line.unitPrice) ? line.unitPrice : 0
     if (price < 0) return `Line ${i + 1} has a negative price`
+    if (price > 1e9) return `Line ${i + 1} price is too large`
     if (subCent(price)) return `Line ${i + 1} price has more than 2 decimal places`
     // The line amount as AutoCount will round it; price is whole cents, so the product is exact enough to round.
     if (Math.round(qty * Math.round(price * 100)) <= 0) return `Line ${i + 1} has no amount`
@@ -342,11 +348,22 @@ export function findByRef(docType: DocType, rows: unknown[], pushRef: string): s
   if (!ref) return null
   for (const row of rows) {
     const master = field(row, 'master')
-    if (field(master, ref) !== pushRef || field(master, 'cancelled') === true) continue
+    const theirs = field(master, ref)
+    if (typeof theirs !== 'string' || theirs.trim().toLowerCase() !== pushRef.toLowerCase() || field(master, 'cancelled') === true) continue
     const docNo = field(master, 'docNo')
     if (typeof docNo === 'string' && docNo) return docNo
   }
   return null
+}
+
+/**
+ * False when a listing row does not carry the reference field at all: then "not found" would prove nothing, and
+ * the lookup must not conclude the document is absent.
+ */
+export function rowsCarryRef(docType: DocType, rows: unknown[]): boolean {
+  const ref = DOC[docType].refField
+  if (!ref) return true
+  return rows.every(row => field(field(row, 'master'), ref) !== undefined)
 }
 
 /** A knock-off amount in absolute cents; AutoCount's sign per side is not part of the match. */

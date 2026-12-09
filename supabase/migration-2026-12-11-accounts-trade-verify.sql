@@ -78,6 +78,9 @@ end $$;
 select pg_temp.expect_error($q$select ac_save_draft('ccccccc4-cccc-4ccc-8ccc-cccccccccccc', 'purchase_invoice',
   '{"master":{"docDate":"2026-12-06","creditorCode":"400-T001","supplierInvoiceNo":" sup-1 ","description":"again"},"details":[]}', null, null, null, null)$q$,
   'Bill sup-1 from this supplier is already entered in Craft OS.', '4 the same bill from the same supplier');
+select pg_temp.expect_error($q$select ac_save_draft('ccccccc7-cccc-4ccc-8ccc-cccccccccccc', 'purchase_invoice',
+  '{"master":{"docDate":"2026-12-06","creditorCode":"400-t001","supplierInvoiceNo":"SUP-1\t","description":"again"},"details":[]}', null, null, null, null)$q$,
+  'Bill SUP-1 from this supplier is already entered in Craft OS.', '4 the same bill with another letter case and a tab');
 -- Another supplier may use the same number, and the first draft may be saved again.
 select ac_save_draft('ccccccc5-cccc-4ccc-8ccc-cccccccccccc', 'purchase_invoice',
   '{"master":{"docDate":"2026-12-06","creditorCode":"400-T002","supplierInvoiceNo":"SUP-1","description":"other supplier"},"details":[]}', null, null, null, null);
@@ -95,7 +98,8 @@ insert into ac_attachments (draft_id, path, file_name, mime_type, size_bytes)
 values ('ccccccc2-cccc-4ccc-8ccc-cccccccccccc', 'ccccccc2-cccc-4ccc-8ccc-cccccccccccc/a.pdf', 'bill.pdf', 'application/pdf', 1200);
 do $$ begin
   if not ac_can_attach_object('ccccccc2-cccc-4ccc-8ccc-cccccccccccc/b.pdf') then raise exception 'VERIFY FAIL: 5 the author cannot add an object'; end if;
-  if ac_can_attach_object('not-a-uuid/b.pdf') or ac_can_attach_object('b.pdf') then raise exception 'VERIFY FAIL: 5 an object outside a draft folder was allowed'; end if;
+  if ac_can_attach_object('not-a-uuid/b.pdf') or ac_can_attach_object('b.pdf') or ac_can_attach_object('ccccccc2-cccc-4ccc-8ccc-cccccccccccc')
+     or ac_can_attach_object('CCCCCCC2-CCCC-4CCC-8CCC-CCCCCCCCCCCC/b.pdf') or ac_can_attach_object('ccccccc2-cccc-4ccc-8ccc-cccccccccccc/x/b.pdf') then raise exception 'VERIFY FAIL: 5 an object outside a draft folder was allowed'; end if;
   begin
     insert into ac_attachments (draft_id, path, file_name, mime_type, size_bytes)
     values ('ccccccc2-cccc-4ccc-8ccc-cccccccccccc', 'ccccccc1-cccc-4ccc-8ccc-cccccccccccc/x.pdf', 'x.pdf', 'application/pdf', 10);
@@ -148,6 +152,18 @@ set local role authenticated;
 select ac_save_draft('ccccccc6-cccc-4ccc-8ccc-cccccccccccc', 'purchase_invoice',
   '{"master":{"docDate":"2026-12-06","creditorCode":"400-T001","supplierInvoiceNo":"SUP-1","description":"after the reject"},"details":[]}', null, null, null, null);
 reset role;
+
+-- ---- 7. a journal keeps no party from the caller ---------------------------------------
+select pg_temp.act_as(staff_id) from _v;
+set local role authenticated;
+select ac_save_draft('ccccccc8-cccc-4ccc-8ccc-cccccccccccc', 'journal',
+  '{"master":{"docDate":"2026-12-05","description":"verify journal"},"details":[]}', null, 'WRONG', null, null);
+reset role;
+do $$ begin
+  if (select party_code from ac_drafts where id = 'ccccccc8-cccc-4ccc-8ccc-cccccccccccc') is not null then
+    raise exception 'VERIFY FAIL: 7 a journal kept the caller''s party';
+  end if;
+end $$;
 
 -- ---- 6. the bucket is private ---------------------------------------------------------
 do $$ begin

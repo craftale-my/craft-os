@@ -22,7 +22,23 @@ end $$;
 
 -- ── T1 + T2 ─────────────────────────────────────────────────────────────────
 -- Restated whole from migration-2026-12-10-accounts-cashbook.sql. Changes: the date is read from the payload for
--- every type, the branch for the four purchase and sales types, and the duplicate-bill guard.
+-- every type, a journal keeps no party, the branch for the four purchase and sales types, and the duplicate-bill
+-- guard (after the checks on who may edit, so those refusals come first).
+-- T2: does another purchase-invoice draft, not rejected, hold this supplier's bill number? Supplier and number are
+-- compared without case or surrounding whitespace. The advisory lock makes two saves of the same bill at the same
+-- moment wait for each other, so both cannot pass.
+create or replace function ac_bill_taken(p_id uuid, p_party text, p_bill text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_party is null or coalesce(p_bill, '') = '' then return false; end if;
+  perform pg_advisory_xact_lock(hashtextextended('ac_bill|' || upper(p_party) || '|' || lower(p_bill), 0));
+  return exists (
+    select 1 from ac_drafts o
+     where o.id <> p_id and o.doc_type = 'purchase_invoice' and o.status <> 'rejected' and upper(o.party_code) = upper(p_party)
+       and lower(regexp_replace(coalesce(o.payload -> 'master' ->> 'supplierInvoiceNo', ''), '^\s+|\s+$', '', 'g')) = lower(p_bill));
+end $$;
+revoke all on function ac_bill_taken(uuid, text, text) from public, anon, authenticated;
+
 create or replace function ac_save_draft(p_id uuid, p_doc_type text, p_payload jsonb, p_doc_date date,
                                          p_party_code text, p_total numeric, p_description text) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -79,22 +95,20 @@ begin
       from jsonb_array_elements(case when jsonb_typeof(p_payload -> 'details') = 'array'
                                      then p_payload -> 'details' else '[]'::jsonb end) e;
   end if;
-  -- T2: one supplier bill number once. A rejected draft does not hold its number.
   if p_doc_type = 'purchase_invoice' then
-    v_bill := lower(trim(coalesce(p_payload -> 'master' ->> 'supplierInvoiceNo', '')));
-    if v_bill <> '' and v_party is not null and exists (
-         select 1 from ac_drafts o
-          where o.id <> p_id and o.doc_type = 'purchase_invoice' and o.status <> 'rejected' and o.party_code = v_party
-            and lower(trim(coalesce(o.payload -> 'master' ->> 'supplierInvoiceNo', ''))) = v_bill) then
-      raise exception 'Bill % from this supplier is already entered in Craft OS.', trim(p_payload -> 'master' ->> 'supplierInvoiceNo');
-    end if;
+    v_bill := regexp_replace(coalesce(p_payload -> 'master' ->> 'supplierInvoiceNo', ''), '^\s+|\s+$', '', 'g');
   end if;
+  -- A journal has no party: nothing from the caller is kept.
+  if p_doc_type = 'journal' then v_party := null; end if;
   select * into v from ac_drafts where id = p_id for update;
   if found and v.parent_id is not null then
     raise exception 'This knock-off was created by Craft OS and cannot be edited.';
   end if;
   if not found then
     if v_date is null then raise exception 'The document has no date.'; end if;
+    if ac_bill_taken(p_id, v_party, v_bill) then
+      raise exception 'Bill % from this supplier is already entered in Craft OS.', v_bill;
+    end if;
     insert into ac_drafts (id, push_ref, doc_type, payload, doc_date, party_code, total, description, created_by)
     values (p_id, 'CO-' || substr(replace(p_id::text, '-', ''), 1, 20), p_doc_type, p_payload, v_date,
             v_party, v_total, left(v_desc, 200), auth.uid());
@@ -112,6 +126,9 @@ begin
   end if;
 
   if v_date is null then raise exception 'The document has no date.'; end if;
+  if ac_bill_taken(p_id, v_party, v_bill) then
+    raise exception 'Bill % from this supplier is already entered in Craft OS.', v_bill;
+  end if;
   update ac_drafts set
     payload = p_payload, doc_date = v_date, party_code = v_party,
     total = v_total, description = left(v_desc, 200),
@@ -149,7 +166,7 @@ $$;
 -- The same for a Storage object name "<draft id>/<file>". A first folder that is not a uuid is refused, not an error.
 create or replace function ac_can_attach_object(p_name text) returns boolean
 language sql security definer stable set search_path = public, pg_temp as $$
-  select case when split_part(p_name, '/', 1) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  select case when p_name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[^/]+$'
               then ac_can_attach(split_part(p_name, '/', 1)::uuid) else false end
 $$;
 revoke all on function ac_can_attach(uuid) from public, anon;

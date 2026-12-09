@@ -4,7 +4,7 @@
 import type { AcReply } from './client.ts'
 import { field } from './client.ts'
 import {
-  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findLive, listingBody, withPushRef, type DocType,
+  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findLive, listingBody, rowsCarryRef, withPushRef, type DocType,
 } from './documents.ts'
 
 export interface DraftRow {
@@ -77,6 +77,7 @@ async function lookup(ports: PushPorts, d: DraftRow): Promise<Lookup> {
     if (r.kind !== 'ok') return { state: 'error', message: r.kind === 'not_found' ? 'HTTP 404' : r.message }
     const data = field(r.body, 'data')
     if (!Array.isArray(data)) return { state: 'error', message: 'unexpected listing reply' }
+    if (!rowsCarryRef(d.doc_type, data)) return { state: 'error', message: 'the AutoCount listing does not show our reference' }
     const hit = findLive(d.doc_type, data, d.push_ref, d.payload, taken)
     if (typeof hit === 'string') return { state: 'found', docNo: hit }
     if (hit && near === null) near = hit.ambiguous

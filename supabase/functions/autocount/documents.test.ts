@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, withPushRef,
+  DOC, PUSHABLE, checkPayload, docNoFromBody, docNoFromLocation, findByRef, findKnockOff, findLive, listingBody, rowsCarryRef, withPushRef,
 } from './documents.ts'
 
 const journal = (lines: Array<{ accNo?: string; dr?: number; cr?: number; description?: unknown }>, master: Record<string, unknown> = {}) => ({
@@ -510,5 +510,29 @@ describe('finding a purchase or sales document again', () => {
     ]
     expect(findLive('invoice', rows, 'CO-abc', invoice(), [])).toBe('I-000009')
     expect(findLive('purchase_invoice', rows, 'CO-none', bill(), [])).toBeNull()
+  })
+
+  it('matches the reference whatever its letter case, and says when rows carry no reference at all', () => {
+    expect(findLive('invoice', [{ master: { docNo: 'I-1', ref: ' co-ABC ' } }], 'CO-abc', invoice(), [])).toBe('I-1')
+    expect(rowsCarryRef('invoice', [{ master: { docNo: 'I-1', ref: null } }])).toBe(true)
+    expect(rowsCarryRef('invoice', [{ master: { docNo: 'I-1', ref: 'x' } }, { master: { docNo: 'I-2' } }])).toBe(false)
+    expect(rowsCarryRef('knock_off', [{ master: { docNo: 'KO-1' } }])).toBe(true)
+  })
+})
+
+describe('purchase and sales values that are not what they should be', () => {
+  it('refuses a date that is not YYYY-MM-DD, a truthy inclusiveTax and absurd numbers', () => {
+    expect(checkPayload('invoice', invoice({ docDate: '12/10/2026' }))).toBe('The invoice date is not a date (YYYY-MM-DD)')
+    expect(checkPayload('invoice', invoice({ inclusiveTax: 'true' }))).toBe('Prices that include tax are not supported')
+    expect(checkPayload('invoice', invoice({}, [line({ qty: 1e20 })]))).toBe('Line 1 quantity is too large')
+    expect(checkPayload('invoice', invoice({}, [line({ unitPrice: 1e12 })]))).toBe('Line 1 price is too large')
+    expect(checkPayload('invoice', invoice({}, [line({ unitPrice: Number.NaN })]))).toBe('Line 1 has no amount')
+  })
+
+  it('sends text trimmed and as text only', () => {
+    const out = withPushRef('purchase_invoice', bill({ supplierInvoiceNo: ' SUP-1\t', note: { a: 1 }, description: ' Beans ' }, [line({ accNo: ' 610-0000 ', description: ['x'] })]), 'CO-abc')
+    expect(out.master).toMatchObject({ supplierInvoiceNo: 'SUP-1', note: '', description: 'Beans', inclusiveTax: false })
+    expect(out.details).toEqual([{ accNo: '610-0000', description: '', qty: 2, unitPrice: 12.5, taxCode: null, deptNo: null }])
+    expect((withPushRef('credit_note', creditNote({ ourInvoiceNo: ' ' }), 'CO-abc').master as M).ourInvoiceNo).toBeNull()
   })
 })
