@@ -54,7 +54,9 @@ accepts and a cap in sen; applying it takes `min(cap, the line's price for one u
 A drink above the cap can still be chosen; the guest pays the difference.
 
 The owner edits names, points, caps and categories in the back office. The seed sets drinks = every
-category with `kind = 'drink'`, cakes = `DESSERT` and `French Tart`.
+category with `kind = 'drink'`, cakes = `DESSERT` and `French Tart`. Each part is seeded on its own: the
+birthday dessert whenever there is no birthday reward, the three points rewards only while there is no
+points reward; a re-run restores a missing birthday row and a notice names anything skipped.
 
 Cost: with 70% of points redeemed and ingredients at about 30% of menu price, rewards cost about 2% of
 what members spend. The 30% is an assumption; the owner can read real figures on the Menu costing page
@@ -117,7 +119,8 @@ All UI copy in English.
   it the sheet returns to the balance on its next read.
 - New ledger words in the sheet: `Welcome bonus +30`, `Any drink −150`, `Reward returned +150`,
   `Points expired −64`.
-- Footer line: `Points stay as long as you earn once every 12 months.`
+- Footer line: `Points stay as long as you earn once every 12 months.` (the owner's months, from
+  `member_me.expiryMonths`; no line when expiry is 0 = never)
 
 ### Staff (POS)
 
@@ -133,7 +136,8 @@ All UI copy in English.
 - A bill that holds a reward shows `Remove reward` in place of `Reward` (and `Birthday dessert` stays
   available if due and unused). Remove asks `Remove this reward? 150 points go back to the member.`
 - Wrong code: `That code is not right.` After five wrong tries the code is dead: `Ask the member for a new
-  code.`
+  code.` The member's right code typed for another of their rewards: `That code is for Any drink. Pick that
+  reward.` (no try counted; said only for a right code); the dialog returns to the rewards and keeps the code.
 - Receipt of a paid bill: the grey row under the line as with discounts, and after the totals `Points used
   150` above `Points earned`.
 - Z report: a `Rewards` row (total and count) in the Discounts section, apart from item discounts.
@@ -144,7 +148,10 @@ All UI copy in English.
   `Add reward` with one or two slots. The birthday reward is a fixed row that can be edited and switched
   off, not deleted.
 - Settings gain: switch `Rewards`, `Welcome points` (default 30), `Returning member points` (50),
-  `Points expire after (months)` (12; 0 = never).
+  `Points expire after (months)` (12; 0 = never). Starting expiry asks `Members who have not received
+  points for more than 12 months lose their points at 4:00 am.`; switching Rewards on with expiry set adds
+  ` Points expire after 12 months without new points.` The figure under the settings is `Codes sent today`
+  (sign-in and WhatsApp reward codes). On a database without the rewards SQL the page is as before.
 - `Returning members`: paste or upload a list of phone numbers (one per line); shows how many were
   accepted, how many refused by the phone rule, and how many of them have joined.
 - The member panel shows the birthday with `Change` (owner only) and the new ledger kinds.
@@ -156,7 +163,7 @@ All UI copy in English.
   hashed with a 5-minute expiry, returns the code and expiry. No points move.
 - **From the till:** `pos_reward_send(p_bill_id, p_reward_id)` (the till's staff session) checks the
   outlet, the bill's member and the limits (3 per member per 15 minutes; it counts toward the daily cap on
-  codes) and creates a pending redemption with no code yet, returning its id. The till then calls the
+  codes, and the cap counts both ways: sign-in codes and WhatsApp reward codes sent today stop each other) and creates a pending redemption with no code yet, returning its id. The till then calls the
   Edge Function `member-auth` with a new action `redeem_send` (`{redemption}`, from an allowed POS origin
   in a new secret `MEMBER_AUTH_POS_ORIGINS`). The redemption's id is the permission: the function sets a
   code on it through the service-only `member_redeem_code_set` (which accepts only a pending WhatsApp
@@ -167,6 +174,9 @@ All UI copy in English.
   counts. It is looked up by the bill's member and the code together, so six digits need not be unique
   across members.
 - A code confirmed from WhatsApp counts as the member's first confirmation for the welcome bonus.
+- Deleting a member (`member_delete`) still refuses while an open bill holds their reward (`Remove the reward
+  first.`); otherwise it also clears the birthday, cancels pending codes and takes the number off the
+  returning list.
 
 ## 7. Server
 
@@ -192,7 +202,7 @@ All UI copy in English.
 - **Functions** (each `security definer` with its own `search_path`):
   - anon: `member_rewards_list(p_token)` → the rewards with `ready` / points missing and the birthday
     state; `member_redeem_start`; `member_redeem_cancel(p_token)`; `member_set_birthday(p_token, p_day,
-    p_month)`. `member_me` gains `nextReward` and the new ledger kinds.
+    p_month)`. `member_me` gains `nextReward`, `expiryMonths` and the new ledger kinds.
   - till (staff session, own outlet, open bill): `pos_bill_rewards(p_bill_id)` → the dialog's data
     (rewards, eligible lines per slot); `pos_reward_apply(p_bill_id, p_reward_id, p_item_ids uuid[],
     p_code)` → `{ok} | {ok: false, error}`; `pos_reward_remove(p_bill_id, p_redemption_id)`;
@@ -265,7 +275,7 @@ All UI copy in English.
 | Rewards switched off with rewards on open bills | Those bills keep them and can still remove them; nothing new can be applied. |
 | A reward's cap or points edited while a code is pending | The redemption keeps the points copied when it was created; the cap is read at apply. |
 | WhatsApp send fails | The code is voided; `Couldn't send the code. Ask the member to open their points on the table QR.` |
-| Front end before SQL | Reward UI is hidden when `member_rewards_list` / `pos_bill_rewards` is missing or the switch is off. |
+| Front end before SQL | Reward UI is hidden when `member_rewards_list` / `pos_bill_rewards` is missing or the switch is off. The Members page hides Rewards, Returning members and the birthday until its settings show the rewards switch. |
 | Offline till | `Reward` is disabled, as `Member` and discounts are. |
 
 ## 10. Testing
