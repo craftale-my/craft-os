@@ -84,7 +84,7 @@ function FailAssessmentModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-md">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-md">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0]">
           <h2 className="font-bold text-brown-dark text-lg">Fail Assessment</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
@@ -217,7 +217,7 @@ function PromotionReviewModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="bg-cream-light rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col">
+      <div className="bg-canvas rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col">
         <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-[#E8DDD0] flex-shrink-0">
           <h2 className="font-bold text-brown-dark text-lg">Promotion Evaluation</h2>
           <button onClick={onClose} className="text-brown-faint hover:text-brown-dark text-xl leading-none">✕</button>
