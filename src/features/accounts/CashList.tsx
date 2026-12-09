@@ -1,0 +1,28 @@
+import { DocumentList } from './DocumentList'
+
+const VOID_NOTE = 'Shows up to 100 entries per month. To change or void a posted document, use AutoCount.'
+
+export function ReceiptListPage() {
+  return (
+    <DocumentList docType="receipt" title="Receipts" subtitle="Money received, in Craft OS and in AutoCount"
+      newPath="/accounts/receipts/new" newLabel="New receipt" noun="receipts" footnote={VOID_NOTE} />
+  )
+}
+
+export function PaymentListPage() {
+  return (
+    <DocumentList docType="payment" title="Payments" subtitle="Money paid out, in Craft OS and in AutoCount"
+      newPath="/accounts/payments/new" newLabel="New payment" noun="payments" footnote={VOID_NOTE} />
+  )
+}
+
+export function KnockOffListPage() {
+  return (
+    <DocumentList docType="knock_off" title="Open Items" subtitle="Knock-offs between a customer's or supplier's open documents"
+      newPath="/accounts/knockoffs/new" newLabel="Match open items" noun="knock-offs" footnote={VOID_NOTE} />
+  )
+}
+
+export function AllDocumentsPage() {
+  return <DocumentList title="All documents" subtitle="Every document entered in Craft OS, whatever its type" />
+}

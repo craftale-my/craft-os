@@ -7,7 +7,7 @@ import {
   ShoppingBasket, Truck, Package, ShoppingCart, PackageCheck, Boxes, Trash2, ArrowLeftRight,
   ChefHat, Headset, ExternalLink, MessageSquare,
   UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck,
-  Landmark, LayoutDashboard, BookOpen, Stamp, Plug,
+  Landmark, LayoutDashboard, BookOpen, Stamp, Plug, ArrowDownToLine, ArrowUpFromLine, Link2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useAuth } from '../../features/auth/AuthContext'
@@ -48,6 +48,9 @@ const ICONS: Record<string, LucideIcon> = {
   'acc-journal': BookOpen,
   'acc-approvals': Stamp,
   'acc-settings': Plug,
+  'acc-receipts': ArrowDownToLine,
+  'acc-payments': ArrowUpFromLine,
+  'acc-knockoffs': Link2,
   'proc-items': Package,
   'proc-orders': ShoppingCart,
   'proc-receiving': PackageCheck,

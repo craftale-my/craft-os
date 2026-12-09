@@ -12,9 +12,14 @@ import AccountsOverviewPage from './AccountsOverview'
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 describe('AccountsOverviewPage', () => {
-  it('counts journal entries only, since every counter opens the journal list', async () => {
+  it('counts every document type and opens the all-documents list', async () => {
     api.fetchDrafts.mockResolvedValue([])
-    render(<MemoryRouter><AccountsOverviewPage /></MemoryRouter>)
-    await waitFor(() => expect(api.fetchDrafts).toHaveBeenCalledWith({ docType: 'journal', limit: 1000 }))
+    const { container } = render(<MemoryRouter><AccountsOverviewPage /></MemoryRouter>)
+    await waitFor(() => expect(api.fetchDrafts).toHaveBeenCalledWith({ limit: 1000 }))
+    const links = [...container.querySelectorAll('a')].map(a => a.getAttribute('href'))
+    expect(links).toContain('/accounts/documents?show=mine')
+    expect(links).toContain('/accounts/documents?show=failed')
+    expect(links).toContain('/accounts/receipts/new')
+    expect(links).toContain('/accounts/payments/new')
   })
 })

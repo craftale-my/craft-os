@@ -1,0 +1,102 @@
+import { formatCents } from './journal'
+import type { AcDraft } from './types'
+
+type Row = Record<string, unknown>
+const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const rows = (v: unknown) => (Array.isArray(v) ? v as Row[] : [])
+const money = (v: unknown) => formatCents(Math.round(num(v) * 100))
+
+const TD = 'py-1.5 pr-3'
+
+/** Everything in a draft that will be posted, for the person approving it. */
+export function DraftSummary({ d }: { d: AcDraft }) {
+  const master = (d.payload.master ?? {}) as Row
+  const lines = rows(d.payload.details)
+  const memo = text(master.note)
+
+  if (d.doc_type === 'knock_off') {
+    return (
+      <div className="mt-3">
+        <p className="text-xs text-brown-muted">{`Account ${text(master.accNo)}`}{d.parent_id ? ' · settles a receipt or payment entered in Craft OS' : ''}</p>
+        <table className="w-full text-sm mt-2"><tbody>
+          {lines.map((l, i) => (
+            <tr key={i} className="border-t border-border-mid/60">
+              <td className={`${TD} w-40 font-mono text-xs`}>{text(l.docNo)}</td>
+              <td className={`${TD} text-brown-muted`}>{num(l.knockOffAmount) >= 0 ? 'Debit' : 'Credit'}</td>
+              <td className="py-1.5 w-28 text-right">{money(Math.abs(num(l.knockOffAmount)))}</td>
+            </tr>
+          ))}
+        </tbody></table>
+      </div>
+    )
+  }
+
+  if (d.doc_type === 'receipt' || d.doc_type === 'payment') {
+    const methods = rows(d.payload.paymentDetails)
+    const settle = rows(d.payload.settle)
+    return (
+      <div className="mt-3">
+        <p className="text-xs text-brown-muted">
+          {`${d.doc_type === 'receipt' ? 'From' : 'To'} ${text(master.dealWith)}`}{d.party_code ? ` · ${d.party_code}` : ''}{` · journal type ${text(master.journalType)}`}
+        </p>
+        {memo && <p className="text-sm text-brown-dark whitespace-pre-line mt-1">{memo}</p>}
+        <table className="w-full text-sm mt-2"><tbody>
+          {lines.map((l, i) => (
+            <tr key={i} className="border-t border-border-mid/60">
+              <td className={`${TD} w-32 font-mono text-xs`}>{text(l.accNo)}</td>
+              <td className={`${TD} text-brown-muted`}>{text(l.description)}</td>
+              <td className="py-1.5 w-28 text-right">{money(l.amount)}</td>
+            </tr>
+          ))}
+          {methods.map((m, i) => (
+            <tr key={`m${i}`} className="border-t border-border-mid/60">
+              <td className={`${TD} w-32 text-xs`}>{`Paid by ${text(m.paymentMethod)}`}</td>
+              <td className={`${TD} text-brown-muted`}>{text(m.chequeNo) ? `No. ${text(m.chequeNo)}` : ''}</td>
+              <td className="py-1.5 w-28 text-right">{money(m.paymentAmt)}</td>
+            </tr>
+          ))}
+          {settle.map((s, i) => (
+            <tr key={`s${i}`} className="border-t border-border-mid/60">
+              <td className={`${TD} w-32 font-mono text-xs`}>{text(s.docNo)}</td>
+              <td className={`${TD} text-brown-muted`}>Settled by this document once it is posted</td>
+              <td className="py-1.5 w-28 text-right">{money(s.amount)}</td>
+            </tr>
+          ))}
+        </tbody></table>
+      </div>
+    )
+  }
+
+  const journalType = d.doc_type === 'journal' ? text(master.journalType) : ''
+  return (
+    <>
+      {(journalType || memo) && (
+        <div className="mt-3 text-sm">
+          {journalType && <p className="text-xs text-brown-muted">{`Journal type ${journalType}`}</p>}
+          {memo && <p className="text-brown-dark whitespace-pre-line">{memo}</p>}
+        </div>
+      )}
+      {lines.length > 0 && (
+        <table className="w-full text-sm mt-3"><tbody>
+          {lines.map((l, i) => (
+            <tr key={i} className="border-t border-border-mid/60">
+              <td className={`${TD} w-32 font-mono text-xs`}>{text(l.accNo)}</td>
+              <td className={`${TD} text-brown-muted`}>
+                {text(l.description)}
+                {(text(l.deptNo) || text(l.taxCode)) && (
+                  <span className="block text-xs">
+                    {text(l.deptNo) && <span className="mr-3">{`Dept ${text(l.deptNo)}`}</span>}
+                    {text(l.taxCode) && <span>{`Tax ${text(l.taxCode)}`}</span>}
+                  </span>
+                )}
+              </td>
+              <td className={`${TD} w-28 text-right`}>{num(l.dr) ? money(l.dr) : ''}</td>
+              <td className="py-1.5 w-28 text-right">{num(l.cr) ? money(l.cr) : ''}</td>
+            </tr>
+          ))}
+        </tbody></table>
+      )}
+    </>
+  )
+}

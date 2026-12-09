@@ -62,6 +62,9 @@ import AccountsOverviewPage from './features/accounts/AccountsOverview'
 import JournalListPage from './features/accounts/JournalList'
 import JournalFormPage from './features/accounts/JournalForm'
 import ApprovalsPage from './features/accounts/Approvals'
+import CashFormPage from './features/accounts/CashForm'
+import KnockOffFormPage from './features/accounts/KnockOffForm'
+import { AllDocumentsPage, KnockOffListPage, PaymentListPage, ReceiptListPage } from './features/accounts/CashList'
 import AccountsSettingsPage from './features/accounts/AccountsSettings'
 
 function AppLayout({ children }: { children: ReactNode }) {
@@ -359,6 +362,16 @@ function AppRoutes() {
       <Route path="/accounts/journal" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalListPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/journal/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/journal/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><JournalFormPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/documents" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><AllDocumentsPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/receipts" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><ReceiptListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/receipts/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="receipt" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/receipts/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="receipt" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/payments" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><PaymentListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/payments/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="payment" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/payments/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><CashFormPage kind="payment" /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/knockoffs" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffListPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/knockoffs/new" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
+      <Route path="/accounts/knockoffs/:id" element={<ProtectedRoute requireCap="accounts_entry"><AppLayout><KnockOffFormPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/approvals" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><ApprovalsPage /></AppLayout></ProtectedRoute>} />
       <Route path="/accounts/settings" element={<ProtectedRoute requireCap="accounts_approve"><AppLayout><AccountsSettingsPage /></AppLayout></ProtectedRoute>} />
 

@@ -14,21 +14,25 @@ export default function AccountsOverviewPage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    fetchDrafts({ docType: 'journal', limit: 1000 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
+    fetchDrafts({ limit: 1000 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
   }, [])
 
   const c = overviewCounts(drafts ?? [], staff?.id, today)
   const tiles = [
-    { label: 'My drafts', value: c.mine, to: '/accounts/journal?show=mine' },
-    { label: 'Awaiting approval', value: c.awaiting, to: '/accounts/journal?show=awaiting' },
-    { label: 'Push failed', value: c.failed, to: '/accounts/journal?show=failed' },
-    { label: 'Posted today', value: c.postedToday, to: '/accounts/journal?show=posted' },
+    { label: 'My drafts', value: c.mine, to: '/accounts/documents?show=mine' },
+    { label: 'Awaiting approval', value: c.awaiting, to: '/accounts/documents?show=awaiting' },
+    { label: 'Push failed', value: c.failed, to: '/accounts/documents?show=failed' },
+    { label: 'Posted today', value: c.postedToday, to: '/accounts/documents?show=posted' },
   ]
 
   return (
     <div className="mx-auto max-w-5xl p-4 sm:p-6">
       <PageHeader eyebrow="Accounts" title="Overview" subtitle="Documents entered here are approved, then posted to AutoCount"
-        actions={<ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>} />
+        actions={<>
+          <ButtonLink to="/accounts/receipts/new" variant="secondary">New receipt</ButtonLink>
+          <ButtonLink to="/accounts/payments/new" variant="secondary">New payment</ButtonLink>
+          <ButtonLink to="/accounts/journal/new">New journal entry</ButtonLink>
+        </>} />
       {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
       {hasKeyProblem(drafts ?? []) && (
         <Card className="mb-4 border border-bad/25">

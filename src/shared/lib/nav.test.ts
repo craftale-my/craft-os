@@ -99,9 +99,9 @@ describe('visibleNav', () => {
       const g = visibleNav(can).find(e => e.id === 'accounts')
       return g && isGroup(g) ? g.children.map(c => c.id) : []
     }
-    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-journal'])
+    expect(pages(canWith('accounts_entry'))).toEqual(['acc-overview', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs'])
     expect(pages(canWith('accounts_approve'))).toEqual(['acc-approvals', 'acc-settings'])
-    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-journal', 'acc-approvals', 'acc-settings'])
+    expect(pages(canWith('accounts_entry', 'accounts_approve'))).toEqual(['acc-overview', 'acc-receipts', 'acc-payments', 'acc-journal', 'acc-knockoffs', 'acc-approvals', 'acc-settings'])
   })
 
   it('highlights the deepest Accounts page', () => {
@@ -109,6 +109,9 @@ describe('visibleNav', () => {
     expect(activeEntry(nav, '/accounts')).toEqual({ leafId: 'acc-overview', groupId: 'accounts' })
     expect(activeEntry(nav, '/accounts/journal/new')).toEqual({ leafId: 'acc-journal', groupId: 'accounts' })
     expect(activeEntry(nav, '/accounts/approvals')).toEqual({ leafId: 'acc-approvals', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/receipts/new')).toEqual({ leafId: 'acc-receipts', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/knockoffs/new')).toEqual({ leafId: 'acc-knockoffs', groupId: 'accounts' })
+    expect(activeEntry(nav, '/accounts/documents')).toEqual({ leafId: 'acc-overview', groupId: 'accounts' })
   })
 })
 

@@ -3,14 +3,11 @@ import { useAuth } from '../auth/AuthContext'
 import { Button, Card, PageHeader } from '../../shared/components/ui'
 import { approveDraft, callAutocount, fetchDrafts, fetchStaffNames, rejectDraft, resolveDraft, retryDraft } from './accountsApi'
 import { DraftStatusBadge } from './DraftStatusBadge'
+import { DraftSummary } from './DraftSummary'
+import { TYPE_LABEL } from './docs'
 import { canApprove, canResolve, canRetry } from './draftStatus'
 import { formatCents } from './journal'
 import type { AcDraft } from './types'
-
-const TYPE_LABEL: Record<AcDraft['doc_type'], string> = {
-  journal: 'Journal entry', receipt: 'Receipt', payment: 'Payment', purchase_invoice: 'Purchase invoice',
-  quotation: 'Quotation', invoice: 'Invoice', credit_note: 'Credit note', knock_off: 'Knock-off',
-}
 
 const PUSH_NOTE: Record<string, string> = {
   failed_validation: 'Approved, but AutoCount refused it. It went back to the person who entered it.',
@@ -23,10 +20,6 @@ const PUSH_NOTE_OTHER = 'Approved, but AutoCount did not confirm it yet. Craft O
 
 /** The push call's answer when another push (the queue, or a second click) already holds the document. */
 const BEING_SENT = /not waiting to be sent/i
-
-type Line = { accNo?: string; description?: string; dr?: number; cr?: number; deptNo?: string; taxCode?: string }
-
-const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 
 export default function ApprovalsPage() {
   const { staff } = useAuth()
@@ -59,12 +52,14 @@ export default function ApprovalsPage() {
     try {
       await step()
       if (push) {
-        const r = await callAutocount<{ outcome: string }>({ action: 'push', draftId: id })
+        const r = await callAutocount<{ outcome: string; settlement?: string | null }>({ action: 'push', draftId: id })
         if (!r.ok) {
           setNote(BEING_SENT.test(r.error) ? 'Approved. It is being sent.'
             : `Approved. Sending failed for now (${r.error}); it will be retried within 5 minutes.`)
         } else if (r.data.outcome !== 'posted') {
           setNote(PUSH_NOTE[r.data.outcome] ?? PUSH_NOTE_OTHER)
+        } else if (r.data.settlement && r.data.settlement !== 'posted') {
+          setNote('Posted. Its knock-off against the invoices it settles is not through yet; look for it under Open Items.')
         }
       }
       setRejecting(null); setReason('')
@@ -86,10 +81,6 @@ export default function ApprovalsPage() {
 
       <div className="space-y-4">
         {rows.map(d => {
-          const lines = (Array.isArray(d.payload.details) ? d.payload.details : []) as Line[]
-          const master = (d.payload.master ?? {}) as Record<string, unknown>
-          const journalType = d.doc_type === 'journal' ? text(master.journalType) : ''
-          const memo = text(master.note)
           const docNo = docNos[d.id] ?? ''
           const mine = d.created_by === staff?.id
           return (
@@ -106,35 +97,7 @@ export default function ApprovalsPage() {
                 </div>
               </div>
 
-              {(journalType || memo) && (
-                <div className="mt-3 text-sm">
-                  {journalType && <p className="text-xs text-brown-muted">{`Journal type ${journalType}`}</p>}
-                  {memo && <p className="text-brown-dark whitespace-pre-line">{memo}</p>}
-                </div>
-              )}
-
-              {lines.length > 0 && (
-                <table className="w-full text-sm mt-3">
-                  <tbody>
-                    {lines.map((l, i) => (
-                      <tr key={i} className="border-t border-border-mid/60">
-                        <td className="py-1.5 pr-3 w-32 font-mono text-xs">{l.accNo}</td>
-                        <td className="py-1.5 pr-3 text-brown-muted">
-                          {l.description}
-                          {(text(l.deptNo) || text(l.taxCode)) && (
-                            <span className="block text-xs">
-                              {text(l.deptNo) && <span className="mr-3">{`Dept ${text(l.deptNo)}`}</span>}
-                              {text(l.taxCode) && <span>{`Tax ${text(l.taxCode)}`}</span>}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-1.5 pr-3 w-28 text-right">{l.dr ? formatCents(Math.round(l.dr * 100)) : ''}</td>
-                        <td className="py-1.5 w-28 text-right">{l.cr ? formatCents(Math.round(l.cr * 100)) : ''}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
+              <DraftSummary d={d} />
 
               {d.last_error && <p className="text-sm text-bad mt-3">{d.last_error}</p>}
 
