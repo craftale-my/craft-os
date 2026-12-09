@@ -5,9 +5,10 @@ import { MONTHS } from './rewards'
 
 export type BirthdaySave = (day: number, month: number) => Promise<{ ok: true } | { ok: false; reason: string }>
 
+export const ALREADY_SET_TEXT = 'Your birthday is already set. Ask our staff to change it.'
 const REASON_TEXT: Record<string, string> = {
   invalid: 'That date does not exist.',
-  already_set: 'Your birthday is already set. Ask our staff to change it.',
+  already_set: ALREADY_SET_TEXT,
 }
 const NO_CONNECTION = 'No connection. Try again.'
 const SELECT = 'mt-1 block h-11 w-full rounded-lg border border-border bg-card px-2 text-base text-brown-dark'

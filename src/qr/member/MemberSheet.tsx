@@ -10,9 +10,10 @@
  *  and focus goes back to the strip button (`data-member-button`) on close. */
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import Mascot from '../Mascot'
-import type { BirthdayReply, MemberApi, MemberEntry, MemberReward, MemberRewards, RedeemReason, RedeemStart, RequestReason, VerifyReason } from './memberApi'
+import type { MemberApi, MemberEntry, RequestReason, VerifyReason } from './memberApi'
 import type { Member } from './useMember'
-import { codeSecondsLeft, entryWords, progress } from './rewards'
+import { entryWords, progress } from './rewards'
+import { useMemberRewards } from './useMemberRewards'
 import RewardsList from './RewardsList'
 import RedeemCode from './RedeemCode'
 import { formatPhone, normalisePhone } from '../../shared/lib/memberPhone'
@@ -32,17 +33,6 @@ const REASON_TEXT: Record<RequestReason | VerifyReason, string> = {
 }
 export const reasonText = (r: RequestReason | VerifyReason) => REASON_TEXT[r]
 
-const REDEEM_TEXT: Record<RedeemReason, string> = {
-  not_enough: 'You need more points for this one.',
-  not_due: 'Your birthday dessert is not ready yet.',
-  off: 'That reward is not available right now.',
-  unknown_reward: 'That reward is not available right now.',
-  network: 'No connection. Try again.',
-}
-/** while a code shows, the balance is read this often, until a minute after the code expired */
-export const POLL_MS = 5000
-const POLL_AFTER_EXPIRY_MS = 60_000
-
 const pointsText = (n: number) => `${n.toLocaleString('en-MY')} ${n === 1 ? 'point' : 'points'}`
 const rateText = (rate: number) => `${rate} ${rate === 1 ? 'point' : 'points'}`
 /** `22 Nov · Craft Cafe Cheras · +42`, `6 Dec · Welcome bonus · +30` (Malaysia's calendar day) */
@@ -54,12 +44,9 @@ export function entryText(e: MemberEntry): string {
 }
 
 type Step = { kind: 'phone' } | { kind: 'code'; phone: string } | { kind: 'done'; phone: string }
-type View = 'balance' | 'list' | 'code'
-/** a code on screen: `points` is the balance when it arrived, `gotAt` this phone's time then */
-type Redeem = { start: RedeemStart & { ok: true }; reward: MemberReward; points: number; gotAt: number }
 
 const systemNow = () => Date.now()
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+export const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
 
 export default function MemberSheet({ member, api, tableToken, onClose, now = systemNow }: {
   member: Member
@@ -85,100 +72,16 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
   const titleId = useId()
   const progressId = useId()
 
-  // ── Craft Rewards ──
   // signed in (a stored token counts before its balance is back: "Loading your points…")
   const signedIn = member.status === 'in' && step.kind !== 'done'
-  const { token, me } = member
-  const mePoints = me?.points
-  const wantsRewards = signedIn && me?.rewardsEnabled === true && token !== null
-  const [loaded, setLoaded] = useState<{ token: string; rewards: MemberRewards } | null>(null)
-  const rewards = loaded && loaded.token === token ? loaded.rewards : null   // never another token's list
-  const [rewardsFailed, setRewardsFailed] = useState(false)
-  const [reload, setReload] = useState(0)
-  const [view, setView] = useState<View>('balance')
-  const [redeem, setRedeem] = useState<Redeem | null>(null)
-  const [rewardError, setRewardError] = useState<string | null>(null)
-  const [starting, setStarting] = useState(false)
-  const startingRef = useRef(false)
-  const memberRef = useRef(member)
-  useEffect(() => { memberRef.current = member })
-  const rewardsOn = wantsRewards && rewards?.enabled !== false
-
-  // the list, on open and whenever the balance moves; a dead token signs out quietly
-  useEffect(() => {
-    if (!wantsRewards || !token) return
-    let live = true
-    setRewardsFailed(false)
-    api.memberRewards(token).then((r) => {
-      if (!live) return
-      if (r === null) { memberRef.current.forget(token); return }
-      setLoaded({ token, rewards: r })
-    }, () => { if (live) setRewardsFailed(true) })
-    return () => { live = false }
-  }, [api, wantsRewards, token, mePoints, reload])
-
-  const pick = async (reward: MemberReward) => {
-    if (startingRef.current || !token) return                     // a double tap starts one code
-    startingRef.current = true; setStarting(true); setRewardError(null)
-    let r: RedeemStart | null
-    try { r = await api.redeemStart(token, reward.id) } catch { r = { ok: false, reason: 'network' } } finally { startingRef.current = false; setStarting(false) }
-    if (r === null) { memberRef.current.forget(token); return }
-    if (!r.ok) {
-      setRedeem(null); setRewardError(REDEEM_TEXT[r.reason]); setView('list')
-      setReload((n) => n + 1)                                      // the balance or the rewards may have changed
-      return
-    }
-    setRedeem({ start: r, reward, points: memberRef.current.me?.points ?? 0, gotAt: now() })
-    setView('code')
-  }
-  const cancelCode = () => {
-    setRedeem(null); setView('list')
-    if (token) api.redeemCancel(token).catch(() => { /* the code stops working by itself in 5 minutes */ })
-  }
-  const saveBirthday = async (day: number, month: number): Promise<BirthdayReply | { ok: false; reason: 'network' }> => {
-    if (!token) return { ok: false, reason: 'network' }
-    let r: BirthdayReply | null
-    try { r = await api.setBirthday(token, day, month) } catch { return { ok: false, reason: 'network' } }
-    if (r === null) { memberRef.current.forget(token); return { ok: false, reason: 'network' } }
-    if (r.ok || r.reason === 'already_set') setReload((n) => n + 1)
-    return r
-  }
-
-  // while the code shows: read the balance every 5 s, until a minute after the code expired
-  useEffect(() => {
-    if (view !== 'code' || !redeem || !token) return
-    let live = true
-    const stopAt = redeem.gotAt + codeSecondsLeft(redeem.start.expiresAt, redeem.gotAt, redeem.gotAt) * 1000 + POLL_AFTER_EXPIRY_MS
-    const timer = setInterval(() => {
-      if (now() > stopAt) { clearInterval(timer); return }
-      void memberRef.current.refresh()
-      // the birthday dessert moves no points: its list says when it was used
-      if (redeem.reward.kind === 'birthday') {
-        api.memberRewards(token).then((r) => {
-          if (live && r?.birthday.used) { setLoaded({ token, rewards: r }); setRedeem(null); setView('balance') }
-        }, () => { /* the next read */ })
-      }
-    }, POLL_MS)
-    return () => { live = false; clearInterval(timer) }
-  }, [api, view, redeem, token, now])
-  // the cashier applied it (or the balance moved otherwise): back to the balance
-  useEffect(() => {
-    if (view === 'code' && redeem && mePoints !== undefined && mePoints !== redeem.points) { setRedeem(null); setView('balance') }
-  }, [view, redeem, mePoints])
-  // another token here (another tab signed in): no code or list of the one before
-  const lastToken = useRef(token)
-  useEffect(() => {
-    if (lastToken.current === token) return
-    lastToken.current = token
-    setRedeem(null); setView('balance'); setRewardError(null)
-  }, [token])
+  const rw = useMemberRewards({ api, member, active: signedIn, now })
   // a new view: focus goes to the dialog, which reads its new title
-  const lastView = useRef(view)
+  const lastView = useRef(rw.view)
   useEffect(() => {
-    if (lastView.current === view) return
-    lastView.current = view
+    if (lastView.current === rw.view) return
+    lastView.current = rw.view
     panelRef.current?.focus()
-  }, [view])
+  }, [rw.view])
 
   // focus in on open (the step's input, else the panel); back to the strip button on close
   useEffect(() => {
@@ -258,34 +161,26 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
             <p aria-live="polite" className="mt-3 text-sm text-brown-muted">Loading your points…</p>
             <button type="button" onClick={onClose} className="mt-4 w-full rounded-xl bg-brown-btn py-3 text-white hover:bg-brown-btn-hover">Done</button>
           </>
-        ) : signedIn && member.me && rewardsOn && view === 'code' && redeem ? (
-          <RedeemCode titleId={titleId} start={redeem.start} busy={starting} now={now}
-            onCancel={cancelCode} onNew={() => void pick(redeem.reward)} />
-        ) : signedIn && member.me && rewardsOn && view === 'list' ? (
+        ) : signedIn && member.me && rw.on && rw.view === 'code' && rw.redeem ? (
+          <RedeemCode titleId={titleId} start={rw.redeem.start} busy={rw.starting} now={now} onCancel={rw.cancelCode} onNew={rw.newCode} />
+        ) : signedIn && member.me && rw.on && rw.rewards && rw.view === 'list' ? (
           <>
             <h2 id={titleId} className="pr-10 text-lg font-semibold text-brown-dark">Use a reward</h2>
-            {rewardError && <p role="alert" className="mt-2 text-sm text-red-700">{rewardError}</p>}
+            {rw.error && <p role="alert" className="mt-2 text-sm text-red-700">{rw.error}</p>}
             <div className="mt-2">
-              {rewards ? (
-                <RewardsList rewards={rewards} busy={starting} onPick={(r) => void pick(r)} onBirthday={saveBirthday} />
-              ) : rewardsFailed ? (
-                <>
-                  <p role="alert" className="text-sm text-red-700">No connection. Try again.</p>
-                  <button type="button" onClick={() => setReload((n) => n + 1)} className="mt-2 min-h-11 font-medium text-brown-btn underline">Try again</button>
-                </>
-              ) : <p aria-live="polite" className="text-sm text-brown-muted">Loading rewards…</p>}
+              <RewardsList rewards={rw.rewards} busy={rw.starting} now={now} onPick={(r) => void rw.pick(r)} onBirthday={rw.saveBirthday} />
             </div>
-            <button type="button" onClick={() => { setRewardError(null); setView('balance') }} className="mt-4 w-full rounded-xl border border-border py-3">Back</button>
+            <button type="button" onClick={rw.back} disabled={rw.starting} className="mt-4 w-full rounded-xl border border-border py-3 disabled:opacity-40">Back</button>
           </>
-        ) : signedIn && member.me && rewardsOn ? (
+        ) : signedIn && member.me && rw.on && rw.rewards ? (
           <>
             <h2 id={titleId} className="type-eyebrow pr-10 text-xs uppercase text-brown-muted">Your points</h2>
             <p className="mt-1 text-sm text-brown-muted">{member.me.phoneMasked}</p>
             <p className="type-condensed mt-2 text-[56px] font-bold leading-none tabular-nums text-brown-dark">
               {member.me.points.toLocaleString('en-MY')} <span className="text-lg font-semibold text-brown-muted">{member.me.points === 1 ? 'point' : 'points'}</span>
             </p>
-            {rewards && (() => {
-              const p = progress(rewards.points, rewards.next)
+            {(() => {
+              const p = progress(rw.rewards.points, rw.rewards.next)
               const pct = Math.round(p.fraction * 100)
               return (
                 <>
@@ -297,7 +192,7 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
                 </>
               )
             })()}
-            <button type="button" onClick={() => { setRewardError(null); setView('list') }}
+            <button type="button" onClick={rw.openList}
               className="mt-4 w-full rounded-xl border-2 border-brown-btn py-3 font-semibold text-brown-btn">Use a reward</button>
             {member.me.entries.length > 0 && (
               <ul aria-label="Last entries" className="mt-3 divide-y divide-border text-sm text-brown-dark">

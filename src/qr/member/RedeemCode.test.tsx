@@ -61,10 +61,11 @@ describe('RedeemCode', () => {
     render(<RedeemCode start={start} onCancel={() => {}} onNew={() => {}} now={clockAt('2026-12-09T10:20:00Z')} />)
     expect(screen.getByRole('timer').textContent).toBe('5:00')
   })
-  it('Get a new code is disabled while one is on its way', async () => {
+  it('Get a new code and Cancel are disabled while one is on its way', async () => {
     render(<RedeemCode start={start} busy onCancel={() => {}} onNew={() => {}} now={clockAt()} />)
     await act(async () => { vi.advanceTimersByTime(300_000) })
     expect((screen.getByRole('button', { name: 'Get a new code' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
   })
   it('Cancel, while the code runs and after it expired', async () => {
     const onCancel = vi.fn()

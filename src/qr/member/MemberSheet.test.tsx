@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import MemberSheet, { entryText } from './MemberSheet'
+import MemberSheet, { FOCUSABLE, entryText } from './MemberSheet'
 import type { Member } from './useMember'
 import type { MemberApi, MemberMe, MemberReward, MemberRewards, RedeemReason, RedeemStart, RequestReason, VerifyReason } from './memberApi'
 
@@ -351,6 +351,7 @@ describe('MemberSheet — rewards on', () => {
   it('YOUR POINTS, the balance in large digits, the bar to the next reward, Use a reward, the entries, the footer', async () => {
     const a = rewardsApi()
     render(<MemberSheet member={rewardsMember()} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    const bar = await screen.findByRole('progressbar')
     const title = screen.getByRole('heading', { name: 'Your points' })
     expect(title.className).toContain('uppercase')
     expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
@@ -358,7 +359,6 @@ describe('MemberSheet — rewards on', () => {
     expect(balance.className).toContain('type-condensed')
     expect(balance.className).toContain('tabular-nums')
     expect(a.memberRewards).toHaveBeenCalledWith('tok')
-    const bar = await screen.findByRole('progressbar')
     expect(bar.getAttribute('aria-valuenow')).toBe('85')
     expect(screen.getByText('22 pts to Any drink')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Use a reward' })).toBeTruthy()
@@ -376,16 +376,23 @@ describe('MemberSheet — rewards on', () => {
     expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('100')
     expect(screen.getByText('You can use any reward.')).toBeTruthy()
   })
-  it('a list that cannot be read: the balance still shows; the list offers Try again', async () => {
+  it("until the first list reply says enabled, the balance as before (no flash of the rewards view)", async () => {
+    let answer: (v: MemberRewards) => void = () => {}
+    const a = rewardsApi({ memberRewards: vi.fn(() => new Promise<MemberRewards | null>((r) => { answer = r })) })
+    render(<MemberSheet member={rewardsMember()} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    expect(screen.getByText('128 points').className).toContain('text-[28px]')
+    expect(screen.queryByRole('button', { name: 'Use a reward' })).toBeNull()
+    await act(async () => { answer(rewardsList()) })
+    expect(screen.getByRole('button', { name: 'Use a reward' })).toBeTruthy()
+    expect(screen.getByRole('progressbar')).toBeTruthy()
+  })
+  it('a list that cannot be read: the balance as before', async () => {
     const memberRewards = vi.fn(async (): Promise<MemberRewards | null> => { throw new Error('Load failed') })
     render(<MemberSheet member={rewardsMember()} api={rewardsApi({ memberRewards })} tableToken="TABLETOK" onClose={() => {}} />)
     await waitFor(() => expect(memberRewards).toHaveBeenCalledTimes(1))
-    expect(screen.queryByRole('progressbar')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Use a reward' }))
-    expect((await screen.findByRole('alert')).textContent).toBe('No connection. Try again.')
-    memberRewards.mockImplementation(async () => rewardsList())
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByRole('button', { name: /RM 3 off a drink/ })).toBeTruthy()
+    await act(async () => {})
+    expect(screen.getByText('128 points')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Use a reward' })).toBeNull()
   })
   it('the list: Back returns to the balance', async () => {
     await toList(rewardsApi())
@@ -524,17 +531,32 @@ describe('MemberSheet — birthday', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
     expect(screen.getByRole('alert').textContent).toBe('No connection. Try again.')
   })
-  it('Tab reaches the selects and stays inside', async () => {
+  it('the selects are in the focus order, and Tab stays inside', async () => {
     await toList(rewardsApi())
     fireEvent.click(screen.getByRole('button', { name: 'Add your birthday' }))
-    const day = screen.getByLabelText('Day')
+    const order = Array.from(screen.getByRole('dialog').querySelectorAll<HTMLElement>(FOCUSABLE))
+    const day = screen.getByLabelText('Day'), month = screen.getByLabelText('Month')
+    expect(order).toContain(day); expect(order).toContain(month)
+    expect(order.indexOf(day)).toBeLessThan(order.indexOf(month))
     const back = screen.getByRole('button', { name: 'Back' })
+    expect(order[order.length - 1]).toBe(back)
     back.focus()
     fireEvent.keyDown(back, { key: 'Tab' })
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }))
     fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(back)
-    expect(day.tagName).toBe('SELECT')
+  })
+  it('already set: the message stays on the birthday row after the list is read again', async () => {
+    const a = rewardsApi({ setBirthday: vi.fn(async () => ({ ok: false as const, reason: 'already_set' as const })) })
+    await toList(a)
+    fireEvent.click(screen.getByRole('button', { name: 'Add your birthday' }))
+    fireEvent.change(screen.getByLabelText('Day'), { target: { value: '14' } })
+    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '3' } })
+    ;(a.memberRewards as ReturnType<typeof vi.fn>).mockImplementation(async () => rewardsList({ birthday: { set: true, day: 14, month: 3, due: false, used: false } }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+    await screen.findByText(/^Free dessert in March/)
+    expect(screen.queryByLabelText('Day')).toBeNull()
+    expect(screen.getByRole('alert').textContent).toBe('Your birthday is already set. Ask our staff to change it.')
   })
 })
 
@@ -555,5 +577,106 @@ describe('MemberSheet — another token', () => {
   it('focus moves to the dialog when the view changes', async () => {
     await toList(rewardsApi())
     expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+})
+
+describe('MemberSheet — review fixes', () => {
+  const dessert: MemberReward = { id: 'r4', name: 'Birthday dessert', kind: 'birthday', pointsCost: 0, ready: true, missing: 0, slots: [{ slotNo: 1, label: 'Dessert', capSen: 1800 }] }
+  const dueList = (used = false) => rewardsList({ rewards: used ? [small, drink] : [small, drink, dessert], birthday: { set: true, day: 9, month: 12, due: !used, used } })
+  const dessertCode: RedeemStart & { ok: true } = { ...started, rewardName: 'Birthday dessert', pointsCost: 0 }
+
+  it('the birthday dessert: no points move; the sheet is back on the balance when the list says it was used', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T10:00:00Z'))
+    const memberRewards = vi.fn(async (): Promise<MemberRewards | null> => dueList())
+    const a = rewardsApi({ memberRewards, redeemStart: vi.fn(async () => dessertCode) })
+    const member = rewardsMember()
+    await toList(a, member)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Birthday dessert/ })) })
+    expect(screen.getByRole('dialog', { name: 'Show the cashier' })).toBeTruthy()
+    expect(screen.getByText('Free')).toBeTruthy()
+    await act(async () => { vi.advanceTimersByTime(5000) })          // not used yet
+    expect(screen.getByRole('dialog', { name: 'Show the cashier' })).toBeTruthy()
+    memberRewards.mockImplementation(async () => dueList(true))         // the cashier applied it
+    await act(async () => { vi.advanceTimersByTime(5000) })
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+    expect(screen.getByText('128', { exact: false, selector: 'p' })).toBeTruthy()
+  })
+  it('when the polling stops (expiry + 60 s) the list is read once more, and a used code leaves the screen', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T10:00:00Z'))
+    const memberRewards = vi.fn(async (): Promise<MemberRewards | null> => rewardsList())
+    await toCode(rewardsApi({ memberRewards }))
+    const before = memberRewards.mock.calls.length
+    memberRewards.mockImplementation(async () => rewardsList({ points: 78 }))   // used late, the balance read missed it
+    await act(async () => { vi.advanceTimersByTime(365_000) })
+    expect(memberRewards.mock.calls.length).toBe(before + 1)
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+  })
+  it('coming back into view while the code shows reads the list once', async () => {
+    const memberRewards = vi.fn(async (): Promise<MemberRewards | null> => rewardsList())
+    await toCode(rewardsApi({ memberRewards }))
+    const before = memberRewards.mock.calls.length
+    memberRewards.mockImplementation(async () => rewardsList({ points: 78 }))
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(memberRewards.mock.calls.length).toBe(before + 1)
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+  })
+  it('the balance the code starts from is the fresher one: a stale member read does not end the code', async () => {
+    // the page's member read says 100 (old); the list, read later, says 128
+    const member = rewardsMember({ me: rewardsMe({ points: 100 }) })
+    const a = rewardsApi()
+    const { rerender } = await toCode(a, member)
+    // the next member read brings the true 128: nothing was used
+    rerender(<MemberSheet member={{ ...member, me: rewardsMe({ points: 128 }) }} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Show the cashier' })).toBeTruthy()
+    rerender(<MemberSheet member={{ ...member, me: rewardsMe({ points: 78 }) }} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    expect(screen.getByRole('dialog', { name: 'Your points' })).toBeTruthy()
+  })
+  it('Back waits while a code is on its way', async () => {
+    let answer: (v: RedeemStart) => void = () => {}
+    await toList(rewardsApi({ redeemStart: vi.fn(() => new Promise<RedeemStart | null>((r) => { answer = r })) }))
+    fireEvent.click(screen.getByRole('button', { name: /RM 3 off a drink/ }))
+    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => { answer(started) })
+  })
+  it('tap a reward, then leave (another token here) before the reply: no code screen, and the code is cancelled', async () => {
+    let answer: (v: RedeemStart) => void = () => {}
+    const a = rewardsApi({ redeemStart: vi.fn(() => new Promise<RedeemStart | null>((r) => { answer = r })) })
+    const member = rewardsMember()
+    const { rerender } = await toList(a, member)
+    fireEvent.click(screen.getByRole('button', { name: /RM 3 off a drink/ }))
+    rerender(<MemberSheet member={{ ...member, token: 'tok2' }} api={a} tableToken="TABLETOK" onClose={() => {}} />)
+    await act(async () => { answer(started) })
+    expect(screen.queryByRole('dialog', { name: 'Show the cashier' })).toBeNull()
+    expect(a.redeemCancel).toHaveBeenCalledWith('tok')
+  })
+  it('tap a reward, then close the sheet before the reply: the code is cancelled', async () => {
+    let answer: (v: RedeemStart) => void = () => {}
+    const a = rewardsApi({ redeemStart: vi.fn(() => new Promise<RedeemStart | null>((r) => { answer = r })) })
+    const { unmount } = await toList(a)
+    fireEvent.click(screen.getByRole('button', { name: /RM 3 off a drink/ }))
+    unmount()
+    await act(async () => { answer(started) })
+    expect(a.redeemCancel).toHaveBeenCalledWith('tok')
+  })
+  it('Get a new code: Cancel waits; closing before the reply shows no code and cancels it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-09T10:00:00Z'))
+    const a = rewardsApi()
+    const { unmount } = await toCode(a)
+    await act(async () => { vi.advanceTimersByTime(300_000) })
+    let answer: (v: RedeemStart) => void = () => {}
+    ;(a.redeemStart as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise<RedeemStart | null>((r) => { answer = r }))
+    fireEvent.click(screen.getByRole('button', { name: 'Get a new code' }))
+    const cancel = screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
+    expect(cancel.disabled).toBe(true)
+    fireEvent.click(cancel)
+    expect(a.redeemCancel).not.toHaveBeenCalled()
+    expect(screen.getByText('This code has expired.')).toBeTruthy()
+    unmount()
+    await act(async () => { answer({ ...started, code: '111222' }) })
+    expect(screen.queryByLabelText('Code 1 1 1 2 2 2')).toBeNull()
+    expect(a.redeemCancel).toHaveBeenCalledWith('tok')
   })
 })

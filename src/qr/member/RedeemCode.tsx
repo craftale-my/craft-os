@@ -52,7 +52,7 @@ export default function RedeemCode({ start, onCancel, onNew, now = systemNow, bu
           <p className="mt-1 text-sm text-brown-muted">One use only.</p>
         </>
       )}
-      <button type="button" onClick={onCancel} className="mt-4 w-full rounded-xl border border-border py-3">Cancel</button>
+      <button type="button" onClick={onCancel} disabled={busy} className="mt-4 w-full rounded-xl border border-border py-3 disabled:opacity-40">Cancel</button>
       <p className="mt-3 text-sm text-brown-muted">Points are only taken when the cashier confirms.</p>
     </div>
   )

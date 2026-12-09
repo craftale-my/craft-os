@@ -80,12 +80,34 @@ describe('RewardsList', () => {
       expect(onPick).toHaveBeenCalledWith(dessert)
       expect(screen.queryByRole('button', { name: 'Add your birthday' })).toBeNull()
     })
+    const december = () => Date.parse('2026-12-09T04:00:00Z')
     it('set, not due: Free dessert in March, with any purchase', () => {
-      render(<RewardsList rewards={list({ birthday: { set: true, day: 14, month: 3, due: false, used: false } })} onPick={() => {}} onBirthday={noBirthday} />)
+      render(<RewardsList rewards={list({ birthday: { set: true, day: 14, month: 3, due: false, used: false } })} now={december} onPick={() => {}} onBirthday={noBirthday} />)
       expect(screen.getByText('Free dessert in March')).toBeTruthy()
       expect(screen.getByText('With any purchase')).toBeTruthy()
       expect(screen.queryByRole('button', { name: /dessert/ })).toBeNull()
       expect(screen.queryByRole('button', { name: 'Add your birthday' })).toBeNull()
+    })
+    it('set during its own month (not due, not used, this month): next year', () => {
+      render(<RewardsList rewards={list({ birthday: { set: true, day: 20, month: 12, due: false, used: false } })} now={december} onPick={() => {}} onBirthday={noBirthday} />)
+      expect(screen.getByText('Free dessert in December next year')).toBeTruthy()
+    })
+    it("the month is Malaysia's: 30 Nov 17:00 UTC is already December", () => {
+      render(<RewardsList rewards={list({ birthday: { set: true, day: 20, month: 12, due: false, used: false } })}
+        now={() => Date.parse('2026-11-30T17:00:00Z')} onPick={() => {}} onBirthday={noBirthday} />)
+      expect(screen.getByText('Free dessert in December next year')).toBeTruthy()
+    })
+    it('already_set keeps its message on the row once the list says set', async () => {
+      const onBirthday = vi.fn(async () => ({ ok: false as const, reason: 'already_set' }))
+      const { rerender } = render(<RewardsList rewards={list()} now={december} onPick={() => {}} onBirthday={onBirthday} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Add your birthday' }))
+      fireEvent.change(screen.getByLabelText('Day'), { target: { value: '14' } })
+      fireEvent.change(screen.getByLabelText('Month'), { target: { value: '3' } })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+      expect(screen.getAllByRole('alert').length).toBe(1)                  // the field's own, not twice
+      rerender(<RewardsList rewards={list({ birthday: { set: true, day: 14, month: 3, due: false, used: false } })} now={december} onPick={() => {}} onBirthday={onBirthday} />)
+      expect(screen.getByRole('alert').textContent).toBe('Your birthday is already set. Ask our staff to change it.')
+      expect(screen.getByText('Free dessert in March')).toBeTruthy()
     })
     it('used: Enjoyed this year', () => {
       render(<RewardsList rewards={list({ birthday: { set: true, day: 9, month: 12, due: true, used: true } })} onPick={() => {}} onBirthday={noBirthday} />)
