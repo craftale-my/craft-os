@@ -77,8 +77,8 @@ what members spend. The 30% is an assumption; the owner can read real figures on
   points and clears the discount on every line of that reward (a two-slot reward is all or nothing).
   After payment the reward is final: a refund returns money on what was paid, never points used.
 - **Earning is unchanged:** points on the net amount paid, so a free drink earns nothing.
-- **Merge, move, split:** a reward travels with its lines as an item discount does. A bill holding a
-  reward cannot be merged into a bill with a different member (`Remove the reward before merging`).
+- **Merge, move, split:** a bill holding a reward cannot be merged into another bill or split, and its
+  rewarded line cannot be moved; remove the reward first. Other bills can still be merged into it.
 - **Welcome bonus:** 30 points the first time a member confirms a WhatsApp code (sign-in, or a redeem code
   sent by the cashier). A member staff added by number gets it at that moment, not before. If the number
   is on the returning list (`member_legacy_phones`, loaded by the owner from a Feedme member export) the
@@ -98,9 +98,9 @@ All UI copy in English.
 
 ### Guest (QR page)
 
-- **Cart:** a guest who is not signed in sees a dashed card above `Send order`: `Earn about 30 pts on this
+- **Cart:** a guest who is not signed in sees a dashed card above `Place order`: `Earn about 30 pts on this
   order` / `Plus 30 welcome pts. Sign in with your phone number.` / `Sign in or join`. The number is
-  `floor(cart total in RM × rate)`. Signed in, the card is one line: `You earn about 30 pts on this order.`
+  `floor(cart subtotal in RM × rate)`. Signed in, the card is one line: `You earn about 30 pts on this order.`
   Hidden when members are off for the QR page.
 - **Member sheet, signed in:** `YOUR POINTS`, the balance in large digits, a progress bar to the next
   reward the member cannot yet afford with `22 pts to Any drink` (with every reward affordable:
@@ -152,12 +152,14 @@ All UI copy in English.
 - **From the member sheet:** `member_redeem_start(p_token, p_reward_id)` (anon, `security definer`): checks
   the switch, the reward and the balance, cancels the member's other pending codes, stores a 6-digit code
   hashed with a 5-minute expiry, returns the code and expiry. No points move.
-- **From the till:** the till calls the Edge Function `member-auth` with a new action `redeem_send`
-  (`{bill_id, reward_id}`, the staff session's JWT, an allowed POS origin from a new secret
-  `MEMBER_AUTH_POS_ORIGINS`). The function passes the JWT to `pos_reward_code_create`, which checks the
-  till's session, the outlet and the bill's member, applies the limits and stores the code; the function
-  then sends it with the existing `sendCode` adapter and voids it if the send fails. Limits: 3 per member
-  per 15 minutes; it counts toward the daily cap on codes. In `log` mode on dev the code goes to
+- **From the till:** `pos_reward_send(p_bill_id, p_reward_id)` (the till's staff session) checks the
+  outlet, the bill's member and the limits (3 per member per 15 minutes; it counts toward the daily cap on
+  codes) and creates a pending redemption with no code yet, returning its id. The till then calls the
+  Edge Function `member-auth` with a new action `redeem_send` (`{redemption}`, from an allowed POS origin
+  in a new secret `MEMBER_AUTH_POS_ORIGINS`). The redemption's id is the permission: the function sets a
+  code on it through the service-only `member_redeem_code_set` (which accepts only a pending WhatsApp
+  redemption without a code, created in the last 2 minutes), sends it with the existing `sendCode`
+  adapter and voids it if the send fails. In `log` mode on dev the code goes to
   `member_redemptions.dev_code` under the same `dev_codes_allowed` rule as sign-in codes.
 - A code is good for one reward, one use, five minutes, five wrong tries. Only the member's newest code
   counts. It is looked up by the bill's member and the code together, so six digits need not be unique
@@ -181,7 +183,8 @@ All UI copy in English.
   `member_points.redemption_id`; `members.birthday_month`, `birthday_day`, `birthday_set_at`,
   `welcome_at`; `member_settings.rewards_enabled` (default false), `welcome_points`, `returning_points`,
   `expiry_months`.
-- **Checks:** `member_points.kind` gains `'bonus'`, `'redeem'`, `'redeem_return'`, `'expire'`.
+- **Checks:** `member_points.kind` gains `'bonus'`, `'redeem'`, `'redeem_return'`, `'expire'`
+  (the birthday dessert costs 0 points and writes no ledger row).
   `order_items_discount_check` is re-created to allow `discount_approved_by is null` when
   `reward_redemption_id` is set (kind `'amount'`, `discount_by` and `discount_at` still required).
 - **Functions** (each `security definer` with its own `search_path`):
@@ -191,7 +194,8 @@ All UI copy in English.
   - till (staff session, own outlet, open bill): `pos_bill_rewards(p_bill_id)` → the dialog's data
     (rewards, eligible lines per slot); `pos_reward_apply(p_bill_id, p_reward_id, p_item_ids uuid[],
     p_code)` → `{ok} | {ok: false, error}`; `pos_reward_remove(p_bill_id, p_redemption_id)`;
-    `pos_reward_code_create` (called by the Edge Function with the staff JWT).
+    `pos_reward_send(p_bill_id, p_reward_id)`. Service role only: `member_redeem_code_set`,
+    `member_redeem_code_void`.
   - back office (`access_settings`, writes owner only as today): `member_rewards_save`,
     `member_legacy_import(p_phones text[])`, `member_birthday_set` (owner), and the four new settings in
     `member_settings_get` / `member_settings_set`.
@@ -204,17 +208,24 @@ All UI copy in English.
   `reward_redemption_id` becomes voided, and `after update of status on bills` when a bill becomes
   `voided`, call one helper that clears the reward from all its lines, writes `redeem_return` and marks
   the redemption `returned`. Idempotent on the redemption's status.
-- **Guards added to existing functions** (re-created from their current text, changing only the guard):
-  `set_item_discount` refuses a line with a reward; `pos_bill_set_member` / `pos_bill_clear_member` refuse
-  a bill with a reward; `merge_bills` refuses a source bill with a reward when the members differ.
-- **Welcome bonus** inside `member_otp_verify` on `ok` and inside `pos_reward_apply` for a WhatsApp code:
+- **Guards by trigger, so no existing function is re-created:** `before update on order_items` refuses a
+  change to the discount columns or to `bill_id` of a line that holds a reward (`This item has a reward.
+  Remove the reward first.`); `before update of member_id on bills` refuses a bill that holds a reward
+  (`Remove the reward first.`); `before update of status on bills` refuses `merged` for a bill that holds
+  a reward (`Remove the reward before merging`); `before insert on bills` refuses a split part of a bill
+  that holds a reward (`Remove the reward before splitting`). `pos_reward_apply` calls `pos_no_parts`, as
+  the discount functions do: a bill with a part paid takes no reward.
+- **Welcome bonus** by an `after insert on member_tokens` trigger (a token is written only by a confirmed
+  sign-in) and inside `pos_reward_apply` for a WhatsApp code:
   when `welcome_at` is null and rewards are on, one `bonus` row (reason `welcome` or `returning`), then
   `welcome_at = now()`. In `pos_reward_apply` this happens before the balance is checked.
 - **Expiry:** `member_expire_points()` run by pg_cron daily at 04:00 Malaysia time
   (`-cron.sql`, as the e-invoice job is scheduled). It also marks pending redemptions past their expiry.
-- **Reports:** `pos_shift_report` and `pos_receipt_payload` split reward amounts from item discounts by
-  `reward_redemption_id`. The Discounts report tab lists rewards under their own kind. `pos_discount_log`
-  is not written for rewards; `member_redemptions` is their log.
+- **Reports:** `pos_shift_report` and `pos_receipt_payload` (re-created from their live text, changing
+  only the discount label and the totals split) split reward amounts from item discounts by
+  `reward_redemption_id`. `pos_discount_log` is not written for rewards; `member_redemptions` is their log.
+  The sales reports (Summary, Discounts tab) are not changed in this version: a reward's amount stays inside
+  item discounts there and the Discounts tab does not list rewards. Only the Z report separates them.
 - **Verify script:** apply takes points once and discounts the right amount (cap above and below the
   price, quantity 2); wrong, expired, used and older codes are refused; balance too low; ineligible line
   (category, Staff Meal, already discounted, voided); second reward on a bill refused; remove, void line
