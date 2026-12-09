@@ -6,6 +6,7 @@ import {
   cleanCode, codeHash, deviceLabel, makeCode as makeCodeReal, makeToken as makeTokenReal, maskForLog,
   memberClientIp, normalisePhone, parseBody, requestRefusal, selectProvider, SendFailure, sha256Hex, verifyReply,
 } from './logic.ts'
+import { redeemSend, UUID_RE } from './redeem.ts'
 import { whatsappProvider } from './whatsapp.ts'
 
 /** The real channels, keyed by the SMS_PROVIDER value (every other value but 'log' answers `unavailable`). */
@@ -40,6 +41,11 @@ export function allowedOrigins(env: Deps['env']): string[] {
   return (env('MEMBER_AUTH_ORIGINS') ?? '').split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
 }
 
+/** The POS origins allowed to call redeem_send (secret MEMBER_AUTH_POS_ORIGINS, same format). */
+export function posOrigins(env: Deps['env']): string[] {
+  return (env('MEMBER_AUTH_POS_ORIGINS') ?? '').split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
+}
+
 /** Whether a Content-Type header is JSON (parameters such as charset allowed). */
 export function isJsonContentType(ct: string | null): boolean {
   return (ct ?? '').split(';')[0].trim().toLowerCase() === 'application/json'
@@ -69,8 +75,10 @@ export async function readCapped(req: Request, max: number): Promise<string | nu
 export async function handle(req: Request, deps: Deps): Promise<Response> {
   const log = deps.log ?? console
   const origin = (req.headers.get('origin') ?? '').replace(/\/+$/, '')
-  // only the QR page's own sites: another site cannot make a guest's browser ask for codes
-  if (!origin || !allowedOrigins(deps.env).includes(origin)) {
+  // only the QR page's own sites (or, for redeem_send, the POS's): another site cannot make a browser ask for codes
+  const isQr = !!origin && allowedOrigins(deps.env).includes(origin)
+  const isPos = !!origin && posOrigins(deps.env).includes(origin)
+  if (!isQr && !isPos) {
     return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
       status: 403, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Vary': 'Origin' },
     })
@@ -92,6 +100,15 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     if (text === null) return json({ error: 'Request too large' }, 413)
     let body: unknown
     try { body = JSON.parse(text) } catch { return json({ error: 'Invalid request' }, 400) }
+    // redeem_send comes from the POS origin only; every other action from the QR origin only
+    const raw = body !== null && typeof body === 'object' ? body as Record<string, unknown> : null
+    if (raw?.action === 'redeem_send') {
+      if (!isPos) return json({ error: 'Origin not allowed' }, 403)
+      const redemption = raw.redemption
+      if (typeof redemption !== 'string' || !UUID_RE.test(redemption)) return json({ error: 'Invalid request' }, 400)
+      return json(await redeemSend(deps, log, redemption))
+    }
+    if (!isQr) return json({ error: 'Origin not allowed' }, 403)
     const input = parseBody(body)
     if (!input) return json({ error: 'Invalid request' }, 400)
 
