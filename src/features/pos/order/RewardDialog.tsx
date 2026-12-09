@@ -5,7 +5,7 @@ import CodeBoxes, { CODE_LENGTH } from '../../../shared/components/CodeBoxes'
 import { formatSen } from './cart'
 import { memberLine, pointsWord } from './billMember'
 import {
-  ADD_MEMBER_FIRST, NO_LINE, isCodeRefusal, offerable, preselect,
+  ADD_MEMBER_FIRST, NO_LINE, isCodeRefusal, isOtherRewardCode, offerable, preselect,
   type AppliedReward, type BillRewardOption, type BillRewards, type RewardResult,
 } from './billReward'
 
@@ -66,6 +66,7 @@ export default function RewardDialog({ billNo, load, onSend, onApply, onClose, n
   const [tryKey, setTryKey] = useState(0)
   const [s, setS] = useState<Step>({ step: 'pick' })
   const [code, setCode] = useState('')
+  const [kept, setKept] = useState('')             // a right code typed for another reward: the next code step starts with it
   const [error, setError] = useState<string | null>(null)
   const [busyWhat, setBusyWhat] = useState<'send' | 'apply' | null>(null)
   const busy = busyWhat !== null
@@ -116,7 +117,8 @@ export default function RewardDialog({ billNo, load, onSend, onApply, onClose, n
   }, [sentAt, counting, now])
 
   const toStep = (next: Step) => {
-    setS(next); setCode(''); setError(null); setSentAt(null)
+    setS(next); setError(null); setSentAt(null)
+    if (next.step === 'code') { setCode(kept); setKept('') } else setCode('')
   }
   const pick = (r: BillRewardOption) => {
     const chosen = startLines(r)
@@ -154,8 +156,11 @@ export default function RewardDialog({ billNo, load, onSend, onApply, onClose, n
       codeRef.current?.focus()                                     // ready for the next try or a paste
       return
     }
-    // the bill, the member or the reward changed underneath: read them again and pick again, with the sentence
+    // the bill, the member or the reward changed underneath, or the code is for another reward: read them again and
+    // pick again, with the sentence (a code for another reward is kept for it)
+    const typed = code
     toStep({ step: 'pick' }); setError(r.error); setTryKey((k) => k + 1)
+    setKept(isOtherRewardCode(r.error) ? typed : '')
   }
 
   const btn = 'min-h-12 rounded-xl font-medium disabled:opacity-40'
@@ -255,7 +260,7 @@ export default function RewardDialog({ billNo, load, onSend, onApply, onClose, n
             {sentAt !== null && member && <p role="status" className="mt-2 text-sm text-brown-muted">Sent to {formatPhone(member.phone)}.</p>}
             {error && <p role="alert" className="mt-3 rounded bg-red-50 p-2 text-sm text-red-700">{error}</p>}
             <div className="mt-5 grid grid-cols-2 gap-2">
-              <button type="button" disabled={busy} onClick={() => toStep({ step: 'pick' })}
+              <button type="button" disabled={busy} onClick={() => { setKept(''); toStep({ step: 'pick' }) }}
                 className={`${btn} border border-border-mid text-brown-dark`}>Back</button>
               <button type="button" disabled={busy || code.length !== CODE_LENGTH} onClick={() => void apply()}
                 className={`${btn} bg-brown-btn text-white hover:bg-brown-btn-hover`}>{busyWhat === 'apply' ? 'Applying…' : 'Apply'}</button>

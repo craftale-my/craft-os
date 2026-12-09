@@ -159,6 +159,50 @@ describe('RewardDialog', () => {
     expect(within(b).getByText('No drink on this bill yet.')).toBeTruthy()
   })
 
+  it('the right code for another reward: back to the pick with the sentence; the code is kept for the reward picked next', async () => {
+    const anyReady: BillRewardOption = { ...anyDrink, ready: true, missing: 0 }
+    const onApply = vi.fn()
+      .mockResolvedValueOnce({ ok: false, error: 'That code is for Any drink. Pick that reward.' })
+      .mockResolvedValueOnce({ ok: true, points: 0 })
+    const { load, onClose } = open({ load: async () => data({ rewards: [rm3, anyReady] }), onApply })
+    fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
+    fireEvent.change(codeInput(), { target: { value: '482913' } })
+    fireEvent.click(applyBtn())
+    expect((await screen.findByRole('alert')).textContent).toBe('That code is for Any drink. Pick that reward.')
+    expect(screen.queryByLabelText('6-digit code')).toBeNull()
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+    fireEvent.click(await screen.findByRole('button', { name: /^Any drink/ }))
+    expect(codeInput().value).toBe('482913')
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(applyBtn())
+    await waitFor(() => expect(onApply).toHaveBeenLastCalledWith('r2', ['a'], '482913'))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('a kept code is used once: Back from the code step, then a reward again, starts empty', async () => {
+    const anyReady: BillRewardOption = { ...anyDrink, ready: true, missing: 0 }
+    open({ load: async () => data({ rewards: [rm3, anyReady] }),
+      onApply: async () => ({ ok: false, error: 'That code is for Any drink. Pick that reward.' }) })
+    fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
+    fireEvent.change(codeInput(), { target: { value: '482913' } })
+    fireEvent.click(applyBtn())
+    fireEvent.click(await screen.findByRole('button', { name: /^Any drink/ }))
+    expect(codeInput().value).toBe('482913')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Any drink/ }))
+    expect(codeInput().value).toBe('')
+  })
+
+  it('any other refusal keeps no code', async () => {
+    open({ onApply: async () => ({ ok: false, error: 'That code was already used.' }) })
+    fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
+    fireEvent.change(codeInput(), { target: { value: '482913' } })
+    fireEvent.click(applyBtn())
+    expect((await screen.findByRole('alert')).textContent).toBe('That code was already used.')
+    fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))
+    expect(codeInput().value).toBe('')
+  })
+
   it('a refusal the server raises is shown, and the dialog stays', async () => {
     const { onClose } = open({ onApply: async () => { throw new Error('This bill has a part payment. Pay the rest first.') } })
     fireEvent.click(await screen.findByRole('button', { name: /^RM 3 off a drink/ }))

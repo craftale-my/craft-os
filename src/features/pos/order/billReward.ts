@@ -32,6 +32,10 @@ export const CODE_REFUSALS: readonly string[] = [
   'Ask the member for a new code.',
 ]
 export const isCodeRefusal = (error: string): boolean => CODE_REFUSALS.includes(error)
+/** pos_reward_apply's answer when the code is right but for another of the member's rewards ("That code is for Any
+ *  drink. Pick that reward."; given only for a right code, and no try is counted). Not a code refusal: the dialog goes
+ *  back to the rewards with the sentence and keeps the typed code for the reward the cashier picks next. */
+export const isOtherRewardCode = (error: string): boolean => /^That code is for .+\. Pick that reward\.$/.test(error)
 
 const UNEXPECTED = 'Unexpected reply from the server'
 

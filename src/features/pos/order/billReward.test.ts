@@ -14,7 +14,8 @@ vi.mock('../../../shared/lib/supabase', () => ({
 }))
 
 import {
-  ADD_MEMBER_FIRST, NO_LINE, REWARD_OFFLINE, applyReward, fetchBillRewards, offerable, preselect, removeReward, sendRewardCode,
+  ADD_MEMBER_FIRST, NO_LINE, REWARD_OFFLINE, applyReward, fetchBillRewards, isCodeRefusal, isOtherRewardCode, offerable, preselect,
+  removeReward, sendRewardCode,
   type BillRewardOption, type RewardLine, type RewardSlot,
 } from './billReward'
 
@@ -32,6 +33,14 @@ describe('billReward — pure helpers', () => {
     expect(offerable({ ...r, ready: false, missing: 22 }, [])).toBe(false)
     expect(offerable({ ...r, slots: [slot(1, [])] }, [])).toBe(false)
     expect(offerable(r, [{ redemptionId: 'x', rewardId: 'q', rewardName: 'RM 3 off a drink', kind: 'points', pointsCost: 50, amountSen: 300 }])).toBe(false)
+  })
+  it('the right code for another reward is not a code refusal, and is told apart from the rest', () => {
+    const sentence = 'That code is for Drink + cake. Pick that reward.'
+    expect(isOtherRewardCode(sentence)).toBe(true)
+    expect(isCodeRefusal(sentence)).toBe(false)
+    for (const other of ['That code is not right.', 'That code was already used.', 'That code is for . Pick that reward.']) {
+      expect(isOtherRewardCode(other)).toBe(false)
+    }
   })
   it('says which part is missing', () => { expect(NO_LINE('Drink')).toBe('No drink on this bill yet.') })
   it('the notes of the bill action', () => {
