@@ -1,0 +1,901 @@
+-- Self-check for Craft Rewards, Task 1 (rewards, member codes, apply, return, guards). Run on craft-os-dev after
+-- migration-2026-12-09-loyalty-rewards.sql. Everything is rolled back. Success = a result row "VERIFY OK".
+-- Sections (one DO block each, ids in the temp table fixture): FIXTURE; R1 apply; R2 cap below the price; R3 quantity 2;
+-- R4 refused codes and balance; R5 refused lines; R6 one reward per bill; R7 remove; R8 void line / bill; R9 two slots;
+-- R10 refund after payment; R11 guards; R12 part payments; R13 WhatsApp codes from the till; R14 the switch;
+-- R15 roles; R16 security definer + search_path; R17 the bill vectors unchanged; R18 the guest functions.
+-- Each section ends by ticking pg_temp.sections; the last DO block raises unless all 19 ticked, so an error that a
+-- client skips over can never reach the final "VERIFY OK".
+-- Outlet VERIFY RW: no service charge, not SST registered, 5 sen rounding. Drinks (kind 'drink'): Latte 14.00,
+-- Big 25.00; cakes: Cake 8.00; food: Toast 9.00. Rewards made here (the seeded ones are switched off for the run):
+-- VR Any drink (150, drink up to 18.00) and VR Drink + cake (300, drink and cake up to 18.00 each).
+begin;
+
+create function pg_temp.expect_error(p_sql text, p_message text, p_label text) returns void
+language plpgsql as $$
+begin
+  execute p_sql;
+  raise exception 'FAIL %: no error (expected "%")', p_label, p_message using errcode = 'assert_failure';
+exception when raise_exception then
+  if sqlerrm is distinct from p_message then
+    raise exception 'FAIL %: got "%" (expected "%")', p_label, sqlerrm, p_message;
+  end if;
+end $$;
+create function pg_temp.act(p_user uuid) returns void
+language sql as $$
+  select set_config('request.jwt.claims', json_build_object('sub', p_user, 'role', 'authenticated')::text, true);
+$$;
+create function pg_temp.check(p_cond boolean, p_label text) returns void
+language plpgsql as $$
+begin
+  if p_cond is not true then raise exception 'FAIL %', p_label; end if;
+end $$;
+create temp table fixture (k text primary key, v uuid);
+create temp table sections (name text primary key);
+create function pg_temp.done(p_name text) returns void
+language sql as $$ insert into pg_temp.sections(name) values (p_name) $$;
+create function pg_temp.put(p_k text, p_v uuid) returns void
+language sql as $$ insert into pg_temp.fixture(k, v) values (p_k, p_v) on conflict (k) do update set v = excluded.v $$;
+create function pg_temp.id(p_k text) returns uuid
+language sql as $$ select v from pg_temp.fixture where k = p_k $$;
+create function pg_temp.pay(p_method text, p_sen integer) returns jsonb
+language sql as $$
+  select jsonb_build_array(jsonb_build_object('methodId', pg_temp.id(p_method), 'amountSen', p_sen))
+$$;
+-- one counter order: p_table null = takeaway; returns the bill id
+create function pg_temp.bill(p_table text, p_keys text[]) returns uuid
+language plpgsql as $$
+declare
+  v_order uuid;
+begin
+  v_order := place_counter_order(
+           pg_temp.id(p_table), case when p_table is null then 'takeaway' else 'dine_in' end, null,
+           (select jsonb_agg(jsonb_build_object('productId', pg_temp.id(k), 'variantId', pg_temp.id(k || '_v'), 'qty', 1)
+                             order by o)
+              from unnest(p_keys) with ordinality as x(k, o)),
+           gen_random_uuid());
+  return (select bill_id from orders where id = v_order);
+end $$;
+-- pay a whole bill by card at its total
+create function pg_temp.pay_bill(p_bill uuid) returns jsonb
+language sql as $$
+  select checkout_bill(p_bill, pg_temp.pay('card', (pos_bill_totals(p_bill)->>'totalSen')::integer), gen_random_uuid())
+$$;
+create function pg_temp.hash(p_text text) returns text
+language sql as $$ select encode(extensions.digest(p_text, 'sha256'), 'hex') $$;
+-- reward helpers
+create function pg_temp.tok(p_key text) returns text
+language sql as $$ select 'tok-' || p_key || '-verify-0001' $$;
+-- a member with a token and a starting balance (an owner's adjust row)
+create function pg_temp.member(p_key text, p_phone text, p_points integer) returns uuid
+language plpgsql as $$
+declare
+  v uuid;
+begin
+  insert into members(phone) values (p_phone) returning id into v;
+  if p_points > 0 then
+    perform member_points_add(v, 'adjust', p_points, null, null, null, 'verify', pg_temp.id('owner'));
+  end if;
+  insert into member_tokens(member_id, token_hash, expires_at) values (v, pg_temp.hash(pg_temp.tok(p_key)), now() + interval '1 day');
+  perform pg_temp.put(p_key, v);
+  return v;
+end $$;
+create function pg_temp.attach(p_bill uuid, p_key text) returns void
+language sql as $$ select pos_bill_set_member(p_bill, (select phone from members where id = pg_temp.id(p_key))) $$;
+create function pg_temp.item(p_bill uuid, p_key text) returns uuid
+language sql as $$ select id from order_items where bill_id = p_bill and product_id = pg_temp.id(p_key) order by id limit 1 $$;
+create function pg_temp.bal(p_key text) returns integer
+language sql as $$ select points from members where id = pg_temp.id(p_key) $$;
+create function pg_temp.sum_ok(p_key text) returns boolean
+language sql as $$
+  select m.points = coalesce((select sum(points) from member_points where member_id = m.id), 0)
+    from members m where m.id = pg_temp.id(p_key)
+$$;
+-- a code from the member sheet
+create function pg_temp.code(p_key text, p_reward text) returns text
+language plpgsql as $$
+declare
+  v jsonb := member_redeem_start(pg_temp.tok(p_key), pg_temp.id(p_reward));
+begin
+  if not coalesce((v->>'ok')::boolean, false) or v->>'code' !~ '^[0-9]{6}$' then
+    raise exception 'FAIL code for % / %: %', p_key, p_reward, v;
+  end if;
+  return v->>'code';
+end $$;
+-- a six-digit code that is not p_code
+create function pg_temp.other(p_code text) returns text
+language sql as $$ select lpad(((p_code::integer + 1) % 1000000)::text, 6, '0') $$;
+create function pg_temp.apply(p_bill uuid, p_reward text, p_items uuid[], p_code text) returns jsonb
+language plpgsql as $$ begin return pos_reward_apply(p_bill, pg_temp.id(p_reward), p_items, p_code); end $$;
+create function pg_temp.err(p_res jsonb, p_error text, p_label text) returns void
+language plpgsql as $$
+begin
+  if p_res is distinct from jsonb_build_object('ok', false, 'error', p_error) then
+    raise exception 'FAIL %: got % (expected error "%")', p_label, p_res, p_error;
+  end if;
+end $$;
+-- nothing of a reward on the bill: no line holds one, no redemption is applied to it, no ledger row names it
+create function pg_temp.clean(p_bill uuid) returns boolean
+language plpgsql as $$
+begin
+  return not exists (select 1 from order_items where bill_id = p_bill and (reward_redemption_id is not null or discount_kind is not null))
+     and not exists (select 1 from member_redemptions where bill_id = p_bill)
+     and not exists (select 1 from member_points where bill_id = p_bill and kind in ('redeem', 'redeem_return'));
+end $$;
+
+-- ── FIXTURE ──
+do $$
+declare
+  v_owner uuid := '76cbcf9f-905e-450d-9f5e-1c9e72a9373d';   -- dev test login (owner)
+  v_cash  uuid := 'eeeeeeee-0000-0000-0000-0000000012c1';
+  v_sup   uuid := 'eeeeeeee-0000-0000-0000-0000000012c2';
+  v_dev   uuid := 'eeeeeeee-0000-0000-0000-0000000012c3';
+  v_a uuid; v_t uuid; v_drink uuid; v_cake uuid; v_food uuid; v_catalog uuid; v_p uuid; v_v uuid; v_res jsonb; r record; i integer;
+begin
+  -- the role defaults decide (owner: every outlet and access_settings; staff: neither)
+  update system_role_permissions set permissions = permissions - 'pos_login' - 'all_branches' - 'access_settings' - 'pos_supervise'
+   where true;
+  update member_settings set rate = 1, qr_enabled = true, sms_daily_cap = 300, dev_codes_allowed = true, rewards_enabled = true where id;
+  update member_rewards set is_active = false where is_active;   -- the seeded rewards stay out of the run
+  insert into branches(name, address) values ('VERIFY RW', 'r') returning id into v_a;
+  perform pg_temp.put('branch', v_a);
+  for i in 1..3 loop
+    insert into dining_tables(branch_id, label, sort_order) values (v_a, 'R' || i, i) returning id into v_t;
+    perform pg_temp.put('r' || i, v_t);
+  end loop;
+  insert into branch_pos_settings(branch_id) values (v_a);
+  insert into menu_categories(name, sort_order, kind) values ('VERIFY RW DRINKS', 913, 'drink') returning id into v_drink;
+  insert into menu_categories(name, sort_order) values ('VERIFY RW CAKES', 914) returning id into v_cake;
+  insert into menu_categories(name, sort_order, kind) values ('VERIFY RW FOOD', 915, 'food') returning id into v_food;
+  insert into menu_catalogs(name, sort_order) values ('VERIFY RW MENU', 913) returning id into v_catalog;
+  for r in select * from (values ('latte', 'Verify RW Latte', 1400, v_drink), ('big', 'Verify RW Big', 2500, v_drink),
+                                 ('cake', 'Verify RW Cake', 800, v_cake), ('toast', 'Verify RW Toast', 900, v_food)) as x(k, name, sen, cat) loop
+    insert into menu_products(name, category_id, sst_rate_bp) values (r.name, r.cat, 0) returning id into v_p;
+    insert into menu_variants(product_id, feedme_variant_key, name, price_sen) values (v_p, '', 'Regular', r.sen) returning id into v_v;
+    insert into catalog_products(catalog_id, product_id, availability) values (v_catalog, v_p, 'all');
+    insert into catalog_variant_prices(catalog_id, variant_id, price_sen) values (v_catalog, v_v, r.sen);
+    perform pg_temp.put(r.k, v_p); perform pg_temp.put(r.k || '_v', v_v);
+  end loop;
+  insert into branch_catalogs(branch_id, role, catalog_id) values (v_a, 'dine_in', v_catalog), (v_a, 'takeaway', v_catalog), (v_a, 'qr', v_catalog);
+  insert into payment_methods(branch_id, name, kind, sort_order) values (v_a, 'RW Card', 'card', 1) returning id into v_t;
+  perform pg_temp.put('card', v_t);
+  -- the rewards of the run
+  insert into member_rewards(name, points_cost, sort_order) values ('VR Any drink', 150, 91) returning id into v_p;
+  insert into member_reward_slots values (v_p, 1, 'Drink', 1800, array[v_drink]);
+  perform pg_temp.put('any', v_p);
+  insert into member_rewards(name, points_cost, sort_order) values ('VR Drink + cake', 300, 92) returning id into v_p;
+  insert into member_reward_slots values (v_p, 1, 'Drink', 1800, array[v_drink]), (v_p, 2, 'Cake', 1800, array[v_cake]);
+  perform pg_temp.put('combo', v_p);
+  update staff set branch_id = v_a where id = v_owner;
+  perform pg_temp.act(v_owner);
+  insert into auth.users (id) values (v_cash), (v_sup), (v_dev);
+  insert into staff (id, name, rank, onboarding_completed, joined_at, system_role, branch_id) values
+    (v_cash, 'Verify RW Cashier',    'trainee', true, current_date, 'staff', v_a),
+    (v_sup,  'Verify RW Supervisor', 'trainee', true, current_date, 'staff', v_a);
+  update staff set system_role = 'supervisor' where id = v_sup;
+  for r in select * from (values (v_cash, '1111'), (v_sup, '2222')) as x(id, pin) loop
+    perform pg_temp.act(r.id);
+    if not coalesce((set_my_pos_pin(r.pin, null)->>'ok')::boolean, false) then raise exception 'FAIL fixture: PIN of %', r.id; end if;
+  end loop;
+  insert into pos_devices(id, branch_id, kind, name, platform, prints, approved_by) values (v_dev, v_a, 'pos', 'RW Counter', 'ipad', true, v_owner);
+  perform pg_temp.put('owner', v_owner); perform pg_temp.put('sup', v_sup); perform pg_temp.put('cashier', v_cash);
+  perform pg_temp.put('dev', v_dev);
+  perform pg_temp.act(v_dev);
+  v_res := pos_start_session(v_cash, '1111');
+  if not coalesce((v_res->>'ok')::boolean, false) then raise exception 'FAIL fixture: cashier sign-in: %', v_res; end if;
+  v_res := open_shift(10000);
+  if v_res->'shift'->>'id' is null then raise exception 'FAIL fixture: no shift: %', v_res; end if;
+  perform pg_temp.put('shift', (v_res->'shift'->>'id')::uuid);
+  perform pg_temp.done('FIXTURE');
+end $$;
+
+-- ── R1. Apply: a 150-point reward on a RM 14.00 drink ──
+do $$
+declare
+  v_b uuid; v_i uuid; v_t0 integer; v_t1 integer; v_start jsonb; v_res jsonb; v_red member_redemptions; v_pb jsonb; v_rw jsonb;
+begin
+  perform pg_temp.member('A', '+60129990001', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte', 'toast']);
+  perform pg_temp.put('bill1', v_b);
+  perform pg_temp.attach(v_b, 'A');
+  v_i := pg_temp.item(v_b, 'latte');
+  perform pg_temp.put('bill1_latte', v_i);
+  v_t0 := (pos_bill_totals(v_b)->>'totalSen')::integer;
+  -- the till's dialog before: the reward lists the latte only, at 14.00 off
+  v_pb := pos_bill_rewards(v_b);
+  v_rw := (select r from jsonb_array_elements(v_pb->'rewards') r where (r->>'id')::uuid = pg_temp.id('any'));
+  perform pg_temp.check((v_pb->>'enabled')::boolean and (v_pb->'member'->>'memberId')::uuid = pg_temp.id('A')
+                        and v_pb->'member'->>'phone' = '+60129990001' and (v_pb->'member'->>'points')::integer = 200
+                        and v_pb->'applied' = '[]'::jsonb, 'R1 pos_bill_rewards before: ' || v_pb::text);
+  perform pg_temp.check(v_rw->>'name' = 'VR Any drink' and v_rw->>'kind' = 'points' and (v_rw->>'pointsCost')::integer = 150
+                        and (v_rw->>'ready')::boolean and (v_rw->>'missing')::integer = 0
+                        and v_rw->'slots' = jsonb_build_array(jsonb_build_object('slotNo', 1, 'label', 'Drink', 'capSen', 1800,
+                              'lines', jsonb_build_array(jsonb_build_object('itemId', v_i, 'name', 'Verify RW Latte', 'unitPriceSen', 1400, 'offSen', 1400)))),
+                        'R1 the reward''s eligible lines: ' || coalesce(v_rw::text, 'null'));
+  -- the member's code
+  v_start := member_redeem_start(pg_temp.tok('A'), pg_temp.id('any'));
+  perform pg_temp.check((v_start->>'ok')::boolean and v_start->>'code' ~ '^[0-9]{6}$' and v_start->>'rewardName' = 'VR Any drink'
+                        and (v_start->>'pointsCost')::integer = 150 and (v_start->>'expiresAt')::timestamptz = now() + interval '5 minutes',
+                        'R1 member_redeem_start: ' || v_start::text);
+  select * into v_red from member_redemptions where member_id = pg_temp.id('A') and status = 'pending';
+  perform pg_temp.check(v_red.source = 'sheet' and v_red.code_hash = member_code_hash(pg_temp.id('A'), v_start->>'code')
+                        and v_red.dev_code is null and v_red.bill_id is null, 'R1 the pending code, hashed');
+  perform pg_temp.check(pg_temp.bal('A') = 200, 'R1 no points move on a code');
+  v_res := pg_temp.apply(v_b, 'any', array[v_i], v_start->>'code');
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 50), 'R1 apply: ' || v_res::text);
+  perform pg_temp.check((select discount_kind = 'amount' and discount_value = 1400 and reward_redemption_id = v_red.id
+                                and discount_approved_by is null and discount_by = pg_temp.id('cashier') and discount_at is not null
+                                and discount_reason = 'Reward: VR Any drink'
+                           from order_items where id = v_i), 'R1 the line holds the reward');
+  perform pg_temp.check(pg_temp.bal('A') = 50 and pg_temp.sum_ok('A'), 'R1 balance 200 → 50');
+  perform pg_temp.check((select count(*) from member_points where member_id = pg_temp.id('A') and kind = 'redeem') = 1
+                        and (select points from member_points where redemption_id = v_red.id and kind = 'redeem') = -150
+                        and (select bill_id from member_points where redemption_id = v_red.id and kind = 'redeem') = v_b,
+                        'R1 one redeem row of -150');
+  select * into v_red from member_redemptions where id = v_red.id;
+  perform pg_temp.check(v_red.status = 'applied' and v_red.bill_id = v_b and v_red.branch_id = pg_temp.id('branch')
+                        and v_red.applied_by = pg_temp.id('cashier') and v_red.applied_at is not null, 'R1 redemption applied');
+  v_t1 := (pos_bill_totals(v_b)->>'totalSen')::integer;
+  perform pg_temp.check(v_t1 = v_t0 - 1400 and (pos_bill_totals(v_b)->>'itemDiscountSen')::integer = 1400,
+                        format('R1 the bill total dropped by the line: %s → %s', v_t0, v_t1));
+  -- the till's dialog after: applied, with the amount
+  v_pb := pos_bill_rewards(v_b);
+  perform pg_temp.check(v_pb->'applied' = jsonb_build_array(jsonb_build_object('redemptionId', v_red.id, 'rewardId', pg_temp.id('any'),
+                          'rewardName', 'VR Any drink', 'kind', 'points', 'pointsCost', 150, 'amountSen', 1400)),
+                        'R1 pos_bill_rewards applied: ' || (v_pb->'applied')::text);
+  perform pg_temp.check(not exists (select 1 from jsonb_array_elements(v_pb->'rewards') r, jsonb_array_elements(r->'slots') s,
+                                         jsonb_array_elements(s->'lines') l where (l->>'itemId')::uuid = v_i),
+                        'R1 a rewarded line is no longer eligible');
+  perform pg_temp.put('red1', v_red.id);
+  perform pg_temp.done('R1');
+end $$;
+
+-- ── R2. A cap below the price: RM 25.00 drink, cap 18.00 → 18.00 ──
+do $$
+declare
+  v_b uuid; v_i uuid; v_res jsonb;
+begin
+  perform pg_temp.member('B', '+60129990002', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['big']);
+  perform pg_temp.attach(v_b, 'B');
+  v_i := pg_temp.item(v_b, 'big');
+  v_res := pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('B', 'any'));
+  perform pg_temp.check((v_res->>'ok')::boolean, 'R2 apply: ' || v_res::text);
+  perform pg_temp.check((select discount_value from order_items where id = v_i) = 1800, 'R2 discount 1800');
+  perform pg_temp.check((pos_bill_totals(v_b)->>'totalSen')::integer = 700, 'R2 the guest pays 7.00');
+  perform pg_temp.done('R2');
+end $$;
+
+-- ── R3. Quantity 2 at RM 14.00 → one unit off ──
+do $$
+declare
+  v_b uuid; v_i uuid; v_res jsonb;
+begin
+  perform pg_temp.member('B3', '+60129990003', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'B3');
+  v_i := pg_temp.item(v_b, 'latte');
+  update order_items set qty = 2 where id = v_i;
+  v_res := pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('B3', 'any'));
+  perform pg_temp.check((v_res->>'ok')::boolean, 'R3 apply: ' || v_res::text);
+  perform pg_temp.check((select discount_value from order_items where id = v_i) = 1400, 'R3 discount 1400');
+  perform pg_temp.check((pos_bill_totals(v_b)->>'totalSen')::integer = 1400, 'R3 the guest pays one latte');
+  perform pg_temp.done('R3');
+end $$;
+
+-- ── R4. Refused codes and balance: nothing written ──
+do $$
+declare
+  v_b uuid; v_b2 uuid; v_i uuid; v_i2 uuid; v_code text; v_old text; v_new text; v_res jsonb; i integer;
+begin
+  perform pg_temp.member('C', '+60129990004', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'C');
+  v_i := pg_temp.item(v_b, 'latte');
+  -- a wrong code
+  v_code := pg_temp.code('C', 'any');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], pg_temp.other(v_code)), 'That code is not right.', 'R4 wrong code');
+  perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 wrong code wrote nothing');
+  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 1, 'R4 the try is counted');
+  -- no code at all
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], null), 'That code is not right.', 'R4 no code');
+  -- an expired code
+  update member_redemptions set code_expires_at = now() - interval '1 second' where member_id = pg_temp.id('C') and status = 'pending';
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], v_code), 'That code has expired. Ask the member for a new code.', 'R4 expired');
+  perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 expired wrote nothing');
+  -- an older code after a newer one (the newer start cancels the older)
+  v_old := pg_temp.code('C', 'any');
+  loop
+    v_new := pg_temp.code('C', 'any');
+    exit when v_new <> v_old;
+  end loop;
+  perform pg_temp.check((select count(*) from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 1,
+                        'R4 only the newest code is pending');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], v_old), 'That code is not right.', 'R4 older code');
+  perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 older code wrote nothing');
+  -- a code for another reward
+  v_code := pg_temp.code('C', 'any');
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is not right.', 'R4 a code of another reward');
+  -- five wrong tries, then the right code
+  v_code := pg_temp.code('C', 'any');
+  for i in 1..4 loop
+    perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], pg_temp.other(v_code)), 'That code is not right.', 'R4 wrong try ' || i);
+  end loop;
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], pg_temp.other(v_code)), 'Ask the member for a new code.', 'R4 the fifth wrong try');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], v_code), 'Ask the member for a new code.', 'R4 the right code after five');
+  perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 five tries wrote nothing');
+  -- a used code: applied on one bill, then tried on another
+  v_code := pg_temp.code('C', 'any');
+  v_res := pg_temp.apply(v_b, 'any', array[v_i], v_code);
+  perform pg_temp.check((v_res->>'ok')::boolean, 'R4 the right code applies: ' || v_res::text);
+  v_b2 := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b2, 'C');
+  v_i2 := pg_temp.item(v_b2, 'latte');
+  perform pg_temp.err(pg_temp.apply(v_b2, 'any', array[v_i2], v_code), 'That code was already used.', 'R4 a used code');
+  perform pg_temp.check(pg_temp.clean(v_b2) and pg_temp.bal('C') = 50, 'R4 a used code wrote nothing');
+  -- the balance dropped between the code and the apply
+  perform pg_temp.member('D', '+60129990005', 200);
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'D');
+  v_i := pg_temp.item(v_b, 'latte');
+  v_code := pg_temp.code('D', 'any');
+  perform member_points_add(pg_temp.id('D'), 'adjust', -100, null, null, null, 'verify', pg_temp.id('owner'));
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], v_code), 'Not enough points.', 'R4 balance too low');
+  perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('D') = 100
+                        and (select status from member_redemptions where member_id = pg_temp.id('D')) = 'pending', 'R4 balance too low wrote nothing');
+  perform pg_temp.done('R4');
+end $$;
+
+-- ── R5. Refused lines ──
+do $$
+declare
+  v_b uuid; v_o uuid; v_code text; v_l uuid[]; v_toast uuid; v_other uuid;
+begin
+  perform pg_temp.member('E', '+60129990006', 1000);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['toast', 'latte', 'latte', 'latte']);
+  perform pg_temp.attach(v_b, 'E');
+  v_toast := pg_temp.item(v_b, 'toast');
+  v_l := array(select id from order_items where bill_id = v_b and product_id = pg_temp.id('latte') order by id);
+  update order_items set catalog_discount_bp = 5000 where id = v_l[1];                                    -- Staff Meal
+  update order_items set discount_kind = 'amount', discount_value = 100, discount_reason = 'verify',
+                         discount_approved_by = pg_temp.id('sup'), discount_by = pg_temp.id('cashier'), discount_at = now()
+   where id = v_l[2];                                                                                     -- an item discount
+  update order_items set voided_at = now(), void_reason = 'verify' where id = v_l[3];                     -- voided
+  v_o := pg_temp.bill(null, array['latte']);
+  v_other := pg_temp.item(v_o, 'latte');                                                                  -- another bill's line
+  v_code := pg_temp.code('E', 'any');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_toast], v_code), 'That item cannot take this reward.', 'R5 wrong category');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_l[1]], v_code), 'That item cannot take this reward.', 'R5 a Staff Meal line');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_l[2]], v_code), 'That item cannot take this reward.', 'R5 an item discount');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_l[3]], v_code), 'That item cannot take this reward.', 'R5 a voided line');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_other], v_code), 'That item cannot take this reward.', 'R5 a line of another bill');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[]::uuid[], v_code), 'Choose an item for each part of the reward.', 'R5 no line');
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_toast], pg_temp.code('E', 'combo')), 'Choose an item for each part of the reward.', 'R5 one line for two slots');
+  perform pg_temp.check(not exists (select 1 from order_items where bill_id in (v_b, v_o) and reward_redemption_id is not null)
+                        and pg_temp.bal('E') = 1000
+                        and (select status = 'pending' and attempts = 0 from member_redemptions where member_id = pg_temp.id('E') and status = 'pending'),
+                        'R5 refused lines wrote nothing and kept the code');
+  perform pg_temp.done('R5');
+end $$;
+
+-- ── R6. One points reward per bill ──
+do $$
+begin
+  perform pg_temp.act(pg_temp.id('dev'));
+  perform pg_temp.err(pg_temp.apply(pg_temp.id('bill1'), 'any', array[pg_temp.item(pg_temp.id('bill1'), 'toast')], '000000'),
+                      'This bill already has a reward.', 'R6 a second reward');
+  perform pg_temp.err(pg_temp.apply(pg_temp.id('bill1'), 'combo', array[pg_temp.id('bill1_latte'), pg_temp.id('bill1_latte')], '000000'),
+                      'This bill already has a reward.', 'R6 another points reward');
+  perform pg_temp.done('R6');
+end $$;
+
+-- ── R7. Remove: everything back, once ──
+do $$
+declare
+  v_b uuid := pg_temp.id('bill1'); v_red uuid := pg_temp.id('red1'); v_res jsonb;
+begin
+  perform pg_temp.act(pg_temp.id('dev'));
+  update bills set updated_at = now() - interval '1 day' where id = v_b;
+  v_res := pos_reward_remove(v_b, v_red);
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 200), 'R7 remove: ' || v_res::text);
+  perform pg_temp.check((select discount_kind is null and discount_value is null and discount_reason is null and discount_approved_by is null
+                                and discount_by is null and discount_at is null and reward_redemption_id is null
+                           from order_items where id = pg_temp.id('bill1_latte')), 'R7 the line is clear');
+  perform pg_temp.check((select count(*) from member_points where redemption_id = v_red and kind = 'redeem_return' and points = 150
+                                and staff_id = pg_temp.id('cashier')) = 1, 'R7 one redeem_return +150');
+  perform pg_temp.check((select status = 'returned' and returned_by = pg_temp.id('cashier') and returned_at is not null
+                           from member_redemptions where id = v_red), 'R7 status returned');
+  perform pg_temp.check((select updated_at from bills where id = v_b) = now(), 'R7 the bill is touched');
+  perform pg_temp.check(pg_temp.bal('A') = 200 and pg_temp.sum_ok('A'), 'R7 balance back to 200');
+  v_res := pos_reward_remove(v_b, v_red);
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 200)
+                        and (select count(*) from member_points where redemption_id = v_red and kind = 'redeem_return') = 1, 'R7 a second remove: ' || v_res::text);
+  -- the bill can take a reward again
+  v_res := pg_temp.apply(v_b, 'any', array[pg_temp.id('bill1_latte')], pg_temp.code('A', 'any'));
+  perform pg_temp.check((v_res->>'ok')::boolean and pg_temp.bal('A') = 50, 'R7 apply again after remove: ' || v_res::text);
+  perform pg_temp.done('R7');
+end $$;
+
+-- ── R8. A voided line and a voided bill give the reward back, once ──
+do $$
+declare
+  v_b uuid; v_i uuid; v_red uuid; v_res jsonb;
+begin
+  perform pg_temp.member('F', '+60129990007', 400);
+  perform pg_temp.act(pg_temp.id('dev'));
+  -- the line, voided by a direct update of voided_at
+  v_b := pg_temp.bill(null, array['latte', 'toast']);
+  perform pg_temp.attach(v_b, 'F');
+  v_i := pg_temp.item(v_b, 'latte');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('F', 'any'))->>'ok')::boolean, 'R8 apply 1');
+  v_red := (select reward_redemption_id from order_items where id = v_i);
+  update order_items set voided_at = now(), void_reason = 'verify' where id = v_i;
+  perform pg_temp.check((select status from member_redemptions where id = v_red) = 'returned'
+                        and (select count(*) from member_points where redemption_id = v_red and kind = 'redeem_return') = 1
+                        and (select reward_redemption_id is null and discount_kind is null and voided_at is not null from order_items where id = v_i)
+                        and pg_temp.bal('F') = 400, 'R8 a voided line returns once');
+  update order_items set void_reason = 'verify again' where id = v_i;
+  perform pg_temp.check((select count(*) from member_points where redemption_id = v_red and kind = 'redeem_return') = 1, 'R8 still once');
+  -- the bill, voided by a direct update of status
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'F');
+  v_i := pg_temp.item(v_b, 'latte');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('F', 'any'))->>'ok')::boolean, 'R8 apply 2');
+  v_red := (select reward_redemption_id from order_items where id = v_i);
+  update bills set status = 'voided' where id = v_b;
+  perform pg_temp.check((select status from member_redemptions where id = v_red) = 'returned'
+                        and (select count(*) from member_points where redemption_id = v_red and kind = 'redeem_return') = 1
+                        and pg_temp.bal('F') = 400, 'R8 a voided bill returns once');
+  -- the bill, voided by void_bill (lines first, then the bill)
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'F');
+  v_i := pg_temp.item(v_b, 'latte');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('F', 'any'))->>'ok')::boolean, 'R8 apply 3');
+  v_red := (select reward_redemption_id from order_items where id = v_i);
+  v_res := void_bill(v_b, 'verify', pg_temp.id('sup'), '2222');
+  perform pg_temp.check(coalesce((v_res->>'ok')::boolean, false), 'R8 void_bill: ' || v_res::text);
+  perform pg_temp.check((select status from member_redemptions where id = v_red) = 'returned'
+                        and (select count(*) from member_points where redemption_id = v_red and kind = 'redeem_return') = 1
+                        and (select returned_by from member_redemptions where id = v_red) = pg_temp.id('cashier')
+                        and pg_temp.bal('F') = 400 and pg_temp.sum_ok('F'), 'R8 void_bill returns once');
+  perform pg_temp.done('R8');
+end $$;
+
+-- ── R9. A two-slot reward is all or nothing ──
+do $$
+declare
+  v_b uuid; v_l uuid; v_c uuid; v_red uuid; v_res jsonb;
+begin
+  perform pg_temp.member('G', '+60129990008', 400);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte', 'cake']);
+  perform pg_temp.attach(v_b, 'G');
+  v_l := pg_temp.item(v_b, 'latte'); v_c := pg_temp.item(v_b, 'cake');
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_c, v_l], pg_temp.code('G', 'combo')), 'That item cannot take this reward.', 'R9 slots in the wrong order');
+  v_res := pg_temp.apply(v_b, 'combo', array[v_l, v_c], pg_temp.code('G', 'combo'));
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 100), 'R9 apply: ' || v_res::text);
+  v_red := (select reward_redemption_id from order_items where id = v_l);
+  perform pg_temp.check((select discount_value from order_items where id = v_l) = 1400
+                        and (select discount_value from order_items where id = v_c) = 800
+                        and (select reward_redemption_id from order_items where id = v_c) = v_red, 'R9 both lines hold it');
+  perform pg_temp.check((select (r->>'amountSen')::integer from jsonb_array_elements(pos_bill_rewards(v_b)->'applied') r) = 2200, 'R9 applied amount 2200');
+  update order_items set voided_at = now(), void_reason = 'verify' where id = v_c;
+  perform pg_temp.check(not exists (select 1 from order_items where bill_id = v_b and (reward_redemption_id is not null or discount_kind is not null)),
+                        'R9 both lines cleared');
+  perform pg_temp.check((select count(*) from member_points where redemption_id = v_red and kind = 'redeem_return') = 1
+                        and pg_temp.bal('G') = 400 and pg_temp.sum_ok('G'), 'R9 one return row');
+  perform pg_temp.done('R9');
+end $$;
+
+-- ── R10. A refund after payment returns money, never the points used ──
+do $$
+declare
+  v_b uuid; v_red uuid; v_res jsonb;
+begin
+  perform pg_temp.member('H', '+60129990009', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte', 'cake']);
+  perform pg_temp.attach(v_b, 'H');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], pg_temp.code('H', 'any'))->>'ok')::boolean, 'R10 apply');
+  v_red := (select reward_redemption_id from order_items where id = pg_temp.item(v_b, 'latte'));
+  v_res := pg_temp.pay_bill(v_b);
+  perform pg_temp.check((select status from bills where id = v_b) = 'paid', 'R10 paid: ' || v_res::text);
+  perform pg_temp.check((select points from member_points where bill_id = v_b and kind = 'earn') = 8, 'R10 the 8.00 paid earns 8');
+  perform pg_temp.check(pg_temp.bal('H') = 58, 'R10 balance 200 - 150 + 8');
+  insert into refunds(id, bill_id, branch_id, amount_sen, method_name, approved_by, created_by)
+  values (gen_random_uuid(), v_b, pg_temp.id('branch'), 800, 'RW Card', pg_temp.id('sup'), pg_temp.id('cashier'));
+  perform pg_temp.check(not exists (select 1 from member_points where redemption_id = v_red and kind = 'redeem_return')
+                        and (select status from member_redemptions where id = v_red) = 'applied', 'R10 no redeem_return after a refund');
+  perform pg_temp.check((select points from member_points where bill_id = v_b and kind = 'refund') = -8
+                        and pg_temp.bal('H') = 50 and pg_temp.sum_ok('H'), 'R10 the refund takes back what the bill earned, nothing of the reward');
+  perform pg_temp.done('R10');
+end $$;
+
+-- ── R11. Guards ──
+do $$
+declare
+  v_b uuid; v_o uuid; v_i uuid; v_t uuid; v_red uuid;
+begin
+  perform pg_temp.member('I', '+60129990010', 400);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte', 'toast']);
+  perform pg_temp.attach(v_b, 'I');
+  v_i := pg_temp.item(v_b, 'latte'); v_t := pg_temp.item(v_b, 'toast');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[v_i], pg_temp.code('I', 'any'))->>'ok')::boolean, 'R11 apply');
+  v_red := (select reward_redemption_id from order_items where id = v_i);
+  v_o := pg_temp.bill(null, array['toast']);
+  perform pg_temp.expect_error(format('update order_items set discount_kind = %L, discount_value = 1000 where id = %L', 'percent', v_i),
+    'This item has a reward. Remove the reward first.', 'R11 discount_kind of a rewarded line');
+  perform pg_temp.expect_error(format('update order_items set discount_value = 100 where id = %L', v_i),
+    'This item has a reward. Remove the reward first.', 'R11 discount_value of a rewarded line');
+  perform pg_temp.expect_error(format('update order_items set bill_id = %L where id = %L', v_o, v_i),
+    'This item has a reward. Remove the reward first.', 'R11 bill_id of a rewarded line');
+  perform pg_temp.expect_error(format('update order_items set reward_redemption_id = null where id = %L', v_i),
+    'This item has a reward. Remove the reward first.', 'R11 the reward id of a rewarded line');
+  perform pg_temp.expect_error(format('update order_items set reward_redemption_id = %L where id = %L', v_red, v_t),
+    'A reward is set by pos_reward_apply only', 'R11 a reward id set by hand');
+  perform pg_temp.expect_error(format('update bills set member_id = null where id = %L', v_b),
+    'Remove the reward first.', 'R11 bills.member_id');
+  perform pg_temp.expect_error(format('update bills set status = %L where id = %L', 'merged', v_b),
+    'Remove the reward before merging', 'R11 status merged');
+  perform pg_temp.expect_error(format('insert into bills(branch_id, bill_no, order_type, status, split_from) values (%L, %L, %L, %L, %L)',
+                                      pg_temp.id('branch'), 'RW-SPLIT', 'takeaway', 'paid', v_b),
+    'Remove the reward before splitting', 'R11 a split part');
+  -- the same guards behind the real functions
+  perform pg_temp.expect_error(format('select set_item_discount(%L, %L, 500, %L, %L, %L)', v_i, 'amount', 'Regular', pg_temp.id('sup'), '2222'),
+    'This item has a reward. Remove the reward first.', 'R11 set_item_discount');
+  perform pg_temp.expect_error(format('select clear_item_discount(%L)', v_i),
+    'This item has a reward. Remove the reward first.', 'R11 clear_item_discount');
+  perform pg_temp.expect_error(format('select pos_bill_clear_member(%L)', v_b), 'Remove the reward first.', 'R11 pos_bill_clear_member');
+  perform pg_temp.expect_error(format('select pos_bill_set_member(%L, %L)', v_b, '0129990099'), 'Remove the reward first.', 'R11 pos_bill_set_member');
+  perform pg_temp.expect_error(format('select merge_bills(%L, %L)', v_b, v_o),
+    'This item has a reward. Remove the reward first.', 'R11 merge_bills moves the rewarded line first');
+  perform pg_temp.expect_error(format('select checkout_items(%L, %L, %L, %L)', v_b,
+                                      jsonb_build_array(jsonb_build_object('itemId', v_t, 'qty', 1)), pg_temp.pay('card', 900), gen_random_uuid()),
+    'Remove the reward before splitting', 'R11 checkout_items');
+  -- part of a rewarded line moved to another bill
+  update order_items set qty = 2 where id = v_i;
+  perform pg_temp.expect_error(format('select pos_move_units(%L, %L)', jsonb_build_array(jsonb_build_object('itemId', v_i, 'qty', 1)), v_o),
+    'This item has a reward. Remove the reward first.', 'R11 part of a rewarded line moved');
+  -- other bills can still be merged into it
+  perform merge_bills(v_o, v_b);
+  perform pg_temp.check((select status from bills where id = v_o) = 'merged'
+                        and (select reward_redemption_id from order_items where id = v_i) = v_red
+                        and (select status from member_redemptions where id = v_red) = 'applied', 'R11 a bill merged into the rewarded one');
+  perform pg_temp.done('R11');
+end $$;
+
+-- ── R12. A bill with a part paid takes no reward ──
+do $$
+declare
+  v_b uuid;
+begin
+  perform pg_temp.member('L', '+60129990011', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'L');
+  insert into bill_parts(id, bill_id, branch_id, part_no, amount_sen, shift_id)
+  values (gen_random_uuid(), v_b, pg_temp.id('branch'), 1, 100, pg_temp.id('shift'));
+  perform pg_temp.expect_error(format('select pos_reward_apply(%L, %L, %L, %L)', v_b, pg_temp.id('any'),
+                                      array[pg_temp.item(v_b, 'latte')], pg_temp.code('L', 'any')),
+    'This bill has a part payment. Pay the rest first.', 'R12 pos_no_parts');
+  perform pg_temp.done('R12');
+end $$;
+
+-- ── R13. Codes sent to WhatsApp from the till ──
+do $$
+declare
+  v_b uuid; v_res jsonb; v_ids uuid[] := '{}'; i integer; v_k uuid;
+begin
+  perform pg_temp.member('J', '+60129990012', 200);
+  perform pg_temp.member('K', '+60129990013', 200);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.check(pos_reward_send(v_b, pg_temp.id('any')) = jsonb_build_object('ok', false, 'error', 'Add the member first.'), 'R13 no member');
+  perform pg_temp.attach(v_b, 'J');
+  for i in 1..3 loop
+    v_res := pos_reward_send(v_b, pg_temp.id('any'));
+    perform pg_temp.check((v_res->>'ok')::boolean and v_res->>'redemptionId' is not null, 'R13 send ' || i || ': ' || v_res::text);
+    v_ids := v_ids || (v_res->>'redemptionId')::uuid;
+  end loop;
+  perform pg_temp.check(pos_reward_send(v_b, pg_temp.id('any')) = jsonb_build_object('ok', false, 'error', 'Too many codes. Try again in a few minutes.'),
+                        'R13 the fourth in 15 minutes');
+  perform pg_temp.check((select array_agg(status order by created_at, id) from member_redemptions where id = any (v_ids)) is not null
+                        and (select count(*) from member_redemptions where id = any (v_ids) and status = 'pending') = 1
+                        and (select status from member_redemptions where id = v_ids[3]) = 'pending'
+                        and (select source = 'whatsapp' and code_hash is null from member_redemptions where id = v_ids[3]), 'R13 only the newest is pending, no code yet');
+  -- the Edge Function sets the code (service role)
+  v_res := member_redeem_code_set(v_ids[3], '123456', true);
+  perform pg_temp.check(v_res = jsonb_build_object('status', 'ok', 'phone', '+60129990012'), 'R13 code set: ' || v_res::text);
+  perform pg_temp.check((select code_hash = member_code_hash(pg_temp.id('J'), '123456') and dev_code = '123456'
+                                and code_expires_at = now() + interval '5 minutes' from member_redemptions where id = v_ids[3]), 'R13 the code is stored');
+  perform pg_temp.check(member_redeem_code_set(v_ids[3], '654321', true)->>'status' = 'gone', 'R13 a second set → gone');
+  perform pg_temp.check(member_redeem_code_set(v_ids[1], '654321', true)->>'status' = 'gone', 'R13 a cancelled one → gone');
+  -- the WhatsApp code applies like a sheet code
+  v_res := pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], '123456');
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 50), 'R13 apply a WhatsApp code: ' || v_res::text);
+  -- older than 2 minutes → gone; a void cancels; the daily cap
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'K');
+  v_k := (pos_reward_send(v_b, pg_temp.id('any'))->>'redemptionId')::uuid;
+  update member_redemptions set created_at = now() - interval '3 minutes' where id = v_k;
+  perform pg_temp.check(member_redeem_code_set(v_k, '111111', false)->>'status' = 'gone', 'R13 older than 2 minutes → gone');
+  v_k := (pos_reward_send(v_b, pg_temp.id('any'))->>'redemptionId')::uuid;
+  perform member_redeem_code_void(v_k);
+  perform pg_temp.check((select status from member_redemptions where id = v_k) = 'cancelled', 'R13 void cancels');
+  update member_settings set sms_daily_cap = 0 where id;
+  v_k := (pos_reward_send(v_b, pg_temp.id('any'))->>'redemptionId')::uuid;
+  perform pg_temp.check(member_redeem_code_set(v_k, '111111', false)->>'status' = 'cap', 'R13 the daily cap');
+  perform pg_temp.check((select code_hash is null from member_redemptions where id = v_k), 'R13 the cap stores no code');
+  update member_settings set sms_daily_cap = 300 where id;
+  -- no dev code where dev codes are not allowed
+  update member_settings set dev_codes_allowed = false where id;
+  perform pg_temp.check(member_redeem_code_set(v_k, '222222', true)->>'status' = 'ok'
+                        and (select dev_code is null from member_redemptions where id = v_k), 'R13 no dev code when not allowed');
+  update member_settings set dev_codes_allowed = true where id;
+  perform pg_temp.done('R13');
+end $$;
+
+-- ── R14. Rewards switched off: nothing new, removing still works ──
+do $$
+declare
+  v_b uuid; v_b2 uuid; v_red uuid; v_code text; v_res jsonb;
+begin
+  perform pg_temp.member('M', '+60129990014', 400);
+  perform pg_temp.act(pg_temp.id('dev'));
+  v_b := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b, 'M');
+  perform pg_temp.check((pg_temp.apply(v_b, 'any', array[pg_temp.item(v_b, 'latte')], pg_temp.code('M', 'any'))->>'ok')::boolean, 'R14 apply');
+  v_red := (select reward_redemption_id from order_items where id = pg_temp.item(v_b, 'latte'));
+  v_b2 := pg_temp.bill(null, array['latte']);
+  perform pg_temp.attach(v_b2, 'M');
+  v_code := pg_temp.code('M', 'any');
+  update member_settings set rewards_enabled = false where id;
+  perform pg_temp.check((member_rewards_list(pg_temp.tok('M'))->>'enabled')::boolean = false, 'R14 list enabled false');
+  perform pg_temp.check(member_redeem_start(pg_temp.tok('M'), pg_temp.id('any')) = jsonb_build_object('ok', false, 'reason', 'off'), 'R14 start off');
+  perform pg_temp.err(pg_temp.apply(v_b2, 'any', array[pg_temp.item(v_b2, 'latte')], v_code), 'Rewards are switched off.', 'R14 apply off');
+  perform pg_temp.check(pos_reward_send(v_b2, pg_temp.id('any')) = jsonb_build_object('ok', false, 'error', 'Rewards are switched off.'), 'R14 send off');
+  perform pg_temp.check((pos_bill_rewards(v_b)->>'enabled')::boolean = false, 'R14 pos_bill_rewards enabled false');
+  v_res := pos_reward_remove(v_b, v_red);
+  perform pg_temp.check(v_res = jsonb_build_object('ok', true, 'points', 400) and (select status from member_redemptions where id = v_red) = 'returned',
+                        'R14 remove still works: ' || v_res::text);
+  update member_settings set rewards_enabled = true where id;
+  perform pg_temp.done('R14');
+end $$;
+
+-- ── R15. Roles: the new tables stay shut; who may call what ──
+do $$
+declare
+  t      text;
+  v_errs text[] := '{}';
+  v_list jsonb;
+  v_dev  uuid := pg_temp.id('dev');
+  v_ma   uuid := pg_temp.id('A');
+  v_tok  text := pg_temp.tok('A');
+  v_guest constant text[] := array['member_rewards_list(text)', 'member_redeem_start(text,uuid)', 'member_redeem_cancel(text)'];
+  v_till  constant text[] := array['pos_bill_rewards(uuid)', 'pos_reward_send(uuid,uuid)', 'pos_reward_apply(uuid,uuid,uuid[],text)',
+                                   'pos_reward_remove(uuid,uuid)'];
+  v_svc   constant text[] := array['member_redeem_code_set(uuid,text,boolean)', 'member_redeem_code_void(uuid)'];
+  v_int   constant text[] := array['member_code_hash(uuid,text)', 'member_points_add_r(uuid,text,integer,uuid,text,uuid,uuid)',
+                                   'member_reward_return(uuid,uuid)', 'member_welcome(uuid)',
+                                   'member_slot_off(order_items,member_reward_slots)', 'member_birthday_due(members)', 'order_items_reward_guard()',
+                                   'order_items_reward_void()', 'bills_reward_guard()', 'bills_reward_void()'];
+begin
+  foreach t in array array['member_rewards', 'member_reward_slots', 'member_redemptions', 'member_legacy_phones'] loop
+    perform pg_temp.check((select relrowsecurity from pg_class where oid = t::regclass), 'R15 RLS on ' || t);
+    perform pg_temp.check(not exists (select 1 from pg_policies where tablename = t), 'R15 no policy on ' || t);
+    perform pg_temp.check(not has_table_privilege('anon', t, 'select') and not has_table_privilege('authenticated', t, 'select')
+                          and not has_table_privilege('anon', t, 'insert') and not has_table_privilege('authenticated', t, 'update'),
+                          'R15 no table rights on ' || t);
+  end loop;
+  foreach t in array v_guest loop
+    perform pg_temp.check(has_function_privilege('anon', t, 'execute') and has_function_privilege('authenticated', t, 'execute'), 'R15 guests run ' || t);
+  end loop;
+  foreach t in array v_till loop
+    perform pg_temp.check(not has_function_privilege('anon', t, 'execute') and has_function_privilege('authenticated', t, 'execute'), 'R15 tills run ' || t);
+  end loop;
+  foreach t in array v_svc loop
+    perform pg_temp.check(not has_function_privilege('anon', t, 'execute') and not has_function_privilege('authenticated', t, 'execute')
+                          and has_function_privilege('service_role', t, 'execute'), 'R15 service role only ' || t);
+  end loop;
+  foreach t in array v_int loop
+    perform pg_temp.check(not has_function_privilege('anon', t, 'execute') and not has_function_privilege('authenticated', t, 'execute'),
+                          'R15 internal ' || t);
+  end loop;
+  -- real callers: anon
+  set local role anon;
+  perform set_config('request.jwt.claims', '', true);
+  v_list := member_rewards_list(v_tok);
+  foreach t in array array['select 1 from member_rewards', 'select 1 from member_reward_slots', 'select 1 from member_redemptions',
+                           'select 1 from member_legacy_phones', 'select pos_bill_rewards(gen_random_uuid())',
+                           'select member_redeem_code_set(gen_random_uuid(), ''123456'', false)',
+                           'select member_reward_return(gen_random_uuid(), null)'] loop
+    begin
+      execute t;
+      v_errs := v_errs || ('anon ran: ' || t);
+    exception when insufficient_privilege then
+      null;
+    end;
+  end loop;
+  reset role;
+  perform pg_temp.check(v_list ? 'points', 'R15 anon runs member_rewards_list: ' || coalesce(v_list::text, 'null'));
+  -- real callers: authenticated (the till's claims)
+  set local role authenticated;
+  perform set_config('request.jwt.claims', json_build_object('sub', v_dev, 'role', 'authenticated')::text, true);
+  foreach t in array array['select 1 from member_rewards', 'select 1 from member_redemptions',
+                           'select member_redeem_code_set(gen_random_uuid(), ''123456'', false)',
+                           format('select member_points_add_r(%L, ''redeem'', -1, null, null, null, gen_random_uuid())', v_ma),
+                           'select member_reward_return(gen_random_uuid(), null)', 'select member_redeem_code_void(gen_random_uuid())'] loop
+    begin
+      execute t;
+      v_errs := v_errs || ('authenticated ran: ' || t);
+    exception when insufficient_privilege then
+      null;
+    end;
+  end loop;
+  reset role;
+  perform pg_temp.check(cardinality(v_errs) = 0, 'R15 ' || array_to_string(v_errs, '; '));
+  perform pg_temp.check(current_user not in ('anon', 'authenticated'), 'R15 the role is back');
+  perform pg_temp.done('R15');
+end $$;
+
+-- ── R16. Every function of this migration: security definer with its own search_path; the seed ──
+do $$
+declare
+  r   record;
+  v_n integer := 0;
+begin
+  for r in select p.oid::regprocedure::text as f, p.prosecdef,
+                  exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%') as has_path
+             from pg_proc p
+            where p.pronamespace = 'public'::regnamespace
+              and p.proname in ('member_code_hash', 'member_points_add_r', 'member_welcome', 'member_slot_off', 'pos_reward_apply',
+                                'member_reward_return', 'pos_reward_remove', 'member_redeem_start', 'member_redeem_cancel',
+                                'member_rewards_list', 'pos_bill_rewards', 'pos_reward_send', 'member_redeem_code_set',
+                                'member_redeem_code_void', 'order_items_reward_guard', 'order_items_reward_void',
+                                'bills_reward_guard', 'bills_reward_void', 'refunds_member_points', 'member_birthday_due') loop
+    v_n := v_n + 1;
+    perform pg_temp.check(r.prosecdef, 'R16 security definer: ' || r.f);
+    perform pg_temp.check(r.has_path, 'R16 search_path set: ' || r.f);
+  end loop;
+  perform pg_temp.check(v_n = 20, 'R16 the functions counted: ' || v_n);
+  perform pg_temp.check((select count(*) from pg_trigger where not tgisinternal and tgname in
+                          ('order_items_reward_guard', 'order_items_reward_void', 'bills_reward_guard_ins', 'bills_reward_guard_upd', 'bills_reward_void')) = 5,
+                        'R16 the five triggers');
+  -- the seed (switched off for this run by the FIXTURE)
+  perform pg_temp.check(exists (select 1 from member_rewards where name = 'RM 3 off a drink' and points_cost = 50)
+                        and exists (select 1 from member_rewards where name = 'Any drink' and points_cost = 150)
+                        and exists (select 1 from member_rewards w join member_reward_slots s on s.reward_id = w.id
+                                     where w.name = 'Drink + cake' and w.points_cost = 300 and s.slot_no = 2)
+                        and exists (select 1 from member_rewards where kind = 'birthday' and points_cost = 0), 'R16 the seeded rewards');
+  perform pg_temp.check((select not rewards_enabled from member_settings where id) is not null, 'R16 settings have the switch');
+  perform pg_temp.done('R16');
+end $$;
+
+-- ── R17. The shared bill vectors still pass unchanged (a copy of migration-2026-10-30-pos-discounts-verify.sql B) ──
+do $$
+declare
+  v_vectors jsonb := $vectors$
+[
+  {"name": "receipt #87846: dine-in, 10% service charge, 6% SST", "input": {"orderType": "dine_in", "tableId": "t-7", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 2400, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-b", "unitPriceSen": 2500, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-c", "unitPriceSen": 1800, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-d", "unitPriceSen": 1300, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 8000, "serviceChargeSen": 800, "sstSen": 480, "takeawayFeeSen": 0, "beforeRoundingSen": 9280, "roundingSen": 0, "totalSen": 9280, "sstGroups": [{"rateBp": 600, "baseSen": 8000, "amountSen": 480}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 8000, "amountSen": 800}], "grossSen": 8000, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2400}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2500}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1800}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1300}]}},
+  {"name": "takeaway: packaging fee per unit carries SST, no service charge, rounds 4399 up to 4400", "input": {"orderType": "takeaway", "tableId": null, "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-latte", "unitPriceSen": 1300, "qty": 2, "sstRateBp": 600, "takeawayFeeSen": 100, "voided": false}, {"productId": "p-cake", "unitPriceSen": 1250, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 100, "voided": false}]}, "expected": {"subtotalSen": 3850, "serviceChargeSen": 0, "sstSen": 249, "takeawayFeeSen": 300, "beforeRoundingSen": 4399, "roundingSen": 1, "totalSen": 4400, "sstGroups": [{"rateBp": 600, "baseSen": 4150, "amountSen": 249}], "serviceChargeGroups": [], "grossSen": 3850, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2600}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1250}]}},
+  {"name": "0% SST item pays service charge but no SST", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 2400, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-keychain", "unitPriceSen": 3500, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 5900, "serviceChargeSen": 590, "sstSen": 144, "takeawayFeeSen": 0, "beforeRoundingSen": 6634, "roundingSen": 1, "totalSen": 6635, "sstGroups": [{"rateBp": 600, "baseSen": 2400, "amountSen": 144}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 5900, "amountSen": 590}], "grossSen": 5900, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2400}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 3500}]}},
+  {"name": "rounding: 1001 sen -> 1000 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1001, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1001, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1001, "roundingSen": -1, "totalSen": 1000, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1001, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1001}]}},
+  {"name": "rounding: 1002 sen -> 1000 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1002, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1002, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1002, "roundingSen": -2, "totalSen": 1000, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1002, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1002}]}},
+  {"name": "rounding: 1003 sen -> 1005 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1003, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1003, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1003, "roundingSen": 2, "totalSen": 1005, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1003, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1003}]}},
+  {"name": "rounding: 1004 sen -> 1005 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1004, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1004, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1004, "roundingSen": 1, "totalSen": 1005, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1004, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1004}]}},
+  {"name": "rounding: 1005 sen -> 1005 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1005, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1005, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1005, "roundingSen": 0, "totalSen": 1005, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1005, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1005}]}},
+  {"name": "rounding: 1006 sen -> 1005 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1006, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1006, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1006, "roundingSen": -1, "totalSen": 1005, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1006, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1006}]}},
+  {"name": "rounding: 1007 sen -> 1005 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1007, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1007, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1007, "roundingSen": -2, "totalSen": 1005, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1007, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1007}]}},
+  {"name": "rounding: 1008 sen -> 1010 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1008, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1008, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1008, "roundingSen": 2, "totalSen": 1010, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1008, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1008}]}},
+  {"name": "rounding: 1009 sen -> 1010 sen", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1009, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1009, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1009, "roundingSen": 1, "totalSen": 1010, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1009, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1009}]}},
+  {"name": "rounding off: 1003 sen stays 1003", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "none", "rules": [], "lines": [{"productId": "p-x", "unitPriceSen": 1003, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1003, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1003, "roundingSen": 0, "totalSen": 1003, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 1003, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1003}]}},
+  {"name": "voided line is excluded", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 2400, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": true}, {"productId": "p-b", "unitPriceSen": 1300, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1300, "serviceChargeSen": 130, "sstSen": 78, "takeawayFeeSen": 0, "beforeRoundingSen": 1508, "roundingSen": 2, "totalSen": 1510, "sstGroups": [{"rateBp": 600, "baseSen": 1300, "amountSen": 78}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 1300, "amountSen": 130}], "grossSen": 1300, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1300}]}},
+  {"name": "service-charge rules: table rule matches first on the VIP table", "input": {"orderType": "dine_in", "tableId": "t-vip", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": ["t-vip"], "productIds": null}, {"rateBp": 500, "orderTypes": ["dine_in"], "tableIds": null, "productIds": ["p-cake"]}], "lines": [{"productId": "p-latte", "unitPriceSen": 1300, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-cake", "unitPriceSen": 1500, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 2800, "serviceChargeSen": 280, "sstSen": 168, "takeawayFeeSen": 0, "beforeRoundingSen": 3248, "roundingSen": 2, "totalSen": 3250, "sstGroups": [{"rateBp": 600, "baseSen": 2800, "amountSen": 168}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 2800, "amountSen": 280}], "grossSen": 2800, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1300}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1500}]}},
+  {"name": "service-charge rules: elsewhere only the cake rule matches", "input": {"orderType": "dine_in", "tableId": "t-2", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": ["t-vip"], "productIds": null}, {"rateBp": 500, "orderTypes": ["dine_in"], "tableIds": null, "productIds": ["p-cake"]}], "lines": [{"productId": "p-latte", "unitPriceSen": 1300, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-cake", "unitPriceSen": 1500, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 2800, "serviceChargeSen": 75, "sstSen": 168, "takeawayFeeSen": 0, "beforeRoundingSen": 3043, "roundingSen": 2, "totalSen": 3045, "sstGroups": [{"rateBp": 600, "baseSen": 2800, "amountSen": 168}], "serviceChargeGroups": [{"rateBp": 500, "baseSen": 1500, "amountSen": 75}], "grossSen": 2800, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1300}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1500}]}},
+  {"name": "SST per rate group, not per line: 2 x 11.55 at 6% is 1.39 (per line would be 1.38)", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 1155, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-b", "unitPriceSen": 1155, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-c", "unitPriceSen": 990, "qty": 1, "sstRateBp": 800, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 3300, "serviceChargeSen": 330, "sstSen": 218, "takeawayFeeSen": 0, "beforeRoundingSen": 3848, "roundingSen": 2, "totalSen": 3850, "sstGroups": [{"rateBp": 600, "baseSen": 2310, "amountSen": 139}, {"rateBp": 800, "baseSen": 990, "amountSen": 79}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 3300, "amountSen": 330}], "grossSen": 3300, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1155}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1155}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 990}]}},
+  {"name": "half a sen rounds up: 24.75 x 6% = 1.485 -> 1.49", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-a", "unitPriceSen": 2475, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 2475, "serviceChargeSen": 0, "sstSen": 149, "takeawayFeeSen": 0, "beforeRoundingSen": 2624, "roundingSen": 1, "totalSen": 2625, "sstGroups": [{"rateBp": 600, "baseSen": 2475, "amountSen": 149}], "serviceChargeGroups": [], "grossSen": 2475, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2475}]}},
+  {"name": "branch not SST-registered: no SST", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": false, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 2400, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 2400, "serviceChargeSen": 240, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 2640, "roundingSen": 0, "totalSen": 2640, "sstGroups": [], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 2400, "amountSen": 240}], "grossSen": 2400, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2400}]}},
+  {"name": "takeaway rule: service charge on the item only, SST on item + fee", "input": {"orderType": "takeaway", "tableId": null, "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in", "takeaway"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 1000, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 100, "voided": false}]}, "expected": {"subtotalSen": 1000, "serviceChargeSen": 100, "sstSen": 66, "takeawayFeeSen": 100, "beforeRoundingSen": 1266, "roundingSen": -1, "totalSen": 1265, "sstGroups": [{"rateBp": 600, "baseSen": 1100, "amountSen": 66}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 1000, "amountSen": 100}], "grossSen": 1000, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1000}]}},
+  {"name": "takeaway: the fee of a 0% SST item is untaxed", "input": {"orderType": "takeaway", "tableId": null, "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 1000, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 100, "voided": false}, {"productId": "p-keychain", "unitPriceSen": 2000, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 50, "voided": false}]}, "expected": {"subtotalSen": 3000, "serviceChargeSen": 0, "sstSen": 66, "takeawayFeeSen": 150, "beforeRoundingSen": 3216, "roundingSen": -1, "totalSen": 3215, "sstGroups": [{"rateBp": 600, "baseSen": 1100, "amountSen": 66}], "serviceChargeGroups": [], "grossSen": 3000, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1000}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2000}]}},
+  {"name": "packaging fee is ignored on a dine-in bill", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"productId": "p-a", "unitPriceSen": 1000, "qty": 2, "sstRateBp": 0, "takeawayFeeSen": 100, "voided": false}]}, "expected": {"subtotalSen": 2000, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 2000, "roundingSen": 0, "totalSen": 2000, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 2000, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2000}]}},
+  {"name": "merge: a takeaway merged into table t-1 keeps its packaging fee, the fee's SST and its own service-charge rule", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in", "takeaway"], "tableIds": ["t-1"], "productIds": null}, {"rateBp": 500, "orderTypes": ["takeaway"], "tableIds": null, "productIds": null}], "lines": [{"productId": "p-a", "unitPriceSen": 1200, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"productId": "p-b", "unitPriceSen": 1000, "qty": 2, "sstRateBp": 600, "takeawayFeeSen": 100, "voided": false, "orderType": "takeaway"}, {"productId": "p-c", "unitPriceSen": 500, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 50, "voided": false, "orderType": "takeaway"}]}, "expected": {"subtotalSen": 3700, "serviceChargeSen": 245, "sstSen": 204, "takeawayFeeSen": 250, "beforeRoundingSen": 4399, "roundingSen": 1, "totalSen": 4400, "sstGroups": [{"rateBp": 600, "baseSen": 3400, "amountSen": 204}], "serviceChargeGroups": [{"rateBp": 500, "baseSen": 2500, "amountSen": 125}, {"rateBp": 1000, "baseSen": 1200, "amountSen": 120}], "grossSen": 3700, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1200}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2000}, {"id": null, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 500}]}},
+  {"name": "staff meal: a 50% catalog discount halves each line before service charge and SST", "input": {"orderType": "dine_in", "tableId": "t-1", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 4300, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false, "catalogDiscountBp": 5000}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 1300, "qty": 2, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false, "catalogDiscountBp": 5000}]}, "expected": {"subtotalSen": 3450, "serviceChargeSen": 345, "sstSen": 207, "takeawayFeeSen": 0, "beforeRoundingSen": 4002, "roundingSen": -2, "totalSen": 4000, "sstGroups": [{"rateBp": 600, "baseSen": 3450, "amountSen": 207}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 3450, "amountSen": 345}], "grossSen": 6900, "catalogDiscountSen": 3450, "itemDiscountSen": 0, "billDiscountSen": 0, "lines": [{"id": "i-1", "catalogDiscountSen": 2150, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 2150}, {"id": "i-2", "catalogDiscountSen": 1300, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1300}]}},
+  {"name": "item amount and item percent, then a 10% bill discount shared pro rata", "input": {"orderType": "dine_in", "tableId": "t-2", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 2000, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false, "discount": {"kind": "amount", "value": 500}}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 1500, "qty": 2, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false, "discount": {"kind": "percent", "value": 1000}}, {"id": "i-3", "productId": "p-i-3", "unitPriceSen": 800, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}], "billDiscount": {"kind": "percent", "value": 1000}}, "expected": {"subtotalSen": 5000, "serviceChargeSen": 450, "sstSen": 270, "takeawayFeeSen": 0, "beforeRoundingSen": 5220, "roundingSen": 0, "totalSen": 5220, "sstGroups": [{"rateBp": 600, "baseSen": 4500, "amountSen": 270}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 4500, "amountSen": 450}], "grossSen": 5800, "catalogDiscountSen": 0, "itemDiscountSen": 800, "billDiscountSen": 500, "lines": [{"id": "i-1", "catalogDiscountSen": 0, "itemDiscountSen": 500, "billShareSen": 150, "netSen": 1350}, {"id": "i-2", "catalogDiscountSen": 0, "itemDiscountSen": 300, "billShareSen": 270, "netSen": 2430}, {"id": "i-3", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 80, "netSen": 720}]}},
+  {"name": "a bill discount over two SST rates: each rate is taxed on its shared-down base", "input": {"orderType": "takeaway", "tableId": null, "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 3000, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 1000, "qty": 1, "sstRateBp": 800, "takeawayFeeSen": 0, "voided": false}, {"id": "i-3", "productId": "p-i-3", "unitPriceSen": 500, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}], "billDiscount": {"kind": "amount", "value": 1000}}, "expected": {"subtotalSen": 4500, "serviceChargeSen": 0, "sstSen": 202, "takeawayFeeSen": 0, "beforeRoundingSen": 3702, "roundingSen": -2, "totalSen": 3700, "sstGroups": [{"rateBp": 600, "baseSen": 2333, "amountSen": 140}, {"rateBp": 800, "baseSen": 778, "amountSen": 62}], "serviceChargeGroups": [], "grossSen": 4500, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 1000, "lines": [{"id": "i-1", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 667, "netSen": 2333}, {"id": "i-2", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 222, "netSen": 778}, {"id": "i-3", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 111, "netSen": 389}]}},
+  {"name": "an amount bill discount is capped at what is left after an item is voided", "input": {"orderType": "dine_in", "tableId": "t-3", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 1000, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": true}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 600, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}], "billDiscount": {"kind": "amount", "value": 1000}}, "expected": {"subtotalSen": 600, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 0, "roundingSen": 0, "totalSen": 0, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 600, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 600, "lines": [{"id": "i-2", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 600, "netSen": 0}]}},
+  {"name": "an item amount discount larger than the line stops at the line", "input": {"orderType": "dine_in", "tableId": "t-4", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 900, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false, "discount": {"kind": "amount", "value": 1500}}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 1100, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false}]}, "expected": {"subtotalSen": 1100, "serviceChargeSen": 0, "sstSen": 66, "takeawayFeeSen": 0, "beforeRoundingSen": 1166, "roundingSen": -1, "totalSen": 1165, "sstGroups": [{"rateBp": 600, "baseSen": 1100, "amountSen": 66}], "serviceChargeGroups": [], "grossSen": 2000, "catalogDiscountSen": 0, "itemDiscountSen": 900, "billDiscountSen": 0, "lines": [{"id": "i-1", "catalogDiscountSen": 0, "itemDiscountSen": 900, "billShareSen": 0, "netSen": 0}, {"id": "i-2", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1100}]}},
+  {"name": "takeaway: the packaging fee is never discounted", "input": {"orderType": "takeaway", "tableId": null, "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 500, "orderTypes": ["takeaway"], "tableIds": null, "productIds": null}], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 1300, "qty": 2, "sstRateBp": 600, "takeawayFeeSen": 100, "voided": false}], "billDiscount": {"kind": "percent", "value": 5000}}, "expected": {"subtotalSen": 2600, "serviceChargeSen": 65, "sstSen": 90, "takeawayFeeSen": 200, "beforeRoundingSen": 1655, "roundingSen": 0, "totalSen": 1655, "sstGroups": [{"rateBp": 600, "baseSen": 1500, "amountSen": 90}], "serviceChargeGroups": [{"rateBp": 500, "baseSen": 1300, "amountSen": 65}], "grossSen": 2600, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 1300, "lines": [{"id": "i-1", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 1300, "netSen": 1300}]}},
+  {"name": "leftover sen of a bill discount: a tie goes to the earlier line", "input": {"orderType": "dine_in", "tableId": "t-5", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 100, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 100, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}, {"id": "i-3", "productId": "p-i-3", "unitPriceSen": 100, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}], "billDiscount": {"kind": "amount", "value": 100}}, "expected": {"subtotalSen": 300, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 200, "roundingSen": 0, "totalSen": 200, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 300, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 100, "lines": [{"id": "i-1", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 34, "netSen": 66}, {"id": "i-2", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 33, "netSen": 67}, {"id": "i-3", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 33, "netSen": 67}]}},
+  {"name": "leftover sen on a tiny bill: the largest line runs out of room and the next takes the rest", "input": {"orderType": "dine_in", "tableId": "t-6", "sstRegistered": true, "cashRounding": "none", "rules": [], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 1, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 1, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}, {"id": "i-3", "productId": "p-i-3", "unitPriceSen": 1, "qty": 1, "sstRateBp": 0, "takeawayFeeSen": 0, "voided": false}], "billDiscount": {"kind": "amount", "value": 2}}, "expected": {"subtotalSen": 3, "serviceChargeSen": 0, "sstSen": 0, "takeawayFeeSen": 0, "beforeRoundingSen": 1, "roundingSen": 0, "totalSen": 1, "sstGroups": [], "serviceChargeGroups": [], "grossSen": 3, "catalogDiscountSen": 0, "itemDiscountSen": 0, "billDiscountSen": 2, "lines": [{"id": "i-1", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 1, "netSen": 0}, {"id": "i-2", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 1, "netSen": 0}, {"id": "i-3", "catalogDiscountSen": 0, "itemDiscountSen": 0, "billShareSen": 0, "netSen": 1}]}},
+  {"name": "staff meal 50%, a 10% item discount and an amount bill discount, rounded up", "input": {"orderType": "dine_in", "tableId": "t-7", "sstRegistered": true, "cashRounding": "nearest_5_sen", "rules": [{"rateBp": 1000, "orderTypes": ["dine_in"], "tableIds": null, "productIds": null}], "lines": [{"id": "i-1", "productId": "p-i-1", "unitPriceSen": 2500, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false, "catalogDiscountBp": 5000, "discount": {"kind": "percent", "value": 1000}}, {"id": "i-2", "productId": "p-i-2", "unitPriceSen": 1890, "qty": 1, "sstRateBp": 600, "takeawayFeeSen": 0, "voided": false, "catalogDiscountBp": 5000}], "billDiscount": {"kind": "amount", "value": 300}}, "expected": {"subtotalSen": 2070, "serviceChargeSen": 177, "sstSen": 106, "takeawayFeeSen": 0, "beforeRoundingSen": 2053, "roundingSen": 2, "totalSen": 2055, "sstGroups": [{"rateBp": 600, "baseSen": 1770, "amountSen": 106}], "serviceChargeGroups": [{"rateBp": 1000, "baseSen": 1770, "amountSen": 177}], "grossSen": 4390, "catalogDiscountSen": 2195, "itemDiscountSen": 125, "billDiscountSen": 300, "lines": [{"id": "i-1", "catalogDiscountSen": 1250, "itemDiscountSen": 125, "billShareSen": 164, "netSen": 961}, {"id": "i-2", "catalogDiscountSen": 945, "itemDiscountSen": 0, "billShareSen": 136, "netSen": 809}]}}
+]
+$vectors$;
+  r record;
+begin
+  if jsonb_array_length(v_vectors) <> 32 then raise exception 'FAIL vectors: expected 32, got %', jsonb_array_length(v_vectors); end if;
+  for r in select v from jsonb_array_elements(v_vectors) v loop
+    if pos_compute_bill(r.v->'input') <> r.v->'expected' then
+      raise exception 'FAIL vector "%": got %', r.v->>'name', pos_compute_bill(r.v->'input');
+    end if;
+  end loop;
+  perform pg_temp.done('R17');
+end $$;
+
+-- ── R18. The guest functions: the list, starting and cancelling a code, the birthday state ──
+do $$
+declare
+  v_list jsonb;
+  v_bday uuid := (select id from member_rewards where kind = 'birthday');
+  v_month integer := extract(month from now() at time zone 'Asia/Kuala_Lumpur');
+begin
+  perform set_config('request.jwt.claims', '', true);
+  perform pg_temp.member('N', '+60129990015', 120);
+  v_list := member_rewards_list(pg_temp.tok('N'));
+  perform pg_temp.check((v_list->>'enabled')::boolean and (v_list->>'points')::integer = 120, 'R18 list head: ' || v_list::text);
+  perform pg_temp.check(v_list->'rewards' = jsonb_build_array(
+      jsonb_build_object('id', pg_temp.id('any'), 'name', 'VR Any drink', 'kind', 'points', 'pointsCost', 150, 'ready', false, 'missing', 30,
+                         'slots', jsonb_build_array(jsonb_build_object('slotNo', 1, 'label', 'Drink', 'capSen', 1800))),
+      jsonb_build_object('id', pg_temp.id('combo'), 'name', 'VR Drink + cake', 'kind', 'points', 'pointsCost', 300, 'ready', false, 'missing', 180,
+                         'slots', jsonb_build_array(jsonb_build_object('slotNo', 1, 'label', 'Drink', 'capSen', 1800),
+                                                    jsonb_build_object('slotNo', 2, 'label', 'Cake', 'capSen', 1800)))),
+    'R18 list rewards: ' || (v_list->'rewards')::text);
+  perform pg_temp.check(v_list->'birthday' = jsonb_build_object('set', false, 'day', null, 'month', null, 'due', false, 'used', false),
+                        'R18 birthday not set: ' || (v_list->'birthday')::text);
+  perform pg_temp.check(v_list->'next' = jsonb_build_object('name', 'VR Any drink', 'missing', 30), 'R18 next: ' || (v_list->'next')::text);
+  -- starting refused
+  perform pg_temp.check(member_redeem_start(pg_temp.tok('N'), pg_temp.id('any')) = jsonb_build_object('ok', false, 'reason', 'not_enough'), 'R18 not_enough');
+  perform pg_temp.check(member_redeem_start(pg_temp.tok('N'), gen_random_uuid()) = jsonb_build_object('ok', false, 'reason', 'unknown_reward'), 'R18 unknown reward');
+  perform pg_temp.check(member_redeem_start(pg_temp.tok('N'), (select id from member_rewards where name = 'Any drink' and not is_active limit 1))
+                          = jsonb_build_object('ok', false, 'reason', 'unknown_reward'), 'R18 a switched-off reward');
+  perform pg_temp.check(not exists (select 1 from member_redemptions where member_id = pg_temp.id('N')), 'R18 refused starts store nothing');
+  -- the birthday dessert: not due without a birthday; due in the birthday month; not when set in that month this year
+  update member_rewards set is_active = true where id = v_bday;
+  perform pg_temp.check(member_redeem_start(pg_temp.tok('N'), v_bday) = jsonb_build_object('ok', false, 'reason', 'not_due'), 'R18 birthday not set → not_due');
+  update members set birthday_day = 1, birthday_month = v_month, birthday_set_at = now() - interval '2 years' where id = pg_temp.id('N');
+  v_list := member_rewards_list(pg_temp.tok('N'));
+  perform pg_temp.check(v_list->'birthday' = jsonb_build_object('set', true, 'day', 1, 'month', v_month, 'due', true, 'used', false)
+                        and v_list->'rewards'->0->>'kind' = 'birthday' and (v_list->'rewards'->0->>'ready')::boolean,
+                        'R18 birthday due: ' || v_list::text);
+  perform pg_temp.check((member_redeem_start(pg_temp.tok('N'), v_bday)->>'ok')::boolean, 'R18 birthday code');
+  update members set birthday_set_at = now() where id = pg_temp.id('N');
+  v_list := member_rewards_list(pg_temp.tok('N'));
+  perform pg_temp.check((v_list->'birthday'->>'due')::boolean = false
+                        and not exists (select 1 from jsonb_array_elements(v_list->'rewards') r where r->>'kind' = 'birthday'),
+                        'R18 a birthday set in its own month waits a year: ' || v_list::text);
+  perform pg_temp.check(member_redeem_start(pg_temp.tok('N'), v_bday) = jsonb_build_object('ok', false, 'reason', 'not_due'), 'R18 not_due this year');
+  update member_rewards set is_active = false where id = v_bday;
+  -- cancel: the pending code goes
+  perform pg_temp.member('O', '+60129990016', 400);
+  perform pg_temp.code('O', 'any');
+  perform member_redeem_cancel(pg_temp.tok('O'));
+  perform pg_temp.check(not exists (select 1 from member_redemptions where member_id = pg_temp.id('O') and status = 'pending')
+                        and exists (select 1 from member_redemptions where member_id = pg_temp.id('O') and status = 'cancelled'), 'R18 cancel');
+  perform pg_temp.check(pg_temp.bal('O') = 400, 'R18 no points move on a code or a cancel');
+  -- every reward affordable → no next
+  v_list := member_rewards_list(pg_temp.tok('O'));
+  perform pg_temp.check(v_list->'next' = 'null'::jsonb and (v_list->'rewards'->1->>'ready')::boolean, 'R18 nothing next: ' || v_list::text);
+  -- a dead token
+  perform pg_temp.check(member_rewards_list('no-such-token-0000') is null and member_redeem_start('no-such-token-0000', pg_temp.id('any')) is null,
+                        'R18 a dead token → null');
+  perform member_redeem_cancel('no-such-token-0000');
+  perform pg_temp.done('R18');
+end $$;
+
+-- every section ran (an error a client skipped over would leave one out)
+do $$
+declare
+  v_n integer := (select count(*) from pg_temp.sections);
+begin
+  if v_n <> 19 then
+    raise exception 'FAIL: % of 19 sections ran (%)', v_n, (select string_agg(name, ', ' order by name) from pg_temp.sections);
+  end if;
+end $$;
+
+rollback;
+select 'VERIFY OK' as result;

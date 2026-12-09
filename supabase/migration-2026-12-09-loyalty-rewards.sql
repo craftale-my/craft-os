@@ -1,0 +1,718 @@
+-- Craft Rewards (docs/superpowers/specs/2026-12-09-loyalty-rewards-design.md), part 1: rewards, the member's
+-- code, applying a reward to a bill, giving it back, and the guards around a rewarded bill.
+-- Run on craft-os-dev after migration-2026-11-23-members-pos.sql. Safe to re-run. Self-check:
+-- migration-2026-12-09-loyalty-rewards-verify.sql.
+--   1 tables: member_rewards, member_reward_slots, member_redemptions, member_legacy_phones; new columns on
+--     order_items, member_points, members, member_settings; the ledger and item-discount checks; the seed
+--   2 helpers (not callable by clients): code hash, ledger writer with a redemption, welcome stub (Task 2),
+--     what a line can take from a slot, the birthday test
+--   3 pos_reward_apply (the till), member_reward_return (the one way back), pos_reward_remove
+--   4 guest RPCs (anon): member_rewards_list, member_redeem_start, member_redeem_cancel
+--   5 till RPCs: pos_bill_rewards, pos_reward_send; Edge Function only: member_redeem_code_set / _void
+--   6 triggers: guards on a rewarded line and bill, returns on a voided line or bill; refunds_member_points
+--     re-created so the bill's net counts its earn and refund rows only (a redeem row carries the bill id)
+-- Every DELETE / UPDATE has a WHERE: Supabase's API role runs pg-safeupdate.
+do $$ begin
+  if to_regclass('public.member_points') is null then
+    raise exception 'STOP: run migration-2026-11-23-members.sql first';
+  end if;
+  if to_regprocedure('public.pos_no_parts(uuid)') is null then
+    raise exception 'STOP: run migration-2026-11-17-pos-bill-parts.sql first';
+  end if;
+end $$;
+
+-- ── 1 tables ──────────────────────────────────────────────────────────────────
+create table if not exists member_rewards (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null check (length(btrim(name)) between 1 and 40),
+  kind        text not null default 'points' check (kind in ('points', 'birthday')),
+  points_cost integer not null check (points_cost >= 0),
+  sort_order  integer not null default 0,
+  is_active   boolean not null default true,
+  created_at  timestamptz not null default now(),
+  constraint member_rewards_cost check ((kind = 'birthday' and points_cost = 0) or (kind = 'points' and points_cost > 0))
+);
+create unique index if not exists member_rewards_one_birthday on member_rewards(kind) where kind = 'birthday';
+
+create table if not exists member_reward_slots (
+  reward_id    uuid not null references member_rewards(id) on delete cascade,
+  slot_no      integer not null check (slot_no in (1, 2)),
+  label        text not null check (length(btrim(label)) between 1 and 30),
+  cap_sen      integer not null check (cap_sen > 0),
+  category_ids uuid[] not null check (cardinality(category_ids) > 0),
+  primary key (reward_id, slot_no)
+);
+
+create table if not exists member_redemptions (
+  id              uuid primary key default gen_random_uuid(),
+  member_id       uuid not null references members(id),
+  reward_id       uuid not null references member_rewards(id),
+  reward_name     text not null,                       -- copied when created
+  points_cost     integer not null check (points_cost >= 0),   -- copied when created
+  status          text not null default 'pending'
+                  check (status in ('pending', 'applied', 'returned', 'cancelled', 'expired')),
+  source          text not null check (source in ('sheet', 'whatsapp')),
+  code_hash       text check (code_hash ~ '^[0-9a-f]{64}$'),   -- member_code_hash(member, code); null until a WhatsApp code is set
+  code_expires_at timestamptz,
+  attempts        integer not null default 0,
+  dev_code        text,                                 -- dev 'log' mode only (member_settings.dev_codes_allowed)
+  bill_id         uuid references bills(id),            -- set when applied
+  branch_id       uuid,
+  applied_by      uuid,
+  applied_at      timestamptz,
+  returned_by     uuid,
+  returned_at     timestamptz,
+  birthday_year   integer,                              -- the birthday dessert: the calendar year it was used for
+  created_at      timestamptz not null default now()
+);
+create index if not exists member_redemptions_member on member_redemptions(member_id, created_at desc);
+create index if not exists member_redemptions_bill on member_redemptions(bill_id) where bill_id is not null;
+create unique index if not exists member_redemptions_birthday_once
+  on member_redemptions(member_id, birthday_year) where status = 'applied' and birthday_year is not null;
+
+-- the returning-member list (a Feedme member export, loaded by the owner): a bigger welcome bonus (Task 2)
+create table if not exists member_legacy_phones (
+  phone    text primary key check (phone ~ '^\+601(1[0-9]{8}|[02-9][0-9]{7})$'),
+  added_at timestamptz not null default now()
+);
+
+do $$ declare t text; begin
+  foreach t in array array['member_rewards','member_reward_slots','member_redemptions','member_legacy_phones'] loop
+    execute format('alter table %I enable row level security', t);       -- no policies: functions only
+    execute format('revoke all on %I from public, anon, authenticated', t);
+  end loop;
+end $$;
+
+alter table order_items   add column if not exists reward_redemption_id uuid references member_redemptions(id);
+create index if not exists order_items_reward_redemption on order_items(reward_redemption_id) where reward_redemption_id is not null;
+alter table member_points add column if not exists redemption_id uuid references member_redemptions(id);
+alter table members add column if not exists birthday_month  integer check (birthday_month between 1 and 12);
+alter table members add column if not exists birthday_day    integer check (birthday_day between 1 and 31);
+alter table members add column if not exists birthday_set_at timestamptz;
+alter table members add column if not exists welcome_at      timestamptz;
+alter table member_settings add column if not exists rewards_enabled  boolean not null default false;
+alter table member_settings add column if not exists welcome_points   integer not null default 30  check (welcome_points between 0 and 10000);
+alter table member_settings add column if not exists returning_points integer not null default 50  check (returning_points between 0 and 10000);
+alter table member_settings add column if not exists expiry_months    integer not null default 12  check (expiry_months between 0 and 120);
+
+-- the ledger's kinds and shapes (the members migration named its inline kind check member_points_kind_check);
+-- replaced only while they still lack the new kinds, so a re-run does not re-check the whole ledger
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'member_points'::regclass and conname = 'member_points_kind_check'
+                    and pg_get_constraintdef(oid) like '%redeem_return%') then
+    alter table member_points drop constraint if exists member_points_kind_check;
+    alter table member_points add constraint member_points_kind_check
+      check (kind in ('earn', 'refund', 'adjust', 'bonus', 'redeem', 'redeem_return', 'expire'));
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'member_points'::regclass and conname = 'member_points_shape'
+                    and pg_get_constraintdef(oid) like '%redeem_return%') then
+    alter table member_points drop constraint if exists member_points_shape;
+    alter table member_points add constraint member_points_shape check (
+      (kind = 'earn'   and bill_id is not null and points > 0 and rate is not null) or
+      (kind = 'refund' and bill_id is not null and refund_id is not null and points < 0) or
+      (kind = 'adjust' and bill_id is null and reason is not null and staff_id is not null) or
+      (kind = 'bonus'  and points > 0 and reason in ('welcome', 'returning')) or
+      (kind = 'redeem' and points < 0 and redemption_id is not null) or
+      (kind = 'redeem_return' and points > 0 and redemption_id is not null) or
+      (kind = 'expire' and points < 0));
+  end if;
+end $$;
+create unique index if not exists member_points_one_redeem on member_points(redemption_id) where kind = 'redeem';
+create unique index if not exists member_points_one_return on member_points(redemption_id) where kind = 'redeem_return';
+
+-- A reward's discount has no supervisor: approved_by may be null only with reward_redemption_id (kind 'amount',
+-- discount_by and discount_at still required). The middle branch is the live definition's second branch
+-- (migration-2026-10-30-pos-discounts.sql), unchanged. Replaced once.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'order_items'::regclass and conname = 'order_items_discount_check'
+                    and pg_get_constraintdef(oid) like '%reward_redemption_id%') then
+    alter table order_items drop constraint if exists order_items_discount_check;
+    alter table order_items add constraint order_items_discount_check check (
+         (discount_kind is null and discount_value is null and discount_reason is null
+          and discount_approved_by is null and discount_by is null and discount_at is null
+          and reward_redemption_id is null)
+      or (reward_redemption_id is null
+          and discount_approved_by is not null and discount_by is not null and discount_at is not null
+          and ((discount_kind = 'amount' and discount_value > 0)
+               or (discount_kind = 'percent' and (discount_value >= 100 and discount_value <= 10000) and (discount_value % 100) = 0)))
+      or (reward_redemption_id is not null and discount_kind = 'amount' and discount_value > 0
+          and discount_approved_by is null and discount_by is not null and discount_at is not null));
+  end if;
+end $$;
+
+-- the seed (only when the table is empty): drinks = every active category of kind 'drink', cakes = DESSERT and French Tart
+do $$
+declare
+  v_drinks uuid[] := (select array_agg(id) from menu_categories where kind = 'drink' and is_active);
+  v_cakes  uuid[] := (select array_agg(id) from menu_categories where name in ('DESSERT', 'French Tart') and is_active);
+  v_id uuid;
+begin
+  if exists (select 1 from member_rewards) or v_drinks is null or v_cakes is null then return; end if;
+  insert into member_rewards(name, points_cost, sort_order) values ('RM 3 off a drink', 50, 1) returning id into v_id;
+  insert into member_reward_slots values (v_id, 1, 'Drink', 300, v_drinks);
+  insert into member_rewards(name, points_cost, sort_order) values ('Any drink', 150, 2) returning id into v_id;
+  insert into member_reward_slots values (v_id, 1, 'Drink', 1800, v_drinks);
+  insert into member_rewards(name, points_cost, sort_order) values ('Drink + cake', 300, 3) returning id into v_id;
+  insert into member_reward_slots values (v_id, 1, 'Drink', 1800, v_drinks), (v_id, 2, 'Cake', 1800, v_cakes);
+  insert into member_rewards(name, kind, points_cost, sort_order) values ('Birthday dessert', 'birthday', 0, 0) returning id into v_id;
+  insert into member_reward_slots values (v_id, 1, 'Dessert', 1800, v_cakes);
+end $$;
+
+-- ── 2 helpers ─────────────────────────────────────────────────────────────────
+-- A code is stored hashed with its member: six digits need not be unique across members.
+create or replace function member_code_hash(p_member_id uuid, p_code text) returns text
+language sql immutable security definer set search_path = public, pg_temp as $$
+  select encode(extensions.digest(p_member_id::text || ':' || p_code, 'sha256'), 'hex')
+$$;
+revoke all on function member_code_hash(uuid, text) from public, anon, authenticated;
+
+-- the ledger writer for rows that carry a redemption (member_points_add keeps its 8 parameters)
+create or replace function member_points_add_r(p_member_id uuid, p_kind text, p_points integer, p_bill_id uuid,
+                                               p_reason text, p_staff_id uuid, p_redemption_id uuid) returns integer
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_bal integer;
+begin
+  update members set points = points + p_points where id = p_member_id returning points into v_bal;
+  insert into member_points(member_id, kind, points, bill_id, reason, staff_id, redemption_id)
+  values (p_member_id, p_kind, p_points, p_bill_id, p_reason, p_staff_id, p_redemption_id);
+  return v_bal;
+end $$;
+revoke all on function member_points_add_r(uuid, text, integer, uuid, text, uuid, uuid) from public, anon, authenticated;
+
+-- Task 2 replaces the body; apply calls it for a WhatsApp code
+create or replace function member_welcome(p_member_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$ begin return; end $$;
+revoke all on function member_welcome(uuid) from public, anon, authenticated;
+
+-- what one unit of a line can take from a slot: 0 = not eligible
+create or replace function member_slot_off(p_item order_items, p_slot member_reward_slots) returns integer
+language sql stable security definer set search_path = public, pg_temp as $$
+  select case
+    when p_item.voided_at is not null or p_item.discount_kind is not null
+      or coalesce(p_item.catalog_discount_bp, 0) > 0 or p_item.reward_redemption_id is not null then 0
+    when not exists (select 1 from menu_products p where p.id = p_item.product_id
+                        and p.category_id = any (p_slot.category_ids)) then 0
+    else least(p_slot.cap_sen, p_item.unit_price_sen) end
+$$;
+revoke all on function member_slot_off(order_items, member_reward_slots) from public, anon, authenticated;
+
+-- The birthday dessert is due through the birthday month (Malaysia time), except in the year the birthday was
+-- entered during its own month. Whether it was used this year is asked separately.
+create or replace function member_birthday_due(p_member members) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select coalesce(p_member.birthday_month = extract(month from now() at time zone 'Asia/Kuala_Lumpur')::integer
+    and not coalesce(extract(year from p_member.birthday_set_at at time zone 'Asia/Kuala_Lumpur')::integer
+                       = extract(year from now() at time zone 'Asia/Kuala_Lumpur')::integer
+                     and extract(month from p_member.birthday_set_at at time zone 'Asia/Kuala_Lumpur')::integer
+                       = p_member.birthday_month, false), false)
+$$;
+revoke all on function member_birthday_due(members) from public, anon, authenticated;
+
+-- ── 3 apply, return, remove ───────────────────────────────────────────────────
+-- The till applies a reward with the member's code. One transaction: the bill is locked, then the member (the
+-- order checkout uses). p_item_ids[n] is the line for slot n. {ok: true, points} or {ok: false, error}.
+create or replace function pos_reward_apply(p_bill_id uuid, p_reward_id uuid, p_item_ids uuid[], p_code text)
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_ctx   record;
+  v_bill  bills;
+  v_m     members;
+  v_rw    member_rewards;
+  v_red   member_redemptions;
+  v_slot  member_reward_slots;
+  v_item  order_items;
+  v_off   integer;
+  v_offs  integer[] := '{}';
+  v_year  integer := extract(year from now() at time zone 'Asia/Kuala_Lumpur');
+  v_bal   integer;
+  v_no    constant jsonb := jsonb_build_object('ok', false);
+begin
+  select * into v_ctx from pos_ctx();
+  if not coalesce((select rewards_enabled from member_settings where id), false) then
+    return v_no || jsonb_build_object('error', 'Rewards are switched off.');
+  end if;
+  select * into v_bill from bills where id = p_bill_id and branch_id = v_ctx.branch_id for update;
+  if not found then raise exception 'Bill not found'; end if;
+  if v_bill.status <> 'open' then raise exception 'A reward can only be used on an open bill.'; end if;
+  perform pos_no_parts(v_bill.id);
+  if v_bill.member_id is null then return v_no || jsonb_build_object('error', 'Add the member first.'); end if;
+  select * into v_m from members where id = v_bill.member_id and deleted_at is null for update;
+  if not found then return v_no || jsonb_build_object('error', 'Add the member first.'); end if;
+  select * into v_rw from member_rewards where id = p_reward_id and is_active;
+  if not found then return v_no || jsonb_build_object('error', 'That reward is not available.'); end if;
+  if exists (select 1 from member_redemptions r join member_rewards w on w.id = r.reward_id
+              where r.bill_id = v_bill.id and r.status = 'applied' and w.kind = v_rw.kind) then
+    return v_no || jsonb_build_object('error', case when v_rw.kind = 'birthday'
+      then 'This bill already has the birthday dessert.' else 'This bill already has a reward.' end);
+  end if;
+
+  -- the member's newest pending code (only the newest counts), and it must be for this reward
+  select * into v_red from member_redemptions
+   where member_id = v_m.id and status = 'pending' and code_hash is not null
+   order by created_at desc limit 1 for update;
+  if not found or v_red.reward_id <> v_rw.id then
+    if exists (select 1 from member_redemptions where member_id = v_m.id and status = 'applied'
+                  and code_hash = member_code_hash(v_m.id, p_code) and applied_at > now() - interval '10 minutes') then
+      return v_no || jsonb_build_object('error', 'That code was already used.');
+    end if;
+    return v_no || jsonb_build_object('error', 'That code is not right.');
+  end if;
+  if v_red.attempts >= 5 then return v_no || jsonb_build_object('error', 'Ask the member for a new code.'); end if;
+  if v_red.code_expires_at <= now() then
+    return v_no || jsonb_build_object('error', 'That code has expired. Ask the member for a new code.');
+  end if;
+  if v_red.code_hash <> member_code_hash(v_m.id, coalesce(p_code, '')) then
+    update member_redemptions set attempts = attempts + 1 where id = v_red.id;
+    return v_no || jsonb_build_object('error', case when v_red.attempts + 1 >= 5
+      then 'Ask the member for a new code.' else 'That code is not right.' end);
+  end if;
+
+  -- a code that came by WhatsApp is the member's first confirmation (the welcome bonus comes before the balance check)
+  if v_red.source = 'whatsapp' then
+    perform member_welcome(v_m.id);
+    select * into v_m from members where id = v_m.id;
+  end if;
+  if v_m.points < v_red.points_cost then return v_no || jsonb_build_object('error', 'Not enough points.'); end if;
+
+  if v_rw.kind = 'birthday' then
+    if not member_birthday_due(v_m) then
+      return v_no || jsonb_build_object('error', 'The birthday dessert is not due.');
+    end if;
+    if exists (select 1 from member_redemptions where member_id = v_m.id and birthday_year = v_year and status = 'applied') then
+      return v_no || jsonb_build_object('error', 'The birthday dessert was already used this year.');
+    end if;
+  end if;
+
+  -- each slot's line
+  if cardinality(p_item_ids) is distinct from (select count(*)::int from member_reward_slots where reward_id = v_rw.id)
+     or cardinality(p_item_ids) <> (select count(distinct x) from unnest(p_item_ids) x) then
+    return v_no || jsonb_build_object('error', 'Choose an item for each part of the reward.');
+  end if;
+  for v_slot in select * from member_reward_slots where reward_id = v_rw.id order by slot_no loop
+    select * into v_item from order_items where id = p_item_ids[v_slot.slot_no] and bill_id = v_bill.id;
+    v_off := case when found then member_slot_off(v_item, v_slot) else 0 end;
+    if v_off <= 0 then return v_no || jsonb_build_object('error', 'That item cannot take this reward.'); end if;
+    v_offs := v_offs || v_off;
+  end loop;
+  if v_rw.kind = 'birthday' and not exists (
+       select 1 from order_items oi where oi.bill_id = v_bill.id and oi.voided_at is null
+          and oi.id <> all (p_item_ids) and oi.unit_price_sen > 0) then
+    return v_no || jsonb_build_object('error', 'The birthday dessert comes with any purchase.');
+  end if;
+
+  perform set_config('craft.reward_write', '1', true);       -- lets the guard trigger through (section 6)
+  for i in 1 .. cardinality(p_item_ids) loop
+    update order_items
+       set discount_kind = 'amount', discount_value = v_offs[i], discount_reason = 'Reward: ' || v_red.reward_name,
+           discount_approved_by = null, discount_by = v_ctx.staff_id, discount_at = now(),
+           reward_redemption_id = v_red.id
+     where id = p_item_ids[i];
+  end loop;
+  perform set_config('craft.reward_write', '', true);
+  update member_redemptions
+     set status = 'applied', bill_id = v_bill.id, branch_id = v_bill.branch_id, applied_by = v_ctx.staff_id,
+         applied_at = now(), birthday_year = case when v_rw.kind = 'birthday' then v_year end
+   where id = v_red.id;
+  v_bal := v_m.points;
+  if v_red.points_cost > 0 then
+    v_bal := member_points_add_r(v_m.id, 'redeem', -v_red.points_cost, v_bill.id, v_red.reward_name, v_ctx.staff_id, v_red.id);
+  end if;
+  update bills set updated_at = now() where id = v_bill.id;   -- a bills event, so other tablets hear of it
+  return jsonb_build_object('ok', true, 'points', v_bal);
+end $$;
+revoke all on function pos_reward_apply(uuid, uuid, uuid[], text) from public, anon;
+grant execute on function pos_reward_apply(uuid, uuid, uuid[], text) to authenticated;
+
+-- Gives a reward back: clears every line of it, returns the points once. Idempotent on the status.
+create or replace function member_reward_return(p_redemption_id uuid, p_staff_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_red member_redemptions;
+begin
+  select * into v_red from member_redemptions where id = p_redemption_id for update;
+  if not found or v_red.status <> 'applied' then return; end if;
+  update member_redemptions set status = 'returned', returned_by = p_staff_id, returned_at = now() where id = v_red.id;
+  perform set_config('craft.reward_write', '1', true);
+  update order_items
+     set discount_kind = null, discount_value = null, discount_reason = null, discount_approved_by = null,
+         discount_by = null, discount_at = null, reward_redemption_id = null
+   where reward_redemption_id = v_red.id;
+  perform set_config('craft.reward_write', '', true);
+  if v_red.points_cost > 0 then
+    perform member_points_add_r(v_red.member_id, 'redeem_return', v_red.points_cost, v_red.bill_id,
+                                v_red.reward_name, p_staff_id, v_red.id);
+  end if;
+  update bills set updated_at = now() where id = v_red.bill_id;
+end $$;
+revoke all on function member_reward_return(uuid, uuid) from public, anon, authenticated;
+
+-- The till takes a reward off an open bill. {ok: true, points} (the member's balance); a retry is ok.
+create or replace function pos_reward_remove(p_bill_id uuid, p_redemption_id uuid) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_ctx record; v_bill bills;
+begin
+  select * into v_ctx from pos_ctx();
+  select * into v_bill from bills where id = p_bill_id and branch_id = v_ctx.branch_id for update;
+  if not found then raise exception 'Bill not found'; end if;
+  if v_bill.status <> 'open' then raise exception 'A reward can only be removed from an open bill.'; end if;
+  if exists (select 1 from member_redemptions where id = p_redemption_id and bill_id = v_bill.id) then
+    perform member_reward_return(p_redemption_id, v_ctx.staff_id);
+  end if;
+  return jsonb_build_object('ok', true, 'points', (select points from members where id = v_bill.member_id));
+end $$;
+revoke all on function pos_reward_remove(uuid, uuid) from public, anon;
+grant execute on function pos_reward_remove(uuid, uuid) to authenticated;
+
+-- ── 4 guest RPCs (anon) ───────────────────────────────────────────────────────
+-- The member sheet's rewards: null for a dead token, else {enabled, points, rewards: [{id, name, kind, pointsCost,
+-- ready, missing, slots: [{slotNo, label, capSen}]}], birthday: {set, day, month, due, used}, next: {name, missing}
+-- | null}. The birthday reward is listed only when it is due and not used this year. Not STABLE: the token is stamped.
+create or replace function member_rewards_list(p_token text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_m    members;
+  v_due  boolean;
+  v_used boolean;
+begin
+  v_m := member_by_token(p_token);
+  if v_m.id is null then return null; end if;
+  v_due := member_birthday_due(v_m);
+  v_used := exists (select 1 from member_redemptions where member_id = v_m.id and status = 'applied'
+                       and birthday_year = extract(year from now() at time zone 'Asia/Kuala_Lumpur')::integer);
+  return jsonb_build_object(
+    'enabled', coalesce((select rewards_enabled from member_settings where id), false),
+    'points', v_m.points,
+    'rewards', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', w.id, 'name', w.name, 'kind', w.kind, 'pointsCost', w.points_cost,
+               'ready', v_m.points >= w.points_cost, 'missing', greatest(w.points_cost - v_m.points, 0),
+               'slots', coalesce((select jsonb_agg(jsonb_build_object('slotNo', s.slot_no, 'label', s.label, 'capSen', s.cap_sen)
+                                                   order by s.slot_no)
+                                    from member_reward_slots s where s.reward_id = w.id), '[]'::jsonb))
+             order by w.sort_order, w.points_cost, w.id)
+        from member_rewards w
+       where w.is_active and (w.kind = 'points' or (v_due and not v_used))), '[]'::jsonb),
+    'birthday', jsonb_build_object('set', v_m.birthday_month is not null, 'day', v_m.birthday_day, 'month', v_m.birthday_month,
+                                   'due', v_due, 'used', v_used),
+    'next', (select jsonb_build_object('name', w.name, 'missing', w.points_cost - v_m.points)
+               from member_rewards w
+              where w.is_active and w.kind = 'points' and w.points_cost > v_m.points
+              order by w.points_cost, w.sort_order, w.id limit 1));
+end $$;
+revoke all on function member_rewards_list(text) from public;
+grant execute on function member_rewards_list(text) to anon, authenticated;
+
+-- The member asks for a code on their sheet: {ok: true, code, expiresAt, rewardName, pointsCost} (the plain code is
+-- returned this once) or {ok: false, reason: off | not_enough | unknown_reward | not_due}; null for a dead token.
+-- The member's other pending codes are cancelled. No points move.
+create or replace function member_redeem_start(p_token text, p_reward_id uuid) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_m    members;
+  v_rw   member_rewards;
+  v_code text;
+  v_exp  timestamptz := now() + interval '5 minutes';
+begin
+  v_m := member_by_token(p_token);
+  if v_m.id is null then return null; end if;
+  if not coalesce((select rewards_enabled from member_settings where id), false) then
+    return jsonb_build_object('ok', false, 'reason', 'off');
+  end if;
+  select * into v_rw from member_rewards where id = p_reward_id and is_active;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'unknown_reward'); end if;
+  select * into v_m from members where id = v_m.id for update;            -- one start at a time per member
+  if v_rw.kind = 'birthday' and (not member_birthday_due(v_m) or exists (
+       select 1 from member_redemptions where member_id = v_m.id and status = 'applied'
+          and birthday_year = extract(year from now() at time zone 'Asia/Kuala_Lumpur')::integer)) then
+    return jsonb_build_object('ok', false, 'reason', 'not_due');
+  end if;
+  if v_m.points < v_rw.points_cost then return jsonb_build_object('ok', false, 'reason', 'not_enough'); end if;
+  update member_redemptions set status = 'cancelled' where member_id = v_m.id and status = 'pending';
+  v_code := lpad((('x' || encode(extensions.gen_random_bytes(4), 'hex'))::bit(32)::bigint % 1000000)::text, 6, '0');
+  insert into member_redemptions(member_id, reward_id, reward_name, points_cost, source, code_hash, code_expires_at)
+  values (v_m.id, v_rw.id, v_rw.name, v_rw.points_cost, 'sheet', member_code_hash(v_m.id, v_code), v_exp);
+  return jsonb_build_object('ok', true, 'code', v_code, 'expiresAt', v_exp, 'rewardName', v_rw.name, 'pointsCost', v_rw.points_cost);
+end $$;
+revoke all on function member_redeem_start(text, uuid) from public;
+grant execute on function member_redeem_start(text, uuid) to anon, authenticated;
+
+-- The member's Cancel on the code screen: every pending code of the member goes.
+create or replace function member_redeem_cancel(p_token text) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_m members;
+begin
+  v_m := member_by_token(p_token);
+  if v_m.id is null then return; end if;
+  update member_redemptions set status = 'cancelled' where member_id = v_m.id and status = 'pending';
+end $$;
+revoke all on function member_redeem_cancel(text) from public;
+grant execute on function member_redeem_cancel(text) to anon, authenticated;
+
+-- ── 5 till RPCs and the Edge Function's ───────────────────────────────────────
+-- The Reward dialog's data. A till's staff session, the bill at the device's outlet, any status.
+-- {enabled, member: {memberId, phone, points} | null, applied: [{redemptionId, rewardId, rewardName, kind, pointsCost,
+-- amountSen}], rewards: [{id, name, kind, pointsCost, ready, missing, slots: [{slotNo, label, capSen, lines: [{itemId,
+-- name, unitPriceSen, offSen}]}]}]}. The birthday reward is listed only for a member it is due to and not yet used.
+create or replace function pos_bill_rewards(p_bill_id uuid) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_ctx  record;
+  v_bill bills;
+  v_m    members;
+  v_pts  integer;
+  v_bday boolean := false;
+begin
+  select * into v_ctx from pos_ctx();
+  select * into v_bill from bills where id = p_bill_id and branch_id = v_ctx.branch_id;
+  if not found then raise exception 'Bill not found'; end if;
+  if v_bill.member_id is not null then
+    select * into v_m from members where id = v_bill.member_id and deleted_at is null;
+  end if;
+  v_pts := coalesce(v_m.points, 0);
+  if v_m.id is not null then
+    v_bday := member_birthday_due(v_m) and not exists (
+      select 1 from member_redemptions where member_id = v_m.id and status = 'applied'
+         and birthday_year = extract(year from now() at time zone 'Asia/Kuala_Lumpur')::integer);
+  end if;
+  return jsonb_build_object(
+    'enabled', coalesce((select rewards_enabled from member_settings where id), false),
+    'member', case when v_m.id is not null
+                   then jsonb_build_object('memberId', v_m.id, 'phone', v_m.phone, 'points', v_m.points) end,
+    'applied', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'redemptionId', r.id, 'rewardId', r.reward_id, 'rewardName', r.reward_name, 'kind', w.kind,
+               'pointsCost', r.points_cost,
+               'amountSen', coalesce((select sum(oi.discount_value) from order_items oi where oi.reward_redemption_id = r.id), 0))
+             order by r.applied_at, r.id)
+        from member_redemptions r join member_rewards w on w.id = r.reward_id
+       where r.bill_id = v_bill.id and r.status = 'applied'), '[]'::jsonb),
+    'rewards', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', w.id, 'name', w.name, 'kind', w.kind, 'pointsCost', w.points_cost,
+               'ready', v_m.id is not null and v_pts >= w.points_cost, 'missing', greatest(w.points_cost - v_pts, 0),
+               'slots', coalesce((
+                 select jsonb_agg(jsonb_build_object(
+                          'slotNo', s.slot_no, 'label', s.label, 'capSen', s.cap_sen,
+                          'lines', coalesce((
+                            select jsonb_agg(jsonb_build_object('itemId', x.id, 'name', x.name_snapshot,
+                                                                'unitPriceSen', x.unit_price_sen, 'offSen', x.off)
+                                             order by x.placed_at, x.id)
+                              from (select oi.id, oi.name_snapshot, oi.unit_price_sen, o.placed_at, member_slot_off(oi, s) as off
+                                      from order_items oi left join orders o on o.id = oi.order_id
+                                     where oi.bill_id = v_bill.id) x
+                             where x.off > 0), '[]'::jsonb))
+                        order by s.slot_no)
+                   from member_reward_slots s where s.reward_id = w.id), '[]'::jsonb))
+             order by w.sort_order, w.points_cost, w.id)
+        from member_rewards w
+       where w.is_active and (w.kind = 'points' or v_bday)), '[]'::jsonb));
+end $$;
+revoke all on function pos_bill_rewards(uuid) from public, anon;
+grant execute on function pos_bill_rewards(uuid) to authenticated;
+
+-- The till's "Send code to WhatsApp": a pending WhatsApp redemption with no code yet, for the Edge Function to give
+-- a code and send. 3 per member per 15 minutes. {ok: true, redemptionId} or {ok: false, error}.
+create or replace function pos_reward_send(p_bill_id uuid, p_reward_id uuid) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_ctx  record;
+  v_bill bills;
+  v_m    members;
+  v_rw   member_rewards;
+  v_id   uuid;
+  v_no   constant jsonb := jsonb_build_object('ok', false);
+begin
+  select * into v_ctx from pos_ctx();
+  select * into v_bill from bills where id = p_bill_id and branch_id = v_ctx.branch_id for update;
+  if not found then raise exception 'Bill not found'; end if;
+  if v_bill.status <> 'open' then raise exception 'A reward can only be used on an open bill.'; end if;
+  if v_bill.member_id is null then return v_no || jsonb_build_object('error', 'Add the member first.'); end if;
+  select * into v_m from members where id = v_bill.member_id and deleted_at is null for update;
+  if not found then return v_no || jsonb_build_object('error', 'Add the member first.'); end if;
+  if not coalesce((select rewards_enabled from member_settings where id), false) then
+    return v_no || jsonb_build_object('error', 'Rewards are switched off.');
+  end if;
+  select * into v_rw from member_rewards where id = p_reward_id and is_active;
+  if not found then return v_no || jsonb_build_object('error', 'That reward is not available.'); end if;
+  if (select count(*) from member_redemptions where member_id = v_m.id and source = 'whatsapp'
+         and created_at > now() - interval '15 minutes') > 2 then
+    return v_no || jsonb_build_object('error', 'Too many codes. Try again in a few minutes.');
+  end if;
+  update member_redemptions set status = 'cancelled' where member_id = v_m.id and status = 'pending';
+  insert into member_redemptions(member_id, reward_id, reward_name, points_cost, source)
+  values (v_m.id, v_rw.id, v_rw.name, v_rw.points_cost, 'whatsapp')
+  returning id into v_id;
+  return jsonb_build_object('ok', true, 'redemptionId', v_id);
+end $$;
+revoke all on function pos_reward_send(uuid, uuid) from public, anon;
+grant execute on function pos_reward_send(uuid, uuid) to authenticated;
+
+-- Edge Function only: the code for a WhatsApp redemption (6 digits, made by the function). The id is the
+-- permission: only a pending WhatsApp redemption without a code, created in the last 2 minutes, of a live member
+-- takes one; else {status: 'gone'}. Codes today (Malaysia day: sign-in codes plus WhatsApp redemption codes) at the
+-- daily cap → {status: 'cap'}, nothing stored. Else the code is stored for 5 minutes → {status: 'ok', phone}.
+-- The plain code goes to dev_code only when p_keep_dev and member_settings.dev_codes_allowed.
+create or replace function member_redeem_code_set(p_redemption_id uuid, p_code text, p_keep_dev boolean) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_red   member_redemptions;
+  v_set   member_settings;
+  v_phone text;
+  v_day   timestamptz := date_trunc('day', now() at time zone 'Asia/Kuala_Lumpur') at time zone 'Asia/Kuala_Lumpur';
+begin
+  if p_code is null or p_code !~ '^[0-9]{6}$' then raise exception 'Invalid code'; end if;
+  -- the same lock as member_otp_request: the day's count and the write cannot race a sign-in code
+  perform pg_advisory_xact_lock(hashtextextended('member_otp_request', 0));
+  select * into v_red from member_redemptions
+   where id = p_redemption_id and status = 'pending' and source = 'whatsapp' and code_hash is null
+     and created_at > now() - interval '2 minutes'
+   for update;
+  if not found then return jsonb_build_object('status', 'gone'); end if;
+  select phone into v_phone from members where id = v_red.member_id and deleted_at is null;
+  if v_phone is null then return jsonb_build_object('status', 'gone'); end if;
+  select * into v_set from member_settings where id;
+  if (select count(*) from member_otps where created_at >= v_day)
+     + (select count(*) from member_redemptions where source = 'whatsapp' and code_hash is not null and created_at >= v_day)
+     >= v_set.sms_daily_cap then
+    return jsonb_build_object('status', 'cap');
+  end if;
+  update member_redemptions
+     set code_hash = member_code_hash(v_red.member_id, p_code), code_expires_at = now() + interval '5 minutes',
+         dev_code = case when coalesce(p_keep_dev, false) and coalesce(v_set.dev_codes_allowed, false) then p_code end
+   where id = v_red.id;
+  return jsonb_build_object('status', 'ok', 'phone', v_phone);
+end $$;
+revoke all on function member_redeem_code_set(uuid, text, boolean) from public, anon, authenticated;
+grant execute on function member_redeem_code_set(uuid, text, boolean) to service_role;
+
+-- Edge Function only: the WhatsApp send failed, so the code can never be used.
+create or replace function member_redeem_code_void(p_redemption_id uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  update member_redemptions set status = 'cancelled' where id = p_redemption_id and status = 'pending';
+end $$;
+revoke all on function member_redeem_code_void(uuid) from public, anon, authenticated;
+grant execute on function member_redeem_code_void(uuid) to service_role;
+
+-- ── 6 triggers ────────────────────────────────────────────────────────────────
+-- A rewarded line: its discount, its reward and its bill change only through the reward functions (the
+-- transaction-local flag craft.reward_write, set and cleared around their own writes). A new line split off a
+-- rewarded one (part of it moved to another bill) is refused too, before the discount check sees it.
+create or replace function order_items_reward_guard() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if coalesce(current_setting('craft.reward_write', true), '') = '1' then return new; end if;
+  if tg_op = 'INSERT' then
+    if new.reward_redemption_id is not null then raise exception 'A reward is set by pos_reward_apply only'; end if;
+    if new.split_from_item is not null
+       and exists (select 1 from order_items where id = new.split_from_item and reward_redemption_id is not null) then
+      raise exception 'This item has a reward. Remove the reward first.';
+    end if;
+    return new;
+  end if;
+  if old.reward_redemption_id is not null and (
+       new.reward_redemption_id is distinct from old.reward_redemption_id
+    or new.discount_kind is distinct from old.discount_kind
+    or new.discount_value is distinct from old.discount_value
+    or new.bill_id is distinct from old.bill_id) then
+    raise exception 'This item has a reward. Remove the reward first.';
+  end if;
+  if old.reward_redemption_id is null and new.reward_redemption_id is not null then
+    raise exception 'A reward is set by pos_reward_apply only';
+  end if;
+  return new;
+end $$;
+revoke all on function order_items_reward_guard() from public, anon, authenticated;
+drop trigger if exists order_items_reward_guard on order_items;
+create trigger order_items_reward_guard before insert or update on order_items
+  for each row execute function order_items_reward_guard();
+
+-- a voided line gives its reward back (from all its lines). It fires while void_order_item / void_bill hold the
+-- bill lock; member_reward_return then locks the member: the bill-then-member order.
+create or replace function order_items_reward_void() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.voided_at is not null and old.voided_at is null and old.reward_redemption_id is not null then
+    perform member_reward_return(old.reward_redemption_id, new.voided_by);
+  end if;
+  return null;
+end $$;
+revoke all on function order_items_reward_void() from public, anon, authenticated;
+drop trigger if exists order_items_reward_void on order_items;
+create trigger order_items_reward_void after update of voided_at on order_items
+  for each row execute function order_items_reward_void();
+
+-- a bill that holds a reward keeps its member, is not merged into another bill and is not split
+create or replace function bills_reward_guard() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_has boolean;
+begin
+  if tg_op = 'INSERT' then
+    if new.split_from is not null and exists (select 1 from member_redemptions
+          where bill_id = new.split_from and status = 'applied') then
+      raise exception 'Remove the reward before splitting';
+    end if;
+    return new;
+  end if;
+  v_has := exists (select 1 from member_redemptions where bill_id = new.id and status = 'applied');
+  if v_has and new.member_id is distinct from old.member_id then raise exception 'Remove the reward first.'; end if;
+  if v_has and new.status = 'merged' and old.status <> 'merged' then raise exception 'Remove the reward before merging'; end if;
+  return new;
+end $$;
+revoke all on function bills_reward_guard() from public, anon, authenticated;
+drop trigger if exists bills_reward_guard_ins on bills;
+create trigger bills_reward_guard_ins before insert on bills for each row execute function bills_reward_guard();
+drop trigger if exists bills_reward_guard_upd on bills;
+create trigger bills_reward_guard_upd before update of member_id, status on bills
+  for each row execute function bills_reward_guard();
+
+-- a voided bill gives its rewards back
+create or replace function bills_reward_void() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare r record;
+begin
+  if new.status = 'voided' and old.status <> 'voided' then
+    for r in select id from member_redemptions where bill_id = new.id and status = 'applied' order by id loop
+      perform member_reward_return(r.id, new.closed_by);
+    end loop;
+  end if;
+  return null;
+end $$;
+revoke all on function bills_reward_void() from public, anon, authenticated;
+drop trigger if exists bills_reward_void on bills;
+create trigger bills_reward_void after update of status on bills for each row execute function bills_reward_void();
+
+-- Re-created from migration-2026-11-23-members.sql with one change: the bill's net (what it still holds) counts its
+-- earn and refund rows only. A redeem row now carries the bill id too, and a refund after payment never returns the
+-- points used (spec §4), so it must not lower the net the refund takes back from.
+create or replace function refunds_member_points() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_earn     member_points;
+  v_total    integer;
+  v_refunded bigint;
+  v_target   integer;
+  v_net      integer;
+  v_bal      integer;
+  v_take     integer;
+begin
+  select * into v_earn from member_points where bill_id = new.bill_id and kind = 'earn';
+  if not found then return null; end if;
+  select points into v_bal from members where id = v_earn.member_id for update;
+  select total_sen into v_total from bills where id = new.bill_id;
+  select coalesce(sum(amount_sen), 0) into v_refunded from refunds where bill_id = new.bill_id;   -- this one included
+  v_target := greatest(floor((coalesce(v_total, 0) - v_refunded) / 100.0 * v_earn.rate)::integer, 0);
+  select coalesce(sum(points), 0) into v_net from member_points where bill_id = new.bill_id and kind in ('earn', 'refund');
+  v_take := least(v_net - v_target, v_bal);
+  if v_take > 0 then
+    perform member_points_add(v_earn.member_id, 'refund', -v_take, new.bill_id, new.id, null, null, null);
+  end if;
+  return null;
+end $$;
+revoke all on function refunds_member_points() from public, anon, authenticated;
+
+notify pgrst, 'reload schema';
+select 'loyalty-rewards applied' as result;
