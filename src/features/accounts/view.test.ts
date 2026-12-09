@@ -72,6 +72,7 @@ describe('viewActions', () => {
   it('offers close on a pending or blank purchase order, reopen otherwise', () => {
     expect(viewActions(vm('purchase_order', { status: '' })).status).toEqual(['close'])
     expect(viewActions(vm('purchase_order', { status: 'Pending' })).status).toEqual(['close'])
+    expect(viewActions(vm('purchase_order', { status: 'Open' })).status).toEqual(['close'])
     expect(viewActions(vm('purchase_order', { status: 'Closed' })).status).toEqual(['reopen'])
     expect(viewActions(vm('purchase_order', {})).copy).toEqual({ label: 'Copy to purchase invoice', to: '/accounts/bills/new?fromDoc=purchase_order:X%2F1' })
   })

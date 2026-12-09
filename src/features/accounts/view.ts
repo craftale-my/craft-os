@@ -121,7 +121,7 @@ export function viewActions(vm: ViewModel): ViewActions {
   }
   if (vm.docType === 'purchase_order') {
     return {
-      canVoid: true, status: pending || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
+      canVoid: true, status: pending || status === 'open' || status === '' ? ['close'] : status.includes('closed') ? ['reopen'] : [],
       copy: { label: 'Copy to purchase invoice', to: `/accounts/bills/new?fromDoc=purchase_order:${no}` },
     }
   }

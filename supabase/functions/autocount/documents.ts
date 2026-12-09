@@ -523,6 +523,7 @@ export function agingUnknownParties(side: 'customer' | 'supplier', rows: unknown
  * AutoCount's documentStatus integers for the status marks. Not documented by AutoCount: to be confirmed on the
  * test book (plan Task 8) before the buttons are used.
  */
+// Confirmed on the test book 2026-12-09: quotation 0 Pending, 1 Success, 2 Lost; purchase order 0 Open, 1 Closed.
 export const STATUS_CODES = {
   quotation: { pending: 0, success: 1, lost: 2 },
   purchase_order: { pending: 0, closed: 1 },
