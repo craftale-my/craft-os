@@ -41,7 +41,7 @@ describe('lineCents and tradeTotal', () => {
   it('rounds a half cent up, whatever binary floating point makes of it', () => {
     expect(lineCents(line({ qty: '1.005', unitPrice: '1.00' }))).toBe(101)
     expect(lineCents(line({ qty: '0.3333', unitPrice: '10' }))).toBe(333)
-    expect(lineCents(line({ qty: '1,000', unitPrice: '1,234.50' }))).toBe(123450000)
+    expect(lineCents(line({ qty: '1000', unitPrice: '1,234.50' }))).toBe(123450000)
   })
 
   it('has no amount for a quantity or price that is not a number, and leaves it out of the total', () => {
@@ -110,6 +110,56 @@ describe('tradeProblems', () => {
       .toEqual(['The name is over 100 characters', 'The supplier bill number is over 50 characters', 'Line 1: description is over 100 characters'])
     expect(tradeProblems('credit_note', form({ reason: 'r'.repeat(81), ourInvoiceNo: 'i'.repeat(51) })))
       .toEqual(['The reason is over 80 characters', 'The invoice number is over 50 characters'])
+  })
+})
+
+describe('numbers', () => {
+  it('reads ".5" and "1." the way they are meant, and refuses a comma in a quantity', () => {
+    expect(lineCents(line({ qty: '.5', unitPrice: '10' }))).toBe(500)
+    expect(lineCents(line({ qty: '1.', unitPrice: '10' }))).toBe(1000)
+    expect(lineCents(line({ qty: '1', unitPrice: '.5' }))).toBe(50)
+    expect(lineCents(line({ qty: '1,000', unitPrice: '10' }))).toBeNull()
+    expect(tradeProblems('invoice', form({ lines: [line({ qty: '1,000' })] }))).toEqual(['Line 1: the quantity is not a number above 0'])
+    expect(toTradePayload('invoice', form({ lines: [line({ qty: '.5' })] })).details).toMatchObject([{ qty: 0.5 }])
+  })
+
+  it('names the limit that was broken', () => {
+    const one = (over: Partial<TradeLine>) => tradeProblems('invoice', form({ lines: [line(over)] }))
+    expect(one({ qty: '1.00001' })).toEqual(['Line 1: the quantity has more than 4 decimal places'])
+    expect(one({ unitPrice: '1.999' })).toEqual(['Line 1: the price has more than 2 decimal places'])
+    expect(one({ qty: '10000001' })).toEqual(['Line 1: the quantity is too large'])
+    expect(one({ qty: '10000000', unitPrice: '1' })).toEqual([])
+    expect(one({ unitPrice: '1000000001' })).toEqual(['Line 1: the price is too large'])
+    expect(one({ unitPrice: '1000000000' })).toEqual([])
+  })
+
+  it('numbers a line by the row the person sees, blank rows counted', () => {
+    const f = form({ lines: [emptyTradeLine(), line({ description: '' }), emptyTradeLine(), line({ qty: '0' })] })
+    expect(tradeProblems('invoice', f)).toEqual(['Line 2: add a description', 'Line 4: the quantity is not a number above 0'])
+  })
+
+  it('counts a row with only a tax code or department as used', () => {
+    expect(tradeProblems('invoice', form({ lines: [line(), { ...emptyTradeLine(), taxCode: 'SV-8' }] }))).toEqual([
+      'Line 2: pick an account', 'Line 2: add a description', 'Line 2: enter a price',
+    ])
+    expect(tradeProblems('invoice', form({ lines: [line(), { ...emptyTradeLine(), deptNo: 'HQ' }] }))).toContain('Line 2: add a description')
+    expect(toTradePayload('invoice', form({ lines: [line(), emptyTradeLine(), { ...emptyTradeLine(), qty: '5' }] })).details).toHaveLength(1)
+  })
+})
+
+describe('a party that is not in the active list', () => {
+  const known = ['300-T001']
+  it('is a problem on Submit when a list is given', () => {
+    expect(tradeProblems('invoice', form({ partyCode: 'ZZZ' }), known)).toEqual(['This customer is not in the active customer list'])
+    expect(tradeProblems('credit_note', form({ partyCode: 'ZZZ', reason: 'r' }), known)).toEqual(['This customer is not in the active customer list'])
+    expect(tradeProblems('purchase_invoice', form({ partyCode: 'ZZZ', supplierInvoiceNo: 'S1' }), ['400-T001'])).toEqual(['This supplier is not in the active supplier list'])
+    expect(tradeProblems('invoice', form({ partyCode: ' 300-T001 ' }), known)).toEqual([])
+    expect(tradeProblems('invoice', form({ partyCode: 'ZZZ' }))).toEqual([])
+  })
+
+  it('is a problem on a quotation too, but a blank code is not', () => {
+    expect(tradeProblems('quotation', form({ partyCode: 'new guy' }), known)).toEqual(['This customer is not in the active customer list'])
+    expect(tradeProblems('quotation', form({ partyCode: '' }), known)).toEqual([])
   })
 })
 

@@ -151,7 +151,7 @@ describe('TradeFormPage', () => {
     expect(screen.queryByLabelText('Supplier bill number')).toBeNull()
   })
 
-  it('gives a quotation no account column and no e-Invoice tick, and keeps a prospect\'s name without a code', async () => {
+  it('gives a quotation no account column and no e-Invoice tick, and keeps a prospect\'s name and the code typed', async () => {
     show('/accounts/quotations/new', 'quotation')
     await screen.findByLabelText('Customer')
     expect(screen.queryByLabelText('Line 1 account')).toBeNull()
@@ -164,8 +164,7 @@ describe('TradeFormPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
     await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
     const saved = api.saveDraft.mock.calls[0][0]
-    expect(saved.partyCode).toBeNull()
-    expect(saved.payload.master.debtorCode).toBe('')
+    expect(saved.payload.master.debtorCode).toBe('someone new')
     expect(saved.payload.master.debtorName).toBe('Prospect Sdn Bhd')
     expect(saved.payload.details).toEqual([{ description: 'Setup', qty: 1, unitPrice: 55, taxCode: '', deptNo: '' }])
   })
@@ -223,6 +222,102 @@ describe('TradeFormPage', () => {
     expect(value('Description')).toBe('')
     expect(value('Line 1 description')).toBe('')
     expect(screen.getByRole('button', { name: 'Save draft' })).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('Could not load the quotation to copy from.')
+  })
+
+  it('says so, above a blank form, when the quotation to copy cannot be loaded', async () => {
+    api.fetchDraft.mockRejectedValue(new Error('gone'))
+    show('/accounts/invoices/new?from=q9')
+    await screen.findByLabelText('Customer')
+    expect(screen.getByRole('status').textContent).toBe('Could not load the quotation to copy from.')
+    expect(value('Line 1 description')).toBe('')
+  })
+
+  it('shows no notice when the quotation loads', async () => {
+    api.fetchDraft.mockResolvedValue(draft({ id: 'q1', doc_type: 'quotation', status: 'posted', payload: QUOTE }))
+    show('/accounts/invoices/new?from=q1')
+    await screen.findByLabelText('Customer')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('takes the customer\'s name when one is picked on a copy of a quotation that had none', async () => {
+    const prospect = { ...QUOTE, master: { ...QUOTE.master, debtorCode: '', debtorName: 'Prospect Sdn Bhd' } }
+    api.fetchDraft.mockResolvedValue(draft({ id: 'q1', doc_type: 'quotation', status: 'posted', payload: prospect }))
+    show('/accounts/invoices/new?from=q1')
+    await screen.findByLabelText('Customer')
+    expect(value('Customer name')).toBe('Prospect Sdn Bhd')
+    type('Customer', '300-T002')
+    expect(value('Customer name')).toBe('Customer Two')
+  })
+
+  it('keeps a name edited after a pick, and still replaces one that was not', async () => {
+    show('/accounts/invoices/new')
+    await screen.findByLabelText('Customer')
+    type('Customer', '300-T001')
+    type('Customer name', 'Customer One (HQ)')
+    type('Customer', '300-T002')
+    expect(value('Customer name')).toBe('Customer One (HQ)')
+  })
+
+  it('keeps a code that is not in the list on Save draft, and refuses it on Submit', async () => {
+    show('/accounts/invoices/new')
+    await screen.findByLabelText('Customer')
+    type('Customer', '300-GONE')
+    type('Customer name', 'Old Customer')
+    type('Credit term', 'C.O.D.')
+    type('Description', 'Late bill')
+    type('Line 1 account', '500-0000')
+    type('Line 1 description', 'Service')
+    type('Line 1 price', '40')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('This customer is not in the active customer list')).toBeTruthy()
+    expect(api.saveDraft).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
+    expect(api.saveDraft.mock.calls[0][0].payload.master.debtorCode).toBe('300-GONE')
+    expect(api.submitDraft).not.toHaveBeenCalled()
+  })
+
+  it('says supplier on a purchase invoice, and lets a quotation go out without a code but not with an unknown one', async () => {
+    show('/accounts/bills/new', 'purchase_invoice')
+    await screen.findByLabelText('Supplier')
+    type('Supplier', 'nobody')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('This supplier is not in the active supplier list')).toBeTruthy()
+    cleanup()
+    show('/accounts/quotations/new', 'quotation')
+    await screen.findByLabelText('Customer')
+    type('Customer', 'someone new')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('This customer is not in the active customer list')).toBeTruthy()
+  })
+
+  it('puts the problems list in an alert next to the buttons', async () => {
+    show('/accounts/invoices/new')
+    await screen.findByLabelText('Customer')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Pick the customer')
+  })
+
+  it('numbers problems by the row on screen', async () => {
+    show('/accounts/invoices/new')
+    await screen.findByLabelText('Customer')
+    fireEvent.click(screen.getByRole('button', { name: 'Add line' }))
+    type('Line 2 description', 'Second')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('Line 2: pick an account')).toBeTruthy()
+    expect(screen.queryByText('Line 1: pick an account')).toBeNull()
+  })
+
+  it('lower-cases the draft id taken from the address', async () => {
+    api.fetchDraft.mockResolvedValue(draft({ id: 'ABCDEF', payload: QUOTE }))
+    show('/accounts/invoices/ABCDEF')
+    await screen.findByLabelText('Customer')
+    expect(files.fetchAttachments).toHaveBeenCalledWith('abcdef')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalled())
+    expect(api.saveDraft.mock.calls[0][0].id).toBe('abcdef')
   })
 
   it('shows a posted invoice read-only', async () => {
@@ -293,5 +388,30 @@ describe('TradeFormPage', () => {
     fireEvent.change(screen.getByLabelText('Add a photo or PDF'), { target: { files: [new File(['x'], 'bill.pdf', { type: 'application/pdf' })] } })
     expect(await screen.findByText('Bill SUP-1 from this supplier is already entered in Craft OS.')).toBeTruthy()
     expect(files.uploadAttachment).not.toHaveBeenCalled()
+  })
+
+  it('keeps Save draft and Submit off while a file is uploading', async () => {
+    let release: (v: unknown) => void = () => {}
+    files.uploadAttachment.mockReturnValue(new Promise(r => { release = r }))
+    show('/accounts/bills/new', 'purchase_invoice')
+    await screen.findByLabelText('Supplier')
+    fireEvent.change(screen.getByLabelText('Add a photo or PDF'), { target: { files: [new File(['x'], 'bill.pdf', { type: 'application/pdf' })] } })
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save draft' }) as HTMLButtonElement).disabled).toBe(true))
+    expect((screen.getByRole('button', { name: 'Submit for approval' }) as HTMLButtonElement).disabled).toBe(true)
+    release({ id: 'a1', draft_id: 'x', path: 'x/y.pdf', file_name: 'bill.pdf', mime_type: 'application/pdf', size_bytes: 1, created_at: '' })
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save draft' }) as HTMLButtonElement).disabled).toBe(false))
+    expect((screen.getByRole('button', { name: 'Submit for approval' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('shows a save error in an alert beside the buttons', async () => {
+    api.saveDraft.mockRejectedValue(new Error('Bill SUP-1 from this supplier is already entered in Craft OS.'))
+    show('/accounts/bills/new', 'purchase_invoice')
+    await screen.findByLabelText('Supplier')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('Bill SUP-1 from this supplier is already entered in Craft OS.')
+    // Same block as the buttons, not the page header.
+    expect(alert.parentElement?.parentElement?.contains(screen.getByRole('button', { name: 'Save draft' }))).toBe(true)
+    expect(alert.closest('form, main, body') && screen.queryAllByText(alert.textContent!)).toHaveLength(1)
   })
 })

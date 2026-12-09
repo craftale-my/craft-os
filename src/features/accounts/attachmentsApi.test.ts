@@ -31,6 +31,21 @@ describe('fileProblem', () => {
   it('goes by the file name when the browser gives a photo no type', () => {
     expect(fileProblem(file('IMG_0001.HEIC', ''))).toBeNull()
   })
+
+  it('goes by the extension too when the type is application/octet-stream, in any case', () => {
+    for (const name of ['a.jpg', 'a.JPEG', 'a.png', 'a.WebP', 'a.heic', 'A.PDF']) expect(fileProblem(file(name, 'application/octet-stream'))).toBeNull()
+    expect(fileProblem(file('a.zip', 'application/octet-stream'))).toBe('a.zip is not a photo or PDF')
+    expect(fileProblem(file('a', ''))).toBe('a is not a photo or PDF')
+  })
+
+  it('treats image/heif as image/heic', async () => {
+    expect(fileProblem(file('a.heif', 'image/heif'))).toBeNull()
+    db.bucket.upload.mockResolvedValue({ error: null })
+    insertAnswers({ data: ROW, error: null })
+    await uploadAttachment('d1', file('a.heif', 'image/heif'))
+    expect(db.bucket.upload.mock.calls[0][0]).toMatch(/\.heic$/)
+    expect(db.bucket.upload.mock.calls[0][2]).toEqual({ contentType: 'image/heic' })
+  })
 })
 
 describe('uploadAttachment', () => {
@@ -44,6 +59,13 @@ describe('uploadAttachment', () => {
     expect(opts).toEqual({ contentType: 'application/pdf' })
     expect(db.from).toHaveBeenCalledWith('ac_attachments')
     expect(db.table.insert).toHaveBeenCalledWith({ draft_id: 'd1', path, file_name: 'Bill Dec.PDF', mime_type: 'application/pdf', size_bytes: 1234 })
+  })
+
+  it('lower-cases the draft id in the path, as the bucket policy compares it', async () => {
+    db.bucket.upload.mockResolvedValue({ error: null })
+    insertAnswers({ data: ROW, error: null })
+    await uploadAttachment('ABCDEF12-0000-4000-8000-000000000001', file('bill.pdf', 'application/pdf'))
+    expect(db.bucket.upload.mock.calls[0][0]).toMatch(/^abcdef12-0000-4000-8000-000000000001\/[0-9a-f-]{36}\.pdf$/)
   })
 
   it('removes the uploaded object when the record cannot be written', async () => {

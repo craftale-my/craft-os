@@ -21,6 +21,42 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 describe('Attachments', () => {
+  it('reports busy while it uploads and again when it is done', async () => {
+    let release: (v: unknown) => void = () => {}
+    api.uploadAttachment.mockReturnValue(new Promise(r => { release = r }))
+    const onBusy = vi.fn()
+    render(<Attachments draftId="d1" editable onBusy={onBusy} />)
+    await screen.findByRole('button', { name: 'Open bill.pdf' })
+    pick(pdf())
+    await waitFor(() => expect(onBusy).toHaveBeenLastCalledWith(true))
+    release(PHOTO)
+    await waitFor(() => expect(onBusy).toHaveBeenLastCalledWith(false))
+  })
+
+  it('reports busy while it removes a file', async () => {
+    let release: (v?: unknown) => void = () => {}
+    api.removeAttachment.mockReturnValue(new Promise(r => { release = r }))
+    const onBusy = vi.fn()
+    render(<Attachments draftId="d1" editable onBusy={onBusy} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove bill.pdf' }))
+    await waitFor(() => expect(onBusy).toHaveBeenLastCalledWith(true))
+    release()
+    await waitFor(() => expect(onBusy).toHaveBeenLastCalledWith(false))
+  })
+
+  it('does not navigate this window when the pop-up is blocked, and offers a link instead', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    api.attachmentUrl.mockResolvedValue('https://signed/x')
+    render(<Attachments draftId="d1" editable={false} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open bill.pdf' }))
+    const link = await screen.findByRole('link', { name: 'Open bill.pdf in a new tab' })
+    expect(link.getAttribute('href')).toBe('https://signed/x')
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(open).toHaveBeenCalled()
+    open.mockRestore()
+  })
+
   it('lists the draft\'s files with their size, and lets the author add and remove', async () => {
     api.fetchAttachments.mockResolvedValue([BILL, PHOTO])
     render(<Attachments draftId="d1" editable />)

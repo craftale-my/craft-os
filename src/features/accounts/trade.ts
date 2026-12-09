@@ -1,6 +1,5 @@
 // Purchase invoices, quotations, invoices and credit notes: one form model for the four.
 // supabase/functions/autocount/documents.ts repeats the checks on the server; that copy is the one that counts.
-import { toCents } from './journal'
 
 export type TradeKind = 'purchase_invoice' | 'quotation' | 'invoice' | 'credit_note'
 
@@ -38,35 +37,61 @@ export const emptyTrade = (today: string): TradeFormState => ({
   supplierInvoiceNo: '', ourInvoiceNo: '', reason: '', submitEInvoice: false, lines: [emptyTradeLine()],
 })
 
-/** A typed quantity in ten-thousandths; null when it is not a number with at most 4 decimals. */
-function qtyE4(s: string): number | null {
-  const t = s.replace(/,/g, '').trim()
-  if (!/^\d+(\.\d{1,4})?$/.test(t)) return null
-  return Math.round(Number(t) * 10000)
+const QTY_MAX = 10_000_000
+const PRICE_MAX = 1_000_000_000
+
+type Parsed = { ok: number } | { bad: 'format' | 'decimals' | 'large' }
+
+/** A typed quantity in ten-thousandths. No thousands comma: it is the quantity AutoCount stores. */
+function parseQty(s: string): Parsed {
+  const t = s.trim()
+  const m = /^(\d*)(?:\.(\d*))?$/.exec(t)
+  if (!m || t === '' || t === '.' || (m[1] === '' && !m[2])) return { bad: 'format' }
+  if ((m[2] ?? '').length > 4) return { bad: 'decimals' }
+  const n = Number(t)
+  if (n > QTY_MAX) return { bad: 'large' }
+  return { ok: Math.round(n * 10000) }
 }
+
+/** A typed price in cents; blank is 0, and a comma may group thousands. */
+function parsePrice(s: string): Parsed {
+  const t = s.replace(/,/g, '').trim()
+  if (t === '') return { ok: 0 }
+  const m = /^(\d*)(?:\.(\d*))?$/.exec(t)
+  if (!m || t === '.' || (m[1] === '' && !m[2])) return { bad: 'format' }
+  if ((m[2] ?? '').length > 2) return { bad: 'decimals' }
+  const n = Number(t)
+  if (n > PRICE_MAX) return { bad: 'large' }
+  return { ok: Math.round(n * 100) }
+}
+
+const qtyE4 = (s: string): number | null => { const r = parseQty(s); return 'ok' in r ? r.ok : null }
+const priceCents = (s: string): number | null => { const r = parsePrice(s); return 'ok' in r ? r.ok : null }
 
 /** A line's amount in cents, or null when its quantity or price is not a number. */
 export function lineCents(l: TradeLine): number | null {
   const q = qtyE4(l.qty)
-  const p = toCents(l.unitPrice)
+  const p = priceCents(l.unitPrice)
   if (q === null || p === null) return null
   // Whole numbers until the last step, so a half cent rounds up the way SQL's round() does.
   return Math.round((q * p) / 10000)
 }
 
 // A new line already holds quantity 1, so the quantity alone does not make a line used.
-const lineBlank = (l: TradeLine) => !l.accNo.trim() && !l.description.trim() && !l.unitPrice.trim()
+const lineBlank = (l: TradeLine) => !l.accNo.trim() && !l.description.trim() && !l.unitPrice.trim() && !l.taxCode.trim() && !l.deptNo.trim()
 const usedLines = (f: TradeFormState) => f.lines.filter(l => !lineBlank(l))
 
 /** The document total in cents, before tax. */
 export const tradeTotal = (f: TradeFormState): number => f.lines.reduce((n, l) => n + (lineCents(l) ?? 0), 0)
 
-export function tradeProblems(kind: TradeKind, f: TradeFormState): string[] {
+/** `partyCodes` is the active customer or supplier list; when given, a typed code outside it is a problem. */
+export function tradeProblems(kind: TradeKind, f: TradeFormState, partyCodes?: readonly string[]): string[] {
   const w = TRADE_WORDS[kind]
   const who = w.party.toLowerCase()
   const out: string[] = []
   if (!f.docDate) out.push('Pick a date')
   if (kind !== 'quotation' && !f.partyCode.trim()) out.push(`Pick the ${who}`)
+  if (partyCodes && f.partyCode.trim() && !partyCodes.includes(f.partyCode.trim())) out.push(`This ${who} is not in the active ${who} list`)
   if (!f.partyName.trim()) out.push(`Enter the ${who}'s name`)
   if (f.partyName.trim().length > 100) out.push('The name is over 100 characters')
   if (!f.creditTerm.trim()) out.push('Pick a credit term')
@@ -83,20 +108,25 @@ export function tradeProblems(kind: TradeKind, f: TradeFormState): string[] {
     if (f.ourInvoiceNo.trim().length > 50) out.push('The invoice number is over 50 characters')
   }
 
-  const lines = usedLines(f)
-  lines.forEach((l, i) => {
+  let used = 0
+  f.lines.forEach((l, i) => {
+    if (lineBlank(l)) return
+    used++
     const n = `Line ${i + 1}`
-    const q = qtyE4(l.qty)
-    const p = toCents(l.unitPrice)
+    const q = parseQty(l.qty)
+    const p = parsePrice(l.unitPrice)
     if (w.hasAccount && !l.accNo.trim()) out.push(`${n}: pick an account`)
     if (!l.description.trim()) out.push(`${n}: add a description`)
     if (l.description.trim().length > 100) out.push(`${n}: description is over 100 characters`)
-    const qtyOk = q !== null && q > 0
-    if (!qtyOk) out.push(`${n}: the quantity is not a number above 0`)
-    if (p === null) out.push(`${n}: the price is not a number`)
-    else if (qtyOk && (lineCents(l) ?? 0) <= 0) out.push(`${n}: enter a price`)
+    const qtyOk = 'ok' in q && q.ok > 0
+    if ('bad' in q && q.bad === 'decimals') out.push(`${n}: the quantity has more than 4 decimal places`)
+    else if ('bad' in q && q.bad === 'large') out.push(`${n}: the quantity is too large`)
+    else if (!qtyOk) out.push(`${n}: the quantity is not a number above 0`)
+    if ('bad' in p) {
+      out.push(p.bad === 'decimals' ? `${n}: the price has more than 2 decimal places` : p.bad === 'large' ? `${n}: the price is too large` : `${n}: the price is not a number`)
+    } else if (qtyOk && (lineCents(l) ?? 0) <= 0) out.push(`${n}: enter a price`)
   })
-  if (lines.length < 1) out.push('Add at least one line')
+  if (used < 1) out.push('Add at least one line')
   return out
 }
 
@@ -116,7 +146,7 @@ export function toTradePayload(kind: TradeKind, f: TradeFormState): Record<strin
     },
     details: usedLines(f).map(l => ({
       ...(w.hasAccount ? { accNo: l.accNo.trim() } : {}),
-      description: l.description.trim(), qty: (qtyE4(l.qty) ?? 0) / 10000, unitPrice: (toCents(l.unitPrice) ?? 0) / 100,
+      description: l.description.trim(), qty: (qtyE4(l.qty) ?? 0) / 10000, unitPrice: (priceCents(l.unitPrice) ?? 0) / 100,
       taxCode: l.taxCode.trim(), deptNo: l.deptNo.trim(),
     })),
   }

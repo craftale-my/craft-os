@@ -20,8 +20,13 @@ const COLUMNS = 'id, draft_id, path, file_name, mime_type, size_bytes, created_a
 const TYPE_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'application/pdf': 'pdf' }
 const EXT_TYPE: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', pdf: 'application/pdf' }
 
-// Browsers often give an iPhone's HEIC photo no type at all, so the file name decides then.
-const typeOf = (file: File) => file.type || EXT_TYPE[/\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase() ?? ''] || ''
+// Browsers often give an iPhone's HEIC photo no type at all (or octet-stream), so the file name decides then.
+function typeOf(file: File): string {
+  const t = file.type.toLowerCase()
+  if (t === 'image/heif') return 'image/heic'
+  if (t && t !== 'application/octet-stream') return t
+  return EXT_TYPE[/\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase() ?? ''] ?? ''
+}
 
 /** Why a file cannot be attached, or null when it can. The bucket enforces the same limits. */
 export function fileProblem(file: File): string | null {
@@ -39,7 +44,8 @@ export async function fetchAttachments(draftId: string): Promise<Attachment[]> {
 /** Upload the object, then record it; an object whose record fails is removed again so nothing is left unlisted. */
 export async function uploadAttachment(draftId: string, file: File): Promise<Attachment> {
   const mime = typeOf(file)
-  const path = `${draftId}/${crypto.randomUUID()}.${TYPE_EXT[mime] ?? 'bin'}`
+  // Lower case: the bucket's policy compares the folder with the draft's id as the database writes it.
+  const path = `${draftId.toLowerCase()}/${crypto.randomUUID()}.${TYPE_EXT[mime] ?? 'bin'}`
   const bucket = supabase.storage.from(BUCKET)
   const up = await bucket.upload(path, file, { contentType: mime })
   if (up.error) throw new Error(`Uploading ${file.name} failed: ${up.error.message}`)

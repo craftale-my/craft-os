@@ -98,12 +98,16 @@ export function DraftSummary({ d }: { d: AcDraft }) {
     return (
       <div className="mt-3">
         <p className="text-xs text-brown-muted">
-          {`${supplier ? 'From' : 'To'} ${text(supplier ? master.creditorName : master.debtorName)}`}{code ? ` · ${code}` : ''}
+          {`${supplier ? 'From' : 'To'} ${text(supplier ? master.creditorName : master.debtorName)}`}{code ? ` · ${code}` : d.doc_type === 'quotation' ? <>{' · '}<span>no customer account yet</span></> : ''}
           {term ? ` · credit term ${term}` : <span className="text-bad">{' · credit term missing'}</span>}
           {location ? ` · location ${location}` : <span className="text-bad">{' · location missing'}</span>}
         </p>
-        {d.doc_type === 'purchase_invoice' && <p className="text-sm text-brown-dark mt-1">{`Supplier bill ${text(master.supplierInvoiceNo)}`}</p>}
-        {d.doc_type === 'credit_note' && <p className="text-sm text-brown-dark mt-1">{`Reason: ${text(master.reason)}`}</p>}
+        {d.doc_type === 'purchase_invoice' && (text(master.supplierInvoiceNo)
+          ? <p className="text-sm text-brown-dark mt-1">{`Supplier bill ${text(master.supplierInvoiceNo)}`}</p>
+          : <p className="text-sm text-bad mt-1">supplier bill number missing</p>)}
+        {d.doc_type === 'credit_note' && (text(master.reason)
+          ? <p className="text-sm text-brown-dark mt-1">{`Reason: ${text(master.reason)}`}</p>
+          : <p className="text-sm text-bad mt-1">reason missing</p>)}
         {d.doc_type === 'credit_note' && text(master.ourInvoiceNo) && <p className="text-xs text-brown-muted">{`Credits ${text(master.ourInvoiceNo)}`}</p>}
         {w.eInvoice && (master.submitEInvoice === true
           ? <p className="text-sm font-medium text-brown-dark mt-1">e-Invoice: will be submitted to LHDN</p>

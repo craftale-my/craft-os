@@ -113,10 +113,22 @@ describe('DraftSummary', () => {
       master: { debtorCode: '', debtorName: 'Prospect Sdn Bhd', salesLocation: 'HQ', creditTerm: 'C.O.D.' },
       details: [{ description: 'Setup', qty: 1.5, unitPrice: 55 }],
     } })} />)
-    expect(screen.getByText('To Prospect Sdn Bhd · credit term C.O.D. · location HQ')).toBeTruthy()
+    expect(screen.getByText(/^To Prospect Sdn Bhd/)).toBeTruthy()
+    expect(screen.getByText('no customer account yet').className).not.toMatch(/text-bad/)
+    expect(screen.getByText(/credit term C.O.D./)).toBeTruthy()
     expect(screen.getByText('1.5 × 55.00')).toBeTruthy()
     expect(screen.getAllByText('82.50')).toHaveLength(2)
     expect(screen.queryByText(/e-Invoice/)).toBeNull()
     expect(screen.queryByText(/^Credits/)).toBeNull()
+  })
+
+  it('flags a missing supplier bill number and a missing credit note reason in red', () => {
+    render(<DraftSummary d={d({ doc_type: 'purchase_invoice', payload: { master: { creditorCode: '400-T001', creditorName: 'S', creditTerm: 'C.O.D.', purchaseLocation: 'HQ' }, details: [] } })} />)
+    expect(screen.getByText('supplier bill number missing').className).toMatch(/text-bad/)
+    cleanup()
+    render(<DraftSummary d={d({ doc_type: 'credit_note', payload: { master: { debtorCode: '300-T001', debtorName: 'C', creditTerm: 'C.O.D.', salesLocation: 'HQ' }, details: [] } })} />)
+    expect(screen.getByText('reason missing').className).toMatch(/text-bad/)
+    expect(screen.queryByText(/^Credits/)).toBeNull()
+    expect(screen.queryByText('no customer account yet')).toBeNull()
   })
 })
