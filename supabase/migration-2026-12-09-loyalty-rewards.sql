@@ -319,10 +319,15 @@ begin
    where member_id = v_m.id and status = 'pending' and code_hash is not null
    order by created_at desc limit 1 for update;
   if not found or v_red.reward_id <> v_rw.id then
-    -- the right code for another reward: said only when the code itself is right (and still usable), no try counted
-    if found and v_red.attempts < 5 and v_red.code_expires_at > now()
-       and v_red.code_hash = member_code_hash(v_m.id, coalesce(p_code, '')) then
-      return v_no || jsonb_build_object('error', 'That code is for ' || v_red.reward_name || '. Pick that reward.');
+    -- a usable code for another reward: the right code names its reward (no try counted); any other code counts a
+    -- try on it exactly as below, so no code is ever compared without a miss being counted
+    if found and v_red.attempts < 5 and v_red.code_expires_at > now() then
+      if v_red.code_hash = member_code_hash(v_m.id, coalesce(p_code, '')) then
+        return v_no || jsonb_build_object('error', 'That code is for ' || v_red.reward_name || '. Pick that reward.');
+      end if;
+      update member_redemptions set attempts = attempts + 1 where id = v_red.id;
+      return v_no || jsonb_build_object('error', case when v_red.attempts + 1 >= 5
+        then 'Ask the member for a new code.' else 'That code is not right.' end);
     end if;
     if exists (select 1 from member_redemptions where member_id = v_m.id and status = 'applied'
                   and code_hash = member_code_hash(v_m.id, p_code) and applied_at > now() - interval '10 minutes') then

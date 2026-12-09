@@ -137,7 +137,8 @@ All UI copy in English.
   available if due and unused). Remove asks `Remove this reward? 150 points go back to the member.`
 - Wrong code: `That code is not right.` After five wrong tries the code is dead: `Ask the member for a new
   code.` The member's right code typed for another of their rewards: `That code is for Any drink. Pick that
-  reward.` (no try counted; said only for a right code); the dialog returns to the rewards and keeps the code.
+  reward.` (said only for the right code, and it counts no try; a wrong code typed against that pending code
+  counts a try like any miss, five lock it); the dialog returns to the rewards and keeps the code.
 - Receipt of a paid bill: the grey row under the line as with discounts, and after the totals `Points used
   150` above `Points earned`.
 - Z report: a `Rewards` row (total and count) in the Discounts section, apart from item discounts.

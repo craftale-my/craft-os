@@ -448,18 +448,39 @@ begin
                         'R4 only the newest code is pending');
   perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], v_old), 'That code is not right.', 'R4 older code');
   perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 older code wrote nothing');
-  -- a code for another reward: the right code names its reward, no try counted; a wrong one, or the right one once
-  -- expired, says only "not right" (nothing to probe), no try counted either
+  -- a code for another reward: the right code names its reward and counts no try; a wrong one counts a try on that
+  -- code like any miss (five lock it); the right one once expired says only "not right"
   v_code := pg_temp.code('C', 'any');
   perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is for VR Any drink. Pick that reward.',
                       'R4 a code of another reward');
+  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 0,
+                        'R4 the right code for another reward counts no try');
   perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], pg_temp.other(v_code)), 'That code is not right.',
                       'R4 a wrong code while the newest is for another reward');
-  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 0,
-                        'R4 another reward counts no try');
+  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 1,
+                        'R4 a miss against another reward''s code counts a try');
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is for VR Any drink. Pick that reward.',
+                      'R4 the right code after a miss');
+  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 1,
+                        'R4 the right code leaves the tries as they were');
   perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 another reward wrote nothing');
   update member_redemptions set code_expires_at = now() - interval '1 second' where member_id = pg_temp.id('C') and status = 'pending';
   perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is not right.', 'R4 another reward, expired');
+  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 1,
+                        'R4 an expired code counts no try');
+  -- five misses against another reward's code lock it: then even the right code is only "not right"
+  v_code := pg_temp.code('C', 'any');
+  for i in 1..4 loop
+    perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], pg_temp.other(v_code)), 'That code is not right.',
+                        'R4 another reward, wrong try ' || i);
+  end loop;
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], pg_temp.other(v_code)), 'Ask the member for a new code.',
+                      'R4 another reward, the fifth wrong try');
+  perform pg_temp.check((select attempts from member_redemptions where member_id = pg_temp.id('C') and status = 'pending') = 5,
+                        'R4 another reward, five tries counted');
+  perform pg_temp.err(pg_temp.apply(v_b, 'combo', array[v_i, v_i], v_code), 'That code is not right.', 'R4 another reward, locked');
+  perform pg_temp.err(pg_temp.apply(v_b, 'any', array[v_i], v_code), 'Ask the member for a new code.', 'R4 locked for its own reward too');
+  perform pg_temp.check(pg_temp.clean(v_b) and pg_temp.bal('C') = 200, 'R4 another reward, locked, wrote nothing');
   -- five wrong tries, then the right code
   v_code := pg_temp.code('C', 'any');
   for i in 1..4 loop
