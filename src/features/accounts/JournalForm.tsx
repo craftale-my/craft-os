@@ -7,6 +7,7 @@ import { fetchDraft, fetchMaster, saveDraft, submitDraft } from './accountsApi'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
+import { DiscardButton } from './DiscardButton'
 import {
   emptyJournal, emptyLine, formatCents, fromPayload, journalProblems, journalTotals, toPayload,
   type JournalFormState, type JournalLine,
@@ -186,8 +187,12 @@ export default function JournalFormPage() {
         </Card>
       )}
 
+      {!editable && (
+        <div className="flex justify-end"><DiscardButton draft={draft} backTo="/accounts/journal" disabled={busy} /></div>
+      )}
       {editable && (
         <div className="flex gap-3 justify-end">
+          <DiscardButton draft={draft} backTo="/accounts/journal" disabled={busy} />
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
           <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
         </div>

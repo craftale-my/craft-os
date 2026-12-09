@@ -9,6 +9,7 @@ import { TYPE_LABEL, listPath } from './docs'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
+import { DiscardButton } from './DiscardButton'
 import { formatCents } from './journal'
 import {
   TRADE_WORDS, emptyTrade, emptyTradeLine, fromTradePayload, lineCents, liveToTrade, orderToBill, quotationToInvoice, toTradePayload, tradeProblems, tradeTotal,
@@ -365,8 +366,12 @@ function TradeForm({ kind }: { kind: TradeKind }) {
         )}
         {error && editable && <Card className="mb-4 border border-bad/25"><p role="alert" className="text-sm text-bad">{error}</p></Card>}
 
+        {!editable && (
+          <div className="flex justify-end"><DiscardButton draft={draft} backTo={list} disabled={busy} /></div>
+        )}
         {editable && (
           <div className="flex gap-3 justify-end">
+            <DiscardButton draft={draft} backTo={list} disabled={busy || uploading} />
             <Button variant="secondary" disabled={busy || uploading} onClick={() => save(false)}>Save draft</Button>
             <Button disabled={busy || uploading} onClick={() => save(true)}>Submit for approval</Button>
           </div>

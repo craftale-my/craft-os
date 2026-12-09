@@ -7,6 +7,7 @@ import type { AcDraft } from './types'
 const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchMaster: vi.fn(), fetchOpenItems: vi.fn(), saveDraft: vi.fn(), submitDraft: vi.fn() }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
+vi.mock('../../shared/lib/permissions', () => ({ useCan: () => ({ can: () => false }) }))
 
 import KnockOffFormPage from './KnockOffForm'
 

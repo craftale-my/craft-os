@@ -7,6 +7,7 @@ import { fetchDocument, fetchDraft, saveDraft, submitDraft } from './accountsApi
 import { TYPE_LABEL, isLedgerType, viewPath } from './docs'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { canEdit } from './draftStatus'
+import { DiscardButton } from './DiscardButton'
 import { formatCents } from './journal'
 import type { AcDraft, LedgerDocType } from './types'
 import { toViewModel, type ViewModel } from './view'
@@ -162,8 +163,12 @@ function VoidForm() {
       )}
       {error && <Card className="mb-4 border border-bad/25"><p role="alert" className="text-sm text-bad">{error}</p></Card>}
 
+      {!(editable && !alreadyVoid) && (
+        <div className="flex justify-end"><DiscardButton draft={draft} backTo={LIST} disabled={busy} /></div>
+      )}
       {editable && !alreadyVoid && (
         <div className="flex gap-3 justify-end">
+          <DiscardButton draft={draft} backTo={LIST} disabled={busy} />
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
           <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
         </div>

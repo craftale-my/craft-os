@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
+vi.mock('../../shared/lib/permissions', () => ({ useCan: () => ({ can: () => false }) }))
 
 import JournalFormPage from './JournalForm'
 

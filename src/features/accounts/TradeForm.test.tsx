@@ -11,6 +11,7 @@ vi.mock('./accountsApi', () => api)
 vi.mock('../../shared/lib/supabase', () => ({ supabase: {} }))
 vi.mock('./attachmentsApi', async (original) => ({ ...(await original<typeof import('./attachmentsApi')>()), ...files }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
+vi.mock('../../shared/lib/permissions', () => ({ useCan: () => ({ can: () => false }) }))
 
 import TradeFormPage from './TradeForm'
 

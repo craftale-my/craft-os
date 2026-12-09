@@ -7,6 +7,7 @@ import { fetchDraft, fetchMaster, fetchOpenItems, saveDraft, submitDraft } from 
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
+import { DiscardButton } from './DiscardButton'
 import { formatCents } from './journal'
 import { emptyKo, fromKoPayload, koMatchable, koProblems, koTotals, mergeKoLines, toKoPayload, type KoFormState } from './knockoff'
 import type { AcDraft, MasterRow } from './types'
@@ -169,8 +170,12 @@ export default function KnockOffFormPage() {
         <Card className="mb-4 border border-bad/25"><ul className="text-sm text-bad list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Card>
       )}
 
+      {!(editable && form.lines.length > 0) && (
+        <div className="flex justify-end"><DiscardButton draft={draft} backTo="/accounts/knockoffs" disabled={busy} /></div>
+      )}
       {editable && form.lines.length > 0 && (
         <div className="flex gap-3 justify-end">
+          <DiscardButton draft={draft} backTo="/accounts/knockoffs" disabled={busy} />
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
           <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
         </div>

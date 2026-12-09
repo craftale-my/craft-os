@@ -11,6 +11,7 @@ import {
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { ViewLink } from './ViewLink'
 import { canEdit } from './draftStatus'
+import { DiscardButton } from './DiscardButton'
 import { formatCents } from './journal'
 import type { AcDraft, MasterRow } from './types'
 
@@ -270,8 +271,12 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
         <Card className="mb-4 border border-bad/25"><ul className="text-sm text-bad list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Card>
       )}
 
+      {!editable && (
+        <div className="flex justify-end"><DiscardButton draft={draft} backTo={LIST[kind]} disabled={busy} /></div>
+      )}
       {editable && (
         <div className="flex gap-3 justify-end">
+          <DiscardButton draft={draft} backTo={LIST[kind]} disabled={busy} />
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
           <Button disabled={busy || methods.length === 0} onClick={() => save(true)}>Submit for approval</Button>
         </div>

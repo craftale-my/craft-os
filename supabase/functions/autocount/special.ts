@@ -60,6 +60,10 @@ async function voidResult(ports: PushPorts, d: DraftRow): Promise<Result> {
   if (r.kind === 'validation' && d.needs_lookup) {
     return { outcome: 'needs_review', f: { error: `AutoCount refused the void on a second attempt: ${r.message}` } }
   }
+  // AutoCount's own wording here ("Can't remove account … knocked off") does not say what to do.
+  if (r.kind === 'validation' && !knockOff && /knock(ed)?[\s-]*off/i.test(r.message)) {
+    return { outcome: 'failed_validation', f: { error: `${typed} is knocked off against another document. Delete its knock-off first, then void it. (AutoCount: ${r.message})` } }
+  }
   // A knock-off read a moment ago that the delete no longer finds is gone either way.
   return refusal(r, knockOff ? posted : absent)
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { TYPE_LABEL, draftPath, isLedgerType, listPath, printPath, viewPath } from './docs'
+import { TYPE_LABEL, canDiscard, draftPath, isLedgerType, listPath, printPath, viewPath } from './docs'
 
 describe('draftPath', () => {
   it('opens each document type on its own page', () => {
@@ -41,5 +41,26 @@ describe('type guards ignore inherited keys', () => {
   it('rejects prototype names', () => {
     expect(isLedgerType('toString')).toBe(false)
     expect(isLedgerType('constructor')).toBe(false)
+  })
+})
+
+describe('canDiscard', () => {
+  const d = (status: string, by = 'me') => ({ status, created_by: by }) as never
+  it('lets the author discard a draft, rejected or failed document', () => {
+    for (const s of ['draft', 'rejected', 'failed']) expect(canDiscard(d(s), 'me', false)).toBe(true)
+  })
+  it('refuses the author once the document is past that', () => {
+    for (const s of ['submitted', 'approved', 'pushing', 'posted', 'unknown', 'needs_review']) expect(canDiscard(d(s), 'me', true)).toBe(false)
+  })
+  it('lets an approver discard only a failed document of someone else', () => {
+    expect(canDiscard(d('failed', 'other'), 'me', true)).toBe(true)
+    expect(canDiscard(d('draft', 'other'), 'me', true)).toBe(false)
+    expect(canDiscard(d('rejected', 'other'), 'me', true)).toBe(false)
+    expect(canDiscard(d('failed', 'other'), 'me', false)).toBe(false)
+  })
+  it('refuses with no draft or no user', () => {
+    expect(canDiscard(null, 'me', true)).toBe(false)
+    expect(canDiscard(d('draft'), null, false)).toBe(false)
+    expect(canDiscard(d('draft'), undefined, false)).toBe(false)
   })
 })

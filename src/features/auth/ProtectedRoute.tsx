@@ -1,6 +1,7 @@
 import { Navigate } from 'react-router-dom'
 import { useAuth } from './AuthContext'
 import { useCan } from '../../shared/lib/permissions'
+import { useLookups } from '../../shared/lib/lookups'
 import type { Rank, Capability } from '../../shared/types'
 
 interface Props {
@@ -22,6 +23,7 @@ function Spinner() {
 export function ProtectedRoute({ children, requireRank, requireCap }: Props) {
   const { user, staff, loading } = useAuth()
   const { can } = useCan()
+  const { loading: capsLoading } = useLookups()
 
   if (loading) return <Spinner />
   if (!user) return <Navigate to="/login" replace />
@@ -30,6 +32,10 @@ export function ProtectedRoute({ children, requireRank, requireCap }: Props) {
   if (staff && !staff.onboarding_completed && staff.rank !== 'manager') {
     return <Navigate to="/onboarding" replace />
   }
+
+  // Role capabilities come from the database; until they arrive the built-in defaults would send a
+  // freshly loaded page to /profile even though the role does have the capability.
+  if (requireCap && capsLoading) return <Spinner />
 
   if (requireCap && !can(requireCap)) {
     return <Navigate to="/profile" replace />

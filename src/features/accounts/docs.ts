@@ -26,3 +26,15 @@ export const draftPath = (d: Pick<AcDraft, 'id' | 'doc_type'>): string | null =>
 /** The page that shows a document as AutoCount holds it. */
 export const viewPath = (t: LedgerDocType, docNo: string) => `/accounts/view/${t}/${encodeURIComponent(docNo)}`
 export const printPath = (t: LedgerDocType, docNo: string) => `/accounts/print/${t}/${encodeURIComponent(docNo)}`
+
+/** UI gate only; ac_discard enforces the same rule: the author, or an approver for a failed push. */
+export const canDiscard = (
+  draft: Pick<AcDraft, 'status' | 'created_by'> | null,
+  userId: string | null | undefined,
+  canApprove: boolean,
+): boolean => {
+  if (!draft) return false
+  if (draft.status !== 'draft' && draft.status !== 'rejected' && draft.status !== 'failed') return false
+  if (!!userId && draft.created_by === userId) return true
+  return draft.status === 'failed' && canApprove
+}

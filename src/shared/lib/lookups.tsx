@@ -50,15 +50,19 @@ export function LookupsProvider({ children }: { children: ReactNode }) {
 
   const load = useCallback(async () => {
     // Tolerates the tables not existing yet (pre-migration): data is null → [].
-    const [deptRes, empRes, srpRes] = await Promise.all([
-      supabase.from('departments').select('*').order('name'),
-      supabase.from('employment_types').select('*').order('name'),
-      supabase.from('system_role_permissions').select('*'),
-    ])
-    setDepartments((deptRes.data as Department[]) ?? [])
-    setEmploymentTypes((empRes.data as EmploymentType[]) ?? [])
-    setRoleCaps(buildRoleCaps((srpRes.data as SystemRolePermissionRow[]) ?? []))
-    setLoading(false)
+    try {
+      const [deptRes, empRes, srpRes] = await Promise.all([
+        supabase.from('departments').select('*').order('name'),
+        supabase.from('employment_types').select('*').order('name'),
+        supabase.from('system_role_permissions').select('*'),
+      ])
+      setDepartments((deptRes.data as Department[]) ?? [])
+      setEmploymentTypes((empRes.data as EmploymentType[]) ?? [])
+      setRoleCaps(buildRoleCaps((srpRes.data as SystemRolePermissionRow[]) ?? []))
+    } finally {
+      // Always ends: route guards wait on this flag.
+      setLoading(false)
+    }
   }, [])
 
   useEffect(() => { load() }, [load])

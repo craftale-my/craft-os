@@ -6,6 +6,7 @@ import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui
 import { fetchDraft, fetchMaster, fetchParty, saveDraft, submitDraft, type PartySide } from './accountsApi'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { canEdit } from './draftStatus'
+import { DiscardButton } from './DiscardButton'
 import { PARTY_WORDS, emptyParty, fromPartyPayload, partyFromRecord, partyProblems, toPartyPayload, type PartyFormState } from './party'
 import type { AcDraft, MasterRow } from './types'
 
@@ -155,8 +156,12 @@ function PartyForm({ side }: { side: PartySide }) {
             <Card className="mb-4 border border-bad/25"><ul role="alert" className="text-sm text-bad list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Card>
           )}
           {error && editable && <Card className="mb-4 border border-bad/25"><p role="alert" className="text-sm text-bad">{error}</p></Card>}
+          {!editable && (
+            <div className="flex justify-end"><DiscardButton draft={draft} backTo={list} disabled={busy} /></div>
+          )}
           {editable && (
             <div className="flex gap-3 justify-end">
+              <DiscardButton draft={draft} backTo={list} disabled={busy} />
               <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
               <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
             </div>

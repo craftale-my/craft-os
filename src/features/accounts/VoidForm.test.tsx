@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchDocument: vi.fn(), sav
 vi.mock('./accountsApi', () => api)
 vi.mock('../../shared/lib/procurement', () => ({ businessDateMYT: () => '2026-12-10' }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
+vi.mock('../../shared/lib/permissions', () => ({ useCan: () => ({ can: () => false }) }))
 
 import VoidFormPage from './VoidForm'
 

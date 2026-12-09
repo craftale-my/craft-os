@@ -95,8 +95,10 @@ describe('pushVoid', () => {
 
   it('maps every reply to the void', async () => {
     const run = async (r: AcReply) => { const p = ports({ voidDoc: vi.fn(async () => r) }); return [await pushVoid(p, voidDraft()), p.finish.mock.calls[0][2]] }
-    expect(await run({ kind: 'validation', message: 'Cannot void a document that has been knocked off' }))
-      .toEqual(['failed_validation', { error: 'Cannot void a document that has been knocked off' }])
+    expect(await run({ kind: 'validation', message: 'Document is locked' })).toEqual(['failed_validation', { error: 'Document is locked' }])
+    const ko = await run({ kind: 'validation', message: `Can't remove account "300-T001" because it was knocked off in Knock Off Entry.` })
+    expect(ko[0]).toBe('failed_validation')
+    expect((ko[1] as { error: string }).error).toMatch(/^\S+ is knocked off against another document\. Delete its knock-off first, then void it\. \(AutoCount: Can't remove/)
     for (const [r, outcome, f] of refusals) expect(await run(r)).toEqual([outcome, f])
     expect(await run({ kind: 'not_found' })).toEqual(['failed_validation', { error: 'AutoCount has no invoice I-000010' }])
   })
