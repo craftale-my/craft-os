@@ -14,6 +14,7 @@ export interface DailyDetail {
   shiftEnd: string | null
   leaveType: string | null        // scheduled_shifts.leave_type when the day is a leave marker
   missedClockIn: boolean          // a live work shift that ended unworked and unexcused
+  noClockOut: boolean             // clocked in, never clocked out, and the day is over (or the hourly job flagged it)
   distanceM: number | null        // clock_in_distance_m
 }
 
@@ -150,6 +151,15 @@ export function buildStaffReport(
         !att?.clock_in &&
         !(att && EXCUSED_STATUSES.has(att.status))
 
+      // "No clock-out" follows flag_missed_clock_outs(): 3 hours past the
+      // scheduled end, or 16 hours after clock-in when there is no shift to go
+      // by — or the hourly job has already flagged the row.
+      const clockOutDueMs = endsAt != null
+        ? endsAt.getTime() + 3 * 60 * 60 * 1000
+        : att?.clock_in ? new Date(att.clock_in).getTime() + MAX_SHIFT_MS : null
+      const noClockOut = !!att?.clock_in && !att.clock_out &&
+        (att.missed_clock_out === true || (clockOutDueMs != null && clockOutDueMs < now.getTime()))
+
       // The summary counts late minutes only from rows still recorded as late,
       // so the detail row must apply the same predicate or the expander
       // contradicts the total above it — a day re-marked present keeps its
@@ -178,6 +188,7 @@ export function buildStaffReport(
         shiftEnd: shift?.shift_type?.end_time ?? null,
         leaveType: shift?.leave_type ?? null,
         missedClockIn,
+        noClockOut,
         distanceM: att?.clock_in_distance_m ?? null,
       }
     })

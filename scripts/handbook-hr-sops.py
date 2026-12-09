@@ -19,6 +19,7 @@ spec.loader.exec_module(sops)
 
 A = []
 REFRESH = {2, 5, 15, 16}   # see main(): rewritten in place on the 2026-12-10 refresh
+REFRESH_2 = {5}            # rewritten again on the 2026-12-11 refresh
 
 
 def art(n, audience, zh, en):
@@ -136,43 +137,41 @@ art(5, 'all',
             table=(['假期类型', '系统里的规则'],
                    [['Annual Leave（年假）', '转正后才开始累积，每满一个月累积全年天数的十二分之一。全年天数按年资：未满 2 年 8 天，满 2 年 12 天，满 5 年 16 天。每年 1 月 1 日，余额超过结转上限的部分作废。'],
                     ['Medical Leave（病假）', '按年资：未满 2 年 14 天，满 2 年 18 天，满 5 年 22 天。必须上传 MC。'],
-                    ['Emergency Leave（紧急事假）', '来不及提前申请的急事。必须写清楚原因。系统只记录天数，不扣年假余额。'],
+                    ['Emergency Leave（紧急事假）', '来不及提前申请的急事。必须写清楚原因。批准后从年假余额里扣；年假不够的天数算无薪假。'],
                     ['PH Replacement（公共假期补假）', '用你的补假额度，见《公共假期与补假》。'],
                     ['Unpaid Leave（无薪假）', '没有额度上限，由经理决定是否批准。'],
-                    ['Maternity / Paternity Leave（产假 / 陪产假）', '系统没有设天数，由经理按法律批准。']]),
+                    ['Maternity / Paternity Leave（产假 / 陪产假）', '产假每次申请最多 98 天，陪产假最多 7 天，由经理批准。']]),
             steps=['打开侧栏的 Leave，查看你的余额。',
                    '点 + Apply Leave。',
-                   '选 Leave Type，填 Start Date、End Date 和 Reason。',
+                   '选 Leave Type，填 Start Date、End Date 和 Reason。年假、紧急事假和无薪假可以在 Length 选半天（上午或下午）。',
                    '病假必须在 Attachment 上传 MC，否则不能提交。',
                    '点 Submit Request。状态显示为 pending。',
                    '提交后系统会通知你的主管和分店经理。批准或拒绝后你会收到通知。',
                    '批准前想取消，点 Cancel。批准后要改，找主管。'],
-            extra=('要知道的事', ['天数按日历日计算，头尾两天都算。', '没有半天假。', '年假和补假不能超过可用余额，待批的申请已经先扣掉。', '突然生病：开工前先通知主管，当天或隔天补交申请和 MC。']),
+            extra=('要知道的事', ['天数按日历日计算，头尾两天都算。', '半天假算 0.5 天。请半天假那天照常打卡上班。', '你上传的 MC 只有你本人和审批的主管、经理能打开。', '年假和补假不能超过可用余额，待批的申请已经先扣掉。', '突然生病：开工前先通知主管，当天或隔天补交申请和 MC。']),
             records=['Leave 页里的申请记录和 MC'],
             notes=['年假要提前几天申请。',
-                   '产假和陪产假天数。《雇佣法令》规定产假 98 天、陪产假 7 天。',
-                   '紧急事假算有薪还是无薪，要不要从年假里扣，一年最多几天。']),
+                   '紧急事假一年最多几天。']),
     en=dict(title='Applying for leave', why='A day off without approved leave is an absence. Applying in the app creates the record and deducts the right balance.',
             who='The staff member applies. A supervisor or manager approves.', freq='Each time you need leave.',
             table=(['Leave type', 'The rule in the app'],
                    [['Annual Leave', 'Accrues only after confirmation: one twelfth of the yearly days for each completed month. Yearly days follow length of service: 8 under 2 years, 12 from 2 years, 16 from 5 years. On 1 January, any balance above the carryover cap is forfeited.'],
                     ['Medical Leave', 'By length of service: 14 days under 2 years, 18 from 2 years, 22 from 5 years. An MC must be uploaded.'],
-                    ['Emergency Leave', 'For urgent matters you could not apply for ahead. A clear reason is required. The app records the days and does not deduct annual leave.'],
+                    ['Emergency Leave', 'For urgent matters you could not apply for ahead. A clear reason is required. Once approved it is taken out of your annual leave; days your balance cannot cover are unpaid.'],
                     ['PH Replacement', 'Uses your PH credits. See "Public holidays and PH Replacement".'],
                     ['Unpaid Leave', 'No limit in the app. The manager decides.'],
-                    ['Maternity / Paternity Leave', 'No number of days set in the app. The manager approves according to the law.']]),
+                    ['Maternity / Paternity Leave', 'Up to 98 days per request for maternity leave and 7 for paternity leave. The manager approves.']]),
             steps=['Open Leave in the side menu and check your balance.',
                    'Tap + Apply Leave.',
-                   'Choose the Leave Type and enter the Start Date, End Date and Reason.',
+                   'Choose the Leave Type and enter the Start Date, End Date and Reason. For annual, emergency and unpaid leave you can pick a half day (morning or afternoon) under Length.',
                    'For medical leave, upload the MC under Attachment. You cannot submit without it.',
                    'Tap Submit Request. The status shows pending.',
                    'The app notifies your supervisor and the outlet managers. You are notified when it is approved or rejected.',
                    'To withdraw before it is approved, tap Cancel. After approval, speak to your supervisor.'],
-            extra=('Good to know', ['Days are calendar days, counting the first and the last.', 'There are no half days.', 'Annual leave and PH Replacement cannot exceed your available balance. Pending requests are already subtracted.', 'If you fall sick suddenly: tell your supervisor before the shift, then submit the request and MC that day or the next.']),
+            extra=('Good to know', ['Days are calendar days, counting the first and the last.', 'A half day counts as 0.5 day. Clock in as usual on a half-day leave.', 'Only you and the supervisors and managers who approve leave can open your MC.', 'Annual leave and PH Replacement cannot exceed your available balance. Pending requests are already subtracted.', 'If you fall sick suddenly: tell your supervisor before the shift, then submit the request and MC that day or the next.']),
             records=['Your requests and MCs on the Leave page'],
             notes=['How many days of notice annual leave needs.',
-                   'Maternity and paternity days. The Employment Act sets 98 days of maternity leave and 7 days of paternity leave.',
-                   'Whether Emergency Leave is paid or unpaid, whether it comes out of annual leave, and the yearly limit.']))
+                   'The yearly limit for Emergency Leave.']))
 
 art(6, 'all',
     zh=dict(title='公共假期与补假', why='店在公共假期照常营业。你在公假上班，或公假刚好是你的休息日，公司还你一天补假。补假 3 个月不用就过期。',
@@ -545,6 +544,17 @@ select v.id, c.id, v.sort_order, v.audience, 'published', v.title_zh, v.body_zh,
     with open(os.path.join(HERE, '..', 'supabase', 'seed-2026-12-10-handbook-hr-sops-refresh.sql'), 'w') as f:
         f.write(refresh)
     print(len(upd), 'articles refreshed')
+
+    # Second refresh (2026-12-11): half days, Emergency Leave out of annual
+    # leave, maternity / paternity days, private MCs. Applies to an article
+    # that is unedited, or was last touched by the first refresh.
+    upd2 = [u for a2, u in zip([a for a in A if a['n'] in REFRESH], upd) if a2['n'] in REFRESH_2]
+    with open(os.path.join(HERE, '..', 'supabase', 'seed-2026-12-11-handbook-hr-sops-refresh-2.sql'), 'w') as f:
+        f.write('-- GENERATED by scripts/handbook-hr-sops.py. Edit the text there, not here.\n'
+                '-- Rewrites the HR SOPs whose wording changed with the 2026-12-11 HR changes.\n'
+                '-- An article someone has edited in the app (updated_by set) is left alone.\n\n'
+                + '\n\n'.join(upd2) + '\n')
+    print(len(upd2), 'articles in refresh 2')
 
 
 if __name__ == '__main__':

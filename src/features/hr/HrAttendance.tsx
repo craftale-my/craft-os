@@ -850,7 +850,7 @@ export function AttendanceReport({ allStaff }: { allStaff: Staff[] }) {
       weekdayShort(d.date),
       shiftLabel(d),
       d.clockIn ? fmtClockOn(d.clockIn, d.date) : '—',
-      d.clockOut ? fmtClockOn(d.clockOut, d.date) : '—',
+      d.clockOut ? fmtClockOn(d.clockOut, d.date) : d.noClockOut ? 'No clock-out' : '—',
       fmtWorked(d.workedMinutes),
       breakCellText(breakAt(d, 1)),
       breakCellText(breakAt(d, 2)),
@@ -1039,7 +1039,16 @@ function DailyDetailTable({ days }: { days: DailyDetail[] }) {
                 <td className="px-2.5 py-1.5 text-brown-faint whitespace-nowrap">{weekdayShort(d.date)}</td>
                 <td className="px-2.5 py-1.5 text-brown-medium whitespace-nowrap">{shiftLabel(d)}</td>
                 <td className="px-2.5 py-1.5 text-brown-dark whitespace-nowrap">{d.clockIn ? fmtClockOn(d.clockIn, d.date) : '—'}</td>
-                <td className="px-2.5 py-1.5 text-brown-dark whitespace-nowrap">{d.clockOut ? fmtClockOn(d.clockOut, d.date) : '—'}</td>
+                <td className="px-2.5 py-1.5 text-brown-dark whitespace-nowrap">
+                  {d.clockOut ? fmtClockOn(d.clockOut, d.date) : d.noClockOut ? (
+                    <span
+                      className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[#FCF0EC] text-[#9E4A30]"
+                      title="Clocked in but never clocked out — a supervisor enters the time in the daily roster"
+                    >
+                      No clock-out
+                    </span>
+                  ) : '—'}
+                </td>
                 <td className="px-2.5 py-1.5 text-brown-dark whitespace-nowrap tabular-nums">{fmtWorked(d.workedMinutes)}</td>
                 {[b1, b2].map((b, i) => (
                   <td key={i} className="px-2.5 py-1.5 text-brown-medium whitespace-nowrap">

@@ -43,3 +43,59 @@ describe('pickPhGrantsFifo', () => {
     expect(grants[0].id).toBe('late')
   })
 })
+
+import { alDaysApproved, alDaysPending, splitEmergencyLeave, daysForService, leaveAttachmentPath } from './leave'
+
+describe('annual leave spent and reserved', () => {
+  const reqs = [
+    { leave_type: 'annual', status: 'approved', total_days: 2 },
+    { leave_type: 'annual', status: 'approved', total_days: 0.5 },
+    { leave_type: 'emergency', status: 'approved', total_days: 2, al_days: 1.5 },
+    { leave_type: 'medical', status: 'approved', total_days: 3 },
+    { leave_type: 'annual', status: 'pending', total_days: 1 },
+    { leave_type: 'emergency', status: 'pending', total_days: 0.5 },
+    { leave_type: 'annual', status: 'rejected', total_days: 4 },
+  ]
+  it('counts annual in full and only the annual part of emergency leave', () => {
+    expect(alDaysApproved(reqs)).toBe(4)
+  })
+  it('reserves pending annual and emergency requests in full', () => {
+    expect(alDaysPending(reqs)).toBe(1.5)
+  })
+})
+
+describe('splitEmergencyLeave', () => {
+  it('takes it all from annual leave when the balance covers it', () => {
+    expect(splitEmergencyLeave(2, 5.3)).toEqual({ alDays: 2, unpaidDays: 0 })
+  })
+  it('uses the balance in half-day steps and leaves the rest unpaid', () => {
+    expect(splitEmergencyLeave(2, 1.3)).toEqual({ alDays: 1, unpaidDays: 1 })
+    expect(splitEmergencyLeave(0.5, 0.4)).toEqual({ alDays: 0, unpaidDays: 0.5 })
+  })
+  it('is fully unpaid with no balance or a negative one', () => {
+    expect(splitEmergencyLeave(1, 0)).toEqual({ alDays: 0, unpaidDays: 1 })
+    expect(splitEmergencyLeave(1, -2)).toEqual({ alDays: 0, unpaidDays: 1 })
+  })
+})
+
+describe('daysForService', () => {
+  const bands: [number, number, number] = [8, 12, 16]
+  const on = new Date(2026, 11, 10)
+  it('picks the band from completed years', () => {
+    expect(daysForService('2025-06-01', bands, on)).toBe(8)
+    expect(daysForService('2024-12-11', bands, on)).toBe(8)
+    expect(daysForService('2024-12-10', bands, on)).toBe(12)
+    expect(daysForService('2021-12-10', bands, on)).toBe(16)
+    expect(daysForService(null, bands, on)).toBe(8)
+  })
+})
+
+describe('leaveAttachmentPath', () => {
+  it('keeps a stored path as it is', () => {
+    expect(leaveAttachmentPath('abc/1700.jpg')).toBe('abc/1700.jpg')
+  })
+  it('pulls the path out of an old public URL', () => {
+    expect(leaveAttachmentPath('https://x.supabase.co/storage/v1/object/public/leave-attachments/abc/17%2000.jpg'))
+      .toBe('abc/17 00.jpg')
+  })
+})
