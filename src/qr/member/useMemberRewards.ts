@@ -101,7 +101,8 @@ export function useMemberRewards({ api, member, active, now }: {
     }
     const m = memberRef.current.me
     const l = loadedRef.current && loadedRef.current.token === token ? loadedRef.current : null
-    const points = l && (m === null || l.at > meAt.current) ? l.rewards.points : (m?.points ?? 0)
+    // a tie (same millisecond) goes to the list: it is read after, and because of, that member read
+    const points = l && (m === null || l.at >= meAt.current) ? l.rewards.points : (m?.points ?? 0)
     setRedeem({ start: r, reward, points, me: m, gotAt: now() })
     setView('code')
   }, [api, token, now, setView])
