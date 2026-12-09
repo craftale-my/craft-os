@@ -8,8 +8,10 @@
 -- A2  ac_master: master data copied from AutoCount (source 'autocount', written by the Edge Function only) and
 --     three lists AutoCount's API does not expose (tax_code, journal_type, credit_term; source 'manual').
 -- A3  ac_drafts + ac_events: a document's life in Craft OS before and after it reaches AutoCount.
--- A4  Status functions. Users: ac_save_draft, ac_submit, ac_approve, ac_reject, ac_retry.
+-- A4  Status functions. Users: ac_save_draft, ac_submit, ac_approve, ac_reject, ac_retry, ac_resolve.
 --     Service role (the Edge Function): ac_claim, ac_finish.
+--     needs_review = the system cannot tell whether AutoCount has the document and will not retry it by itself;
+--     an approver checks AutoCount and calls ac_resolve (mark_posted with its number, or send_again).
 -- ============================================================================
 
 do $$ begin
@@ -76,7 +78,7 @@ create table if not exists ac_drafts (
   doc_type           text not null check (doc_type in ('receipt', 'payment', 'journal', 'purchase_invoice',
                                                        'quotation', 'invoice', 'credit_note', 'knock_off')),
   status             text not null default 'draft'
-                     check (status in ('draft', 'submitted', 'approved', 'pushing', 'posted', 'failed', 'unknown', 'rejected')),
+                     check (status in ('draft', 'submitted', 'approved', 'pushing', 'posted', 'failed', 'unknown', 'needs_review', 'rejected')),
   payload            jsonb not null,
   doc_date           date not null,
   party_code         text,
@@ -99,6 +101,10 @@ create table if not exists ac_drafts (
   needs_lookup       boolean not null default false,
   last_error         text
 );
+-- The table may already exist with the older status list: replace the check so it allows needs_review.
+alter table ac_drafts drop constraint if exists ac_drafts_status_check;
+alter table ac_drafts add constraint ac_drafts_status_check
+  check (status in ('draft', 'submitted', 'approved', 'pushing', 'posted', 'failed', 'unknown', 'needs_review', 'rejected'));
 create index if not exists ac_drafts_status_idx on ac_drafts (status, approved_at);
 create index if not exists ac_drafts_type_date_idx on ac_drafts (doc_type, doc_date desc);
 alter table ac_drafts enable row level security;
@@ -133,23 +139,42 @@ language sql security definer set search_path = public, pg_temp as $$
 $$;
 revoke all on function ac_log(uuid, text, jsonb) from public, anon, authenticated;
 
+-- For a journal the date, description and total are read from the payload, never from the caller's arguments,
+-- so the list and the approver see exactly what will be sent. Other document types keep the arguments for now.
 create or replace function ac_save_draft(p_id uuid, p_doc_type text, p_payload jsonb, p_doc_date date,
                                          p_party_code text, p_total numeric, p_description text) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v ac_drafts;
+  v_date  date := p_doc_date;
+  v_total numeric := coalesce(p_total, 0);
+  v_desc  text := coalesce(p_description, '');
 begin
   if not has_accounts_cap('accounts_entry') then
     raise exception 'You need Enter accounting documents to do this.';
   end if;
-  if p_id is null or p_doc_date is null or p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+  if p_id is null or p_payload is null or jsonb_typeof(p_payload) <> 'object'
+     or (p_doc_type is distinct from 'journal' and p_doc_date is null) then
     raise exception 'A draft needs an id, a date and a document.';
+  end if;
+  if p_doc_type = 'journal' then
+    begin
+      v_date := nullif(trim(coalesce(p_payload -> 'master' ->> 'docDate', '')), '')::date;
+    exception when others then
+      v_date := null;
+    end;
+    v_desc := coalesce(p_payload -> 'master' ->> 'description', '');
+    select coalesce(sum((e ->> 'dr')::numeric), 0) into v_total
+      from jsonb_array_elements(case when jsonb_typeof(p_payload -> 'details') = 'array'
+                                     then p_payload -> 'details' else '[]'::jsonb end) e
+     where jsonb_typeof(e -> 'dr') = 'number';
   end if;
   select * into v from ac_drafts where id = p_id for update;
   if not found then
+    if v_date is null then raise exception 'The journal has no date.'; end if;
     insert into ac_drafts (id, push_ref, doc_type, payload, doc_date, party_code, total, description, created_by)
-    values (p_id, 'CO-' || substr(replace(p_id::text, '-', ''), 1, 20), p_doc_type, p_payload, p_doc_date,
-            nullif(trim(coalesce(p_party_code, '')), ''), coalesce(p_total, 0), left(coalesce(p_description, ''), 200), auth.uid());
+    values (p_id, 'CO-' || substr(replace(p_id::text, '-', ''), 1, 20), p_doc_type, p_payload, v_date,
+            nullif(trim(coalesce(p_party_code, '')), ''), v_total, left(v_desc, 200), auth.uid());
     perform ac_log(p_id, 'created');
     return p_id;
   end if;
@@ -162,9 +187,10 @@ begin
   if v.doc_type is distinct from p_doc_type then
     raise exception 'A draft cannot change its document type.';
   end if;
+  if v_date is null then raise exception 'The journal has no date.'; end if;
   update ac_drafts set
-    payload = p_payload, doc_date = p_doc_date, party_code = nullif(trim(coalesce(p_party_code, '')), ''),
-    total = coalesce(p_total, 0), description = left(coalesce(p_description, ''), 200),
+    payload = p_payload, doc_date = v_date, party_code = nullif(trim(coalesce(p_party_code, '')), ''),
+    total = v_total, description = left(v_desc, 200),
     status = 'draft', submitted_at = null, approved_by = null, approved_at = null, reject_reason = null,
     fail_kind = null, last_error = null, next_attempt_at = null, updated_at = now()
   where id = p_id;
@@ -239,10 +265,41 @@ begin
   perform ac_log(p_id, 'retry');
 end $$;
 
+-- An approver settles a document the system could not settle itself (status needs_review):
+--   mark_posted — AutoCount has it: record its number.
+--   send_again  — AutoCount does not have it: queue it again with no lookup (the approver checked).
+-- push_attempts is kept (it is the claim token ac_finish checks), so one more unknown answer comes straight back here.
+create or replace function ac_resolve(p_id uuid, p_action text, p_doc_no text) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v ac_drafts;
+begin
+  if not has_accounts_cap('accounts_approve') then
+    raise exception 'You need Approve accounting documents to do this.';
+  end if;
+  select * into v from ac_drafts where id = p_id for update;
+  if not found then raise exception 'Document not found.'; end if;
+  if v.status <> 'needs_review' then raise exception 'Only a document that needs checking can be resolved.'; end if;
+  if p_action = 'mark_posted' then
+    if length(trim(coalesce(p_doc_no, ''))) = 0 then raise exception 'Enter the AutoCount document number.'; end if;
+    update ac_drafts set status = 'posted', autocount_doc_no = trim(p_doc_no), needs_lookup = false, fail_kind = null,
+                         last_error = null, next_attempt_at = null, updated_at = now()
+    where id = p_id;
+  elsif p_action = 'send_again' then
+    update ac_drafts set status = 'approved', needs_lookup = false, fail_kind = null, last_error = null,
+                         next_attempt_at = now(), updated_at = now()
+    where id = p_id;
+  else
+    raise exception 'Unknown action.';
+  end if;
+  perform ac_log(p_id, 'resolve_' || p_action, jsonb_strip_nulls(jsonb_build_object('doc_no', nullif(trim(coalesce(p_doc_no, '')), ''))));
+end $$;
+
 -- needs_lookup is cleared only by 'posted'. A refusal (validation, API key) says nothing about an EARLIER attempt
 -- whose answer was never known, so the next claim must still look the document up before sending.
 -- Claim one draft for pushing. needs_lookup turns true whenever the previous attempt's answer is not known
--- (status unknown, or a push that started over 5 minutes ago and never finished).
+-- (status unknown, or a push that started over 15 minutes ago and never finished). needs_review is never claimed.
+-- push_attempts doubles as the claim token: ac_finish only accepts the attempt number this claim returned.
 create or replace function ac_claim(p_id uuid default null) returns setof ac_drafts
 language sql security definer set search_path = public, pg_temp as $$
   update ac_drafts d set
@@ -252,46 +309,61 @@ language sql security definer set search_path = public, pg_temp as $$
     select c.id from ac_drafts c
     where (p_id is null or c.id = p_id)
       and ((c.status in ('approved', 'unknown') and coalesce(c.next_attempt_at, now()) <= now())
-           or (c.status = 'pushing' and c.push_started_at < now() - interval '5 minutes'))
+           or (c.status = 'pushing' and c.push_started_at < now() - interval '15 minutes'))
     order by c.approved_at
     for update skip locked
     limit 1)
   returning d.*;
 $$;
 
+-- Outcomes: posted, failed_validation, failed_auth, rate_limited, unknown, needs_review.
+-- unknown on the 6th attempt or later becomes needs_review: a lookup that never succeeds stops after about half an hour.
+drop function if exists ac_finish(uuid, text, text, text, text, timestamptz);
 create or replace function ac_finish(p_id uuid, p_outcome text, p_doc_no text, p_location text,
-                                     p_error text, p_retry_at timestamptz) returns void
+                                     p_error text, p_retry_at timestamptz, p_attempt integer) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v ac_drafts;
+  v_outcome text := p_outcome;
 begin
   select * into v from ac_drafts where id = p_id for update;
   if not found or v.status <> 'pushing' then
     raise exception 'ac_finish: document % is not being pushed', p_id;
   end if;
-  if p_outcome = 'posted' then
+  if p_attempt is null or p_attempt <> v.push_attempts then
+    raise exception 'ac_finish: attempt % of document % is no longer the current one', p_attempt, p_id;
+  end if;
+  if v_outcome = 'unknown' and v.push_attempts >= 6 then
+    v_outcome := 'needs_review';
+  end if;
+  if v_outcome = 'posted' then
     if length(trim(coalesce(p_doc_no, ''))) = 0 then
       raise exception 'ac_finish: a posted document needs its AutoCount number';
     end if;
     update ac_drafts set status = 'posted', autocount_doc_no = p_doc_no, autocount_location = p_location,
                          needs_lookup = false, fail_kind = null, last_error = null, next_attempt_at = null, updated_at = now()
     where id = p_id;
-  elsif p_outcome = 'failed_validation' then
+  elsif v_outcome = 'failed_validation' then
     update ac_drafts set status = 'failed', fail_kind = 'validation', last_error = left(p_error, 1000),
                          next_attempt_at = null, updated_at = now() where id = p_id;
-  elsif p_outcome = 'failed_auth' then
+  elsif v_outcome = 'failed_auth' then
     update ac_drafts set status = 'failed', fail_kind = 'auth', last_error = left(p_error, 1000),
                          next_attempt_at = null, updated_at = now() where id = p_id;
-  elsif p_outcome = 'rate_limited' then
+  elsif v_outcome = 'rate_limited' then
     update ac_drafts set status = 'approved', next_attempt_at = coalesce(p_retry_at, now() + interval '1 minute'),
                          updated_at = now() where id = p_id;
-  elsif p_outcome = 'unknown' then
+  elsif v_outcome = 'unknown' then
     update ac_drafts set status = 'unknown', needs_lookup = true, last_error = left(p_error, 1000),
                          next_attempt_at = now() + interval '5 minutes', updated_at = now() where id = p_id;
+  elsif v_outcome = 'needs_review' then
+    update ac_drafts set status = 'needs_review', last_error = left(p_error, 1000),
+                         next_attempt_at = null, updated_at = now() where id = p_id;
   else
     raise exception 'ac_finish: unknown outcome %', p_outcome;
   end if;
-  perform ac_log(p_id, 'push_' || p_outcome, jsonb_strip_nulls(jsonb_build_object('doc_no', p_doc_no, 'error', left(p_error, 1000))));
+  perform ac_log(p_id, 'push_' || v_outcome, jsonb_strip_nulls(jsonb_build_object(
+    'doc_no', p_doc_no, 'error', left(p_error, 1000), 'attempt', p_attempt,
+    'reported', case when v_outcome <> p_outcome then p_outcome end)));
 end $$;
 
 revoke all on function ac_save_draft(uuid, text, jsonb, date, text, numeric, text) from public, anon;
@@ -299,15 +371,17 @@ revoke all on function ac_submit(uuid) from public, anon;
 revoke all on function ac_approve(uuid) from public, anon;
 revoke all on function ac_reject(uuid, text) from public, anon;
 revoke all on function ac_retry(uuid) from public, anon;
+revoke all on function ac_resolve(uuid, text, text) from public, anon;
 grant execute on function ac_save_draft(uuid, text, jsonb, date, text, numeric, text) to authenticated;
 grant execute on function ac_submit(uuid) to authenticated;
 grant execute on function ac_approve(uuid) to authenticated;
 grant execute on function ac_reject(uuid, text) to authenticated;
 grant execute on function ac_retry(uuid) to authenticated;
+grant execute on function ac_resolve(uuid, text, text) to authenticated;
 revoke all on function ac_claim(uuid) from public, anon, authenticated;
-revoke all on function ac_finish(uuid, text, text, text, text, timestamptz) from public, anon, authenticated;
+revoke all on function ac_finish(uuid, text, text, text, text, timestamptz, integer) from public, anon, authenticated;
 grant execute on function ac_claim(uuid) to service_role;
-grant execute on function ac_finish(uuid, text, text, text, text, timestamptz) to service_role;
+grant execute on function ac_finish(uuid, text, text, text, text, timestamptz, integer) to service_role;
 
 notify pgrst, 'reload schema';
 select 'accounts applied' as result;
