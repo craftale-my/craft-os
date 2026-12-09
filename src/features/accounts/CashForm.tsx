@@ -1,0 +1,254 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { useAuth } from '../auth/AuthContext'
+import { businessDateMYT } from '../../shared/lib/procurement'
+import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
+import { fetchDraft, fetchMaster, fetchOpenItems, fetchPaymentMethods, saveDraft, submitDraft } from './accountsApi'
+import {
+  CASH_WORDS, cashProblems, cashTotals, emptyCash, emptyCashLine, emptyCashMethod, fromCashPayload, mergeSettle, toCashPayload,
+  type CashFormState, type CashKind, type CashLine, type CashMethod, type MethodInfo,
+} from './cashbook'
+import { DraftStatusBadge } from './DraftStatusBadge'
+import { canEdit } from './draftStatus'
+import { formatCents } from './journal'
+import type { AcDraft, MasterRow } from './types'
+
+const INPUT = 'w-full rounded-lg border border-border-mid bg-white px-3 h-10 text-sm text-brown-dark disabled:bg-cream disabled:text-brown-muted'
+const LABEL = 'block text-xs font-medium text-brown-muted mb-1'
+const LIST: Record<CashKind, string> = { receipt: '/accounts/receipts', payment: '/accounts/payments' }
+
+export default function CashFormPage({ kind }: { kind: CashKind }) {
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const { staff } = useAuth()
+  const w = CASH_WORDS[kind]
+  const today = useMemo(() => businessDateMYT(new Date()), [])
+  const [draftId] = useState(() => id ?? crypto.randomUUID())
+  const [draft, setDraft] = useState<AcDraft | null>(null)
+  const [form, setForm] = useState<CashFormState>(() => emptyCash(today))
+  const [parties, setParties] = useState<MasterRow[]>([])
+  const [accounts, setAccounts] = useState<MasterRow[]>([])
+  const [methods, setMethods] = useState<MethodInfo[]>([])
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [problems, setProblems] = useState<string[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [openError, setOpenError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const [party, acc, pm, existing] = await Promise.all([
+          fetchMaster(kind === 'receipt' ? 'debtor' : 'creditor'), fetchMaster('account'), fetchPaymentMethods(),
+          id ? fetchDraft(id) : Promise.resolve(null),
+        ])
+        if (!alive) return
+        setParties(party); setAccounts(acc); setMethods(pm)
+        if (id && (!existing || existing.doc_type !== kind)) setError('This document does not exist.')
+        else if (existing) { setDraft(existing); setForm(fromCashPayload(existing.payload, today)) }
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        if (alive) setLoading(false)
+      }
+    })()
+    return () => { alive = false }
+  }, [id, kind, today])
+
+  const editable = draft ? canEdit(draft, staff?.id) : !id
+  const party = form.partyCode.trim()
+  const knownParty = parties.some(p => p.code === party)
+
+  // The party's open invoices or bills, live from AutoCount, whenever an editable form names a known party.
+  useEffect(() => {
+    if (!editable || loading || !knownParty || !form.docDate) return
+    let alive = true
+    setOpenError(null)
+    fetchOpenItems(party, form.docDate)
+      .then(rows => { if (alive) setForm(f => ({ ...f, settle: mergeSettle(kind, f.settle, rows) })) })
+      .catch(e => { if (alive) setOpenError(e instanceof Error ? e.message : String(e)) })
+    return () => { alive = false }
+  }, [editable, loading, knownParty, party, form.docDate, kind])
+
+  const totals = cashTotals(form)
+  const setLine = (i: number, patch: Partial<CashLine>) => setForm(f => ({ ...f, lines: f.lines.map((l, n) => (n === i ? { ...l, ...patch } : l)) }))
+  const setMethod = (i: number, patch: Partial<CashMethod>) => setForm(f => ({ ...f, methods: f.methods.map((m, n) => (n === i ? { ...m, ...patch } : m)) }))
+  const setSettle = (docNo: string, amount: string) => setForm(f => ({ ...f, settle: f.settle.map(s => (s.docNo === docNo ? { ...s, amount } : s)) }))
+
+  const pickParty = (code: string) => setForm((f) => {
+    const found = parties.find(p => p.code === code.trim())
+    if (!found) return { ...f, partyCode: code, settle: [] }
+    const first = f.lines[0]
+    const lines = first && !first.accNo.trim() ? [{ ...first, accNo: found.code }, ...f.lines.slice(1)] : f.lines
+    return { ...f, partyCode: found.code, dealWith: f.dealWith.trim() ? f.dealWith : found.name, lines, settle: [] }
+  })
+
+  const save = async (thenSubmit: boolean) => {
+    setError(null)
+    const found = thenSubmit ? cashProblems(kind, form) : []
+    setProblems(found)
+    if (found.length) return
+    setBusy(true)
+    try {
+      await saveDraft({
+        id: draftId, docType: kind, payload: toCashPayload(form, methods), docDate: form.docDate || today,
+        partyCode: form.partyCode.trim() || null, total: totals.lines / 100, description: form.description.trim(),
+      })
+      if (thenSubmit) await submitDraft(draftId)
+      navigate(LIST[kind])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (loading) return <p className="p-6 text-sm text-brown-muted">Loading…</p>
+
+  return (
+    <div className="mx-auto max-w-5xl p-4 sm:p-6">
+      <PageHeader
+        eyebrow="Accounts"
+        title={id ? (kind === 'receipt' ? 'Receipt' : 'Payment') : (kind === 'receipt' ? 'New receipt' : 'New payment')}
+        subtitle={draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
+        actions={<>{draft && <DraftStatusBadge status={draft.status} />}<ButtonLink to={LIST[kind]} variant="ghost">Back</ButtonLink></>}
+      />
+
+      {draft?.status === 'rejected' && draft.reject_reason && (
+        <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad"><strong>Rejected:</strong> <span>{draft.reject_reason}</span></p></Card>
+      )}
+      {draft && (draft.status === 'failed' || draft.status === 'unknown' || draft.status === 'needs_review') && draft.last_error && (
+        <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad"><strong>AutoCount said:</strong> <span>{draft.last_error}</span></p></Card>
+      )}
+      {error && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{error}</p></Card>}
+
+      <Card className="mb-4">
+        <div className="grid gap-4 sm:grid-cols-3">
+          <div>
+            <label className={LABEL} htmlFor="cf-date">Date</label>
+            <input id="cf-date" type="date" className={INPUT} disabled={!editable} value={form.docDate} onChange={e => setForm(f => ({ ...f, docDate: e.target.value }))} />
+          </div>
+          <div>
+            <label className={LABEL} htmlFor="cf-party">{`${w.party} (optional)`}</label>
+            <input id="cf-party" list="cf-parties" className={INPUT} disabled={!editable} value={form.partyCode} onChange={e => pickParty(e.target.value)} />
+            <datalist id="cf-parties">{parties.map(p => <option key={p.code} value={p.code}>{p.name}</option>)}</datalist>
+          </div>
+          <div>
+            <label className={LABEL} htmlFor="cf-deal">{w.from}</label>
+            <input id="cf-deal" className={INPUT} maxLength={100} disabled={!editable} value={form.dealWith} onChange={e => setForm(f => ({ ...f, dealWith: e.target.value }))} />
+          </div>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 mt-4">
+          <div>
+            <label className={LABEL} htmlFor="cf-desc">Description</label>
+            <input id="cf-desc" className={INPUT} maxLength={80} disabled={!editable} value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
+          </div>
+          <div>
+            <label className={LABEL} htmlFor="cf-note">Note (optional)</label>
+            <input id="cf-note" className={INPUT} disabled={!editable} value={form.note} onChange={e => setForm(f => ({ ...f, note: e.target.value }))} />
+          </div>
+        </div>
+      </Card>
+
+      <Card padded={false} className="mb-4 overflow-x-auto">
+        <datalist id="cf-accounts">{accounts.map(a => <option key={a.code} value={a.code}>{a.name}</option>)}</datalist>
+        <table className="w-full text-sm min-w-[640px]">
+          <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
+            <th className="p-3 w-44">Account</th><th className="p-3">Description</th><th className="p-3 w-36 text-right">Amount</th><th className="p-3 w-10" />
+          </tr></thead>
+          <tbody>
+            {form.lines.map((l, i) => (
+              <tr key={i} className="border-b border-border-mid/60">
+                <td className="p-2">
+                  <input aria-label={`Line ${i + 1} account`} list="cf-accounts" className={INPUT} disabled={!editable} value={l.accNo} onChange={e => setLine(i, { accNo: e.target.value })} />
+                  <p className="text-[11px] text-brown-muted mt-0.5 truncate">{accounts.find(a => a.code === l.accNo)?.name ?? ''}</p>
+                </td>
+                <td className="p-2 align-top"><input aria-label={`Line ${i + 1} description`} className={INPUT} maxLength={100} disabled={!editable} value={l.description} onChange={e => setLine(i, { description: e.target.value })} /></td>
+                <td className="p-2 align-top"><input aria-label={`Line ${i + 1} amount`} inputMode="decimal" className={`${INPUT} text-right`} disabled={!editable} value={l.amount} onChange={e => setLine(i, { amount: e.target.value })} /></td>
+                <td className="p-2 align-top">
+                  {editable && form.lines.length > 1 && (
+                    <button type="button" aria-label={`Remove line ${i + 1}`} className="h-10 px-2 text-brown-muted hover:text-bad" onClick={() => setForm(f => ({ ...f, lines: f.lines.filter((_, n) => n !== i) }))}>×</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot><tr>
+            <td className="p-3" colSpan={2}>{editable && <Button variant="secondary" size="sm" onClick={() => setForm(f => ({ ...f, lines: [...f.lines, emptyCashLine()] }))}>Add line</Button>}</td>
+            <td className="p-3 text-right font-medium">{formatCents(totals.lines)}</td><td />
+          </tr></tfoot>
+        </table>
+      </Card>
+
+      <Card padded={false} className="mb-4 overflow-x-auto">
+        <table className="w-full text-sm min-w-[640px]">
+          <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
+            <th className="p-3 w-56">Payment method</th><th className="p-3">Cheque / reference no.</th><th className="p-3 w-36 text-right">Amount</th><th className="p-3 w-10" />
+          </tr></thead>
+          <tbody>
+            {form.methods.map((m, i) => (
+              <tr key={i} className="border-b border-border-mid/60">
+                <td className="p-2">
+                  <select aria-label={`Payment method ${i + 1}`} className={INPUT} disabled={!editable} value={m.paymentMethod} onChange={e => setMethod(i, { paymentMethod: e.target.value })}>
+                    <option value="">Select…</option>
+                    {methods.map(x => <option key={x.code} value={x.code}>{x.code}</option>)}
+                    {m.paymentMethod && !methods.some(x => x.code === m.paymentMethod) && <option value={m.paymentMethod}>{m.paymentMethod}</option>}
+                  </select>
+                </td>
+                <td className="p-2"><input aria-label={`Payment method ${i + 1} cheque number`} className={INPUT} maxLength={20} disabled={!editable} value={m.chequeNo} onChange={e => setMethod(i, { chequeNo: e.target.value })} /></td>
+                <td className="p-2"><input aria-label={`Payment method ${i + 1} amount`} inputMode="decimal" className={`${INPUT} text-right`} disabled={!editable} value={m.amount} onChange={e => setMethod(i, { amount: e.target.value })} /></td>
+                <td className="p-2">
+                  {editable && form.methods.length > 1 && (
+                    <button type="button" aria-label={`Remove payment method ${i + 1}`} className="h-10 px-2 text-brown-muted hover:text-bad" onClick={() => setForm(f => ({ ...f, methods: f.methods.filter((_, n) => n !== i) }))}>×</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot><tr>
+            <td className="p-3" colSpan={2}>{editable && <Button variant="secondary" size="sm" onClick={() => setForm(f => ({ ...f, methods: [...f.methods, emptyCashMethod()] }))}>Add payment method</Button>}</td>
+            <td className="p-3 text-right font-medium">{formatCents(totals.methods)}</td><td />
+          </tr></tfoot>
+        </table>
+      </Card>
+
+      {(form.settle.length > 0 || openError) && (
+        <Card padded={false} className="mb-4 overflow-x-auto">
+          <div className="p-3 border-b border-border-mid">
+            <h2 className="text-sm font-medium text-brown-dark">{w.settles}</h2>
+            <p className="text-xs text-brown-muted">Optional. After this {w.one} is posted, Craft OS knocks these off against it in AutoCount.</p>
+            {openError && <p className="text-xs text-bad mt-1">{`Could not load open documents: ${openError}`}</p>}
+          </div>
+          <table className="w-full text-sm min-w-[560px]">
+            <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
+              <th className="p-3 w-36">Document</th><th className="p-3 w-32">Date</th><th className="p-3 text-right">Still open</th><th className="p-3 w-36 text-right">Pay now</th>
+            </tr></thead>
+            <tbody>
+              {form.settle.map(s => (
+                <tr key={s.docNo} className="border-b border-border-mid/60">
+                  <td className="p-3 font-mono text-xs">{s.docNo}</td>
+                  <td className="p-3">{s.docDate}</td>
+                  <td className="p-3 text-right">{formatCents(Math.round(s.outstanding * 100))}</td>
+                  <td className="p-2"><input aria-label={`Pay ${s.docNo}`} inputMode="decimal" className={`${INPUT} text-right`} disabled={!editable} value={s.amount} onChange={e => setSettle(s.docNo, e.target.value)} /></td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot><tr><td className="p-3 text-xs text-brown-muted" colSpan={3}>Settled</td><td className="p-3 text-right font-medium">{formatCents(totals.settle)}</td></tr></tfoot>
+          </table>
+        </Card>
+      )}
+
+      {problems.length > 0 && (
+        <Card className="mb-4 border border-bad/25"><ul className="text-sm text-bad list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Card>
+      )}
+
+      {editable && (
+        <div className="flex gap-3 justify-end">
+          <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
+          <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
+        </div>
+      )}
+    </div>
+  )
+}
