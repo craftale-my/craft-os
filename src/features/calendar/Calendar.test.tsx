@@ -125,4 +125,18 @@ describe('CalendarPage', () => {
     const panel = screen.getByTestId('day-panel')
     expect(within(panel).getByText("Aina's birthday")).toBeTruthy()
   })
+
+  it('Add event opens the form, and a save reloads the month', async () => {
+    h.caps.add('manage_calendar')
+    h.api.saveEvent.mockResolvedValue({ ok: true })
+    renderPage()
+    await screen.findByTestId('agenda-list')
+    await waitFor(() => expect(h.api.loadEvents).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Add event' }))
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Crossover night' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(h.api.loadEvents).toHaveBeenCalledTimes(2))
+    expect(h.api.saveEvent).toHaveBeenCalledWith(null, expect.objectContaining({ title: 'Crossover night', starts_on: '2027-01-15' }))
+    expect(screen.queryByRole('heading', { name: 'Add event' })).toBeNull()
+  })
 })

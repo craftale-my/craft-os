@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { PageHeader } from '../../shared/components/ui'
 import { useCan } from '../../shared/lib/permissions'
 import { AgendaList, ItemRow } from './AgendaList'
+import { EventFormModal } from './EventFormModal'
 import { MonthGrid } from './MonthGrid'
 import { fmtDay, monthTitle, todayMY } from './dates'
 import { LAYERS } from './layers'
@@ -61,8 +62,8 @@ export default function CalendarPage() {
     })
   }
 
-  // Referenced so the slots type-check until Tasks 7 and 8 render their modals.
-  void openItem; void form; void reload
+  // Referenced so the slot type-checks until Task 8 renders the detail modal.
+  void openItem
 
   return (
     <div className="p-4 sm:p-8 max-w-6xl mx-auto">
@@ -130,6 +131,17 @@ export default function CalendarPage() {
       <div className="md:hidden">
         <AgendaList year={ym.y} month={ym.m} items={items} today={today} onOpenItem={setOpenItem} />
       </div>
+
+      {form && (
+        <EventFormModal
+          event={form.event}
+          defaultDate={form.date}
+          branches={data.branches}
+          exceptions={data.exceptions}
+          onClose={() => setForm(null)}
+          onSaved={() => { setForm(null); reload() }}
+        />
+      )}
     </div>
   )
 }
