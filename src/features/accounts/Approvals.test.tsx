@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import type { AcDraft } from './types'
+
+const api = vi.hoisted(() => ({
+  fetchDrafts: vi.fn(),
+  fetchStaffNames: vi.fn(),
+  approveDraft: vi.fn(),
+  rejectDraft: vi.fn(),
+  retryDraft: vi.fn(),
+  callAutocount: vi.fn(),
+}))
+vi.mock('./accountsApi', () => api)
+vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'owner' } }) }))
+
+import ApprovalsPage from './Approvals'
+
+const draft = (over: Partial<AcDraft>): AcDraft => ({
+  id: 'd1', push_ref: 'CO-1', doc_type: 'journal', status: 'submitted', doc_date: '2026-12-09', party_code: null,
+  total: 100, description: 'December accrual', created_by: 'acct', created_at: '', updated_at: '', submitted_at: '',
+  approved_by: null, approved_at: null, reject_reason: null, fail_kind: null, autocount_doc_no: null, last_error: null,
+  payload: { master: {}, details: [{ accNo: '904-0000', description: 'Salaries', dr: 100, cr: 0 }, { accNo: '410-0000', description: 'Accruals', dr: 0, cr: 100 }] },
+  ...over,
+})
+
+beforeEach(() => {
+  api.fetchStaffNames.mockResolvedValue({ acct: 'Aina', owner: 'Eric' })
+  api.approveDraft.mockResolvedValue(undefined)
+  api.rejectDraft.mockResolvedValue(undefined)
+  api.retryDraft.mockResolvedValue(undefined)
+  api.callAutocount.mockResolvedValue({ ok: true, data: { outcome: 'posted' } })
+})
+afterEach(() => { cleanup(); vi.clearAllMocks() })
+
+const show = () => render(<MemoryRouter><ApprovalsPage /></MemoryRouter>)
+
+describe('ApprovalsPage', () => {
+  it('shows the lines and who entered the document', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({})])
+    show()
+    expect(await screen.findByText('December accrual')).toBeTruthy()
+    expect(screen.getByText('Entered by Aina')).toBeTruthy()
+    expect(screen.getByText('904-0000')).toBeTruthy()
+  })
+
+  it('approves, sends to AutoCount and reloads', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({})])
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(api.callAutocount).toHaveBeenCalledWith({ action: 'push', draftId: 'd1' }))
+    expect(api.approveDraft).toHaveBeenCalledWith('d1')
+    await waitFor(() => expect(api.fetchDrafts).toHaveBeenCalledTimes(2))
+  })
+
+  it('says so when the approved document did not reach AutoCount yet', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({})])
+    api.callAutocount.mockResolvedValue({ ok: true, data: { outcome: 'unknown' } })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText(/Approved\. AutoCount has not confirmed it yet/)).toBeTruthy()
+  })
+
+  it('offers no approval of a document you entered yourself', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({ created_by: 'owner' })])
+    show()
+    expect(await screen.findByText('You entered this, so someone else must approve it.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
+  it('needs a reason to reject', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({})])
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Reject' }))
+    const box = screen.getByLabelText('Reason for rejecting')
+    const confirm = screen.getByRole('button', { name: 'Confirm reject' }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    fireEvent.change(box, { target: { value: 'Wrong account' } })
+    fireEvent.click(confirm)
+    await waitFor(() => expect(api.rejectDraft).toHaveBeenCalledWith('d1', 'Wrong account'))
+  })
+
+  it('offers Retry for a push that failed on the API key, and shows what AutoCount said', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({ id: 'd9', status: 'failed', fail_kind: 'auth', last_error: '401 Unauthorized.' })])
+    show()
+    const card = (await screen.findByText('401 Unauthorized.')).closest('[data-draft]') as HTMLElement
+    fireEvent.click(within(card).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(api.retryDraft).toHaveBeenCalledWith('d9'))
+    await waitFor(() => expect(api.callAutocount).toHaveBeenCalledWith({ action: 'push', draftId: 'd9' }))
+  })
+})
