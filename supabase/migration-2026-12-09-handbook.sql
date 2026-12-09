@@ -56,8 +56,11 @@ create unique index if not exists handbook_categories_name_key on handbook_categ
 create table if not exists handbook_articles (
   id           uuid primary key default gen_random_uuid(),
   category_id  uuid not null references handbook_categories(id) on delete restrict,
-  title        text not null,
-  body_html    text not null default '',
+  -- One article, two languages. Either may be left empty; a language exists once it has a title.
+  title_zh     text not null default '',
+  body_zh      text not null default '',
+  title_en     text not null default '',
+  body_en      text not null default '',
   audience     text not null default 'all',
   status       text not null default 'draft',
   created_by   uuid references staff(id) on delete set null,
@@ -68,11 +71,13 @@ create table if not exists handbook_articles (
 
 alter table handbook_articles drop constraint if exists handbook_articles_title_check;
 alter table handbook_articles add  constraint handbook_articles_title_check
-  check (title = btrim(title) and char_length(title) between 1 and 120);
+  check (title_zh = btrim(title_zh) and char_length(title_zh) <= 120
+     and title_en = btrim(title_en) and char_length(title_en) <= 120
+     and (title_zh <> '' or title_en <> ''));
 
 alter table handbook_articles drop constraint if exists handbook_articles_body_check;
 alter table handbook_articles add  constraint handbook_articles_body_check
-  check (char_length(body_html) <= 200000);
+  check (char_length(body_zh) <= 200000 and char_length(body_en) <= 200000);
 
 alter table handbook_articles drop constraint if exists handbook_articles_audience_check;
 alter table handbook_articles add  constraint handbook_articles_audience_check
@@ -82,7 +87,7 @@ alter table handbook_articles drop constraint if exists handbook_articles_status
 alter table handbook_articles add  constraint handbook_articles_status_check
   check (status in ('draft', 'published'));
 
-create index if not exists handbook_articles_category_idx on handbook_articles (category_id, title);
+create index if not exists handbook_articles_category_idx on handbook_articles (category_id);
 
 -- Who and when are the server's to say, not the client's.
 create or replace function handbook_articles_stamp() returns trigger

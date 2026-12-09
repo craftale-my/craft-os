@@ -1,8 +1,10 @@
--- First Handbook article: the outlet compliance checklist (owner's notes, 2026-12-04).
+-- First Handbook article: the outlet compliance checklist (owner's notes, 2026-12-04),
+-- in Chinese and English.
 -- Run after migration-2026-12-09-handbook.sql. Idempotent: skipped when the title exists.
 -- The owner or HR edits it in the app afterwards; this script never overwrites it.
-insert into handbook_articles (category_id, title, audience, status, body_html)
-select c.id, '拿到 License 后：各部门检查清单', 'managers', 'published', $html$
+insert into handbook_articles (category_id, audience, status, title_zh, body_zh, title_en, body_en)
+select c.id, 'managers', 'published',
+       '拿到 License 后：各部门检查清单', $zh$
 <p>新店拿到 License 开始营业后，下面五个部门会来检查。每一项都写了店里要准备什么。标有“待确认”的地方还没有向经办人核实。</p>
 <h2>1. DBKL（市政局）</h2>
 <table>
@@ -47,7 +49,53 @@ select c.id, '拿到 License 后：各部门检查清单', 'managers', 'publishe
 <li>Pest control 合约</li>
 <li>外劳 permit</li>
 </ul>
-$html$
+$zh$,
+       'After the licence: what each department inspects', $en$
+<p>Once a new outlet has its licence and opens, five departments may come to inspect. Each row says what the outlet must have ready. Points marked "To confirm" have not yet been checked with the agent handling the licence.</p>
+<h2>1. DBKL (City Hall)</h2>
+<table>
+<tr><th>What they check</th><th>What the outlet prepares</th></tr>
+<tr><td>The licence matches the application</td><td>Display the original licence where it can be seen. The address, company name and unit number match the premises.</td></tr>
+<tr><td>The business run matches what was applied for</td><td>Do not trade beyond the scope applied for.</td></tr>
+<tr><td>Ratio of foreign workers to local staff</td><td>Foreign workers must not outnumber local staff. Keep a staff list ready. (To confirm: the name of the "58" rule and the exact ratio.)</td></tr>
+<tr><td>Foreign workers hold a permit for the job they do</td><td>Keep a copy of each worker's permit on file. The sector and employer on the permit match this outlet.</td></tr>
+</table>
+<h2>2. Bomba (Fire and Rescue)</h2>
+<table>
+<tr><th>What they check</th><th>What the outlet prepares</th></tr>
+<tr><td>Fire extinguishers</td><td>Enough of them, in date, at the right pressure, and easy to reach.</td></tr>
+<tr><td>Exit signs and emergency lights</td><td>All lit. Emergency lights come on by themselves in a power cut.</td></tr>
+<tr><td>Escape routes</td><td>Nothing blocks the back door or any walkway.</td></tr>
+<tr><td>Gas cylinders</td><td>No more than 5 cylinders per outlet.</td></tr>
+</table>
+<h2>3. KKM (Ministry of Health)</h2>
+<table>
+<tr><th>What they check</th><th>What the outlet prepares</th></tr>
+<tr><td>Kursus Pengendali Makanan (food handler course)</td><td>At least 60% of staff hold the certificate. Keep copies on file.</td></tr>
+<tr><td>Suntikan Typhoid (typhoid vaccination)</td><td>At least 60% of staff are vaccinated. Keep copies of the vaccination cards on file.</td></tr>
+<tr><td>FoSIM certificate</td><td>The outlet is registered in FoSIM. Keep a printed certificate.</td></tr>
+<tr><td>Pest control certificate</td><td>A contract with a pest control company. Keep the certificate and the record of each visit.</td></tr>
+</table>
+<p>To confirm: whether 60% is only the line inspectors accept on site. The Food Hygiene Regulations 2009 may require every food handler to be trained and vaccinated. Aim for 100% and arrange both when a new staff member joins.</p>
+<h2>4. Bangunan (Building department)</h2>
+<ul>
+<li>Keep a copy of the interior renovation drawings. The actual layout matches the drawings.</li>
+</ul>
+<h2>5. Exterior renovation permit</h2>
+<ul>
+<li>Renovation to the outside of the shop needs a permit. Keep the approval on file.</li>
+<li>To confirm: the name of the department (the original note says "Belangcang", possibly Perancang), and whether the signboard permit is included.</li>
+</ul>
+<h2>Items that expire</h2>
+<p>Each of these has an expiry date. Set a reminder for each:</p>
+<ul>
+<li>Licence</li>
+<li>Fire extinguishers</li>
+<li>Typhoid vaccination (usually valid for 3 years)</li>
+<li>Pest control contract</li>
+<li>Foreign worker permits</li>
+</ul>
+$en$
   from handbook_categories c
  where c.name = 'Outlet Compliance'
-   and not exists (select 1 from handbook_articles a where a.title = '拿到 License 后：各部门检查清单');
+   and not exists (select 1 from handbook_articles a where a.title_zh = '拿到 License 后：各部门检查清单');

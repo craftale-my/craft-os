@@ -3,33 +3,37 @@ import { groupArticles, neighbour, sortCategories } from './group'
 import type { HandbookArticleSummary, HandbookCategory } from './types'
 
 const cat = (id: string, name: string, sort_order: number): HandbookCategory => ({ id, name, sort_order })
-const art = (id: string, category_id: string, title: string): HandbookArticleSummary => ({
-  id, category_id, title, audience: 'all', status: 'published', updated_at: '2026-12-09T00:00:00Z',
+const art = (id: string, category_id: string, title_en: string, title_zh = ''): HandbookArticleSummary => ({
+  id, category_id, title_en, title_zh, audience: 'all', status: 'published', updated_at: '2026-12-09T00:00:00Z',
 })
 
 const cats = [cat('hr', 'HR', 20), cat('oc', 'Outlet Compliance', 10), cat('k', 'Kitchen', 30)]
-const arts = [art('1', 'hr', 'Leave rules'), art('2', 'oc', 'Licence checks'), art('3', 'hr', 'Annual review')]
+const arts = [art('1', 'hr', 'Leave rules', '请假规则'), art('2', 'oc', 'Licence checks'), art('3', 'hr', 'Annual review')]
 
 describe('groupArticles', () => {
   it('orders categories by sort_order and articles by title', () => {
-    const groups = groupArticles(cats, arts, '', false)
+    const groups = groupArticles(cats, arts, '', false, 'en')
     expect(groups.map(g => g.category.id)).toEqual(['oc', 'hr'])
-    expect(groups[1].articles.map(a => a.title)).toEqual(['Annual review', 'Leave rules'])
+    expect(groups[1].articles.map(a => a.title_en)).toEqual(['Annual review', 'Leave rules'])
   })
 
   it('drops empty categories for readers and keeps them for editors', () => {
-    expect(groupArticles(cats, arts, '', false).map(g => g.category.id)).not.toContain('k')
-    expect(groupArticles(cats, arts, '', true).map(g => g.category.id)).toEqual(['oc', 'hr', 'k'])
+    expect(groupArticles(cats, arts, '', false, 'en').map(g => g.category.id)).not.toContain('k')
+    expect(groupArticles(cats, arts, '', true, 'en').map(g => g.category.id)).toEqual(['oc', 'hr', 'k'])
   })
 
   it('searches titles without regard to case, and hides empty categories while searching', () => {
-    const groups = groupArticles(cats, arts, '  LEAVE ', true)
+    const groups = groupArticles(cats, arts, '  LEAVE ', true, 'en')
     expect(groups.map(g => g.category.id)).toEqual(['hr'])
     expect(groups[0].articles.map(a => a.id)).toEqual(['1'])
   })
 
+  it('finds an article by its title in the other language', () => {
+    expect(groupArticles(cats, arts, '请假', false, 'en')[0].articles.map(a => a.id)).toEqual(['1'])
+  })
+
   it('returns nothing when no title matches', () => {
-    expect(groupArticles(cats, arts, 'payroll', true)).toEqual([])
+    expect(groupArticles(cats, arts, 'payroll', true, 'en')).toEqual([])
   })
 })
 

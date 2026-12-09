@@ -16,21 +16,26 @@ export interface HandbookCategory {
 export interface HandbookArticleSummary {
   id: string
   category_id: string
-  title: string
+  /** '' when the article has no Chinese / English version. At least one is set. */
+  title_zh: string
+  title_en: string
   audience: HandbookAudience
   status: HandbookStatus
   updated_at: string
 }
 
 export interface HandbookArticle extends HandbookArticleSummary {
-  body_html: string
+  body_zh: string
+  body_en: string
   updater: { name: string } | null
 }
 
 export interface ArticleInput {
   category_id: string
-  title: string
-  body_html: string
+  title_zh: string
+  body_zh: string
+  title_en: string
+  body_en: string
   audience: HandbookAudience
   status: HandbookStatus
 }

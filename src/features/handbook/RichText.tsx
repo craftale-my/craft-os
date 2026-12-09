@@ -91,13 +91,17 @@ function Toolbar({ editor }: { editor: Editor }) {
 }
 
 /** `initialHtml` is read once, when the editor mounts; remount (key) to load another article. */
-export function RichTextEditor({ initialHtml, onChange }: { initialHtml: string; onChange: (html: string) => void }) {
+export function RichTextEditor({ initialHtml, onChange, label = 'Article body' }: {
+  initialHtml: string
+  onChange: (html: string) => void
+  label?: string
+}) {
   const editor = useEditor({
     extensions: EXTENSIONS,
     content: initialHtml,
     // The toolbar's pressed states follow the selection.
     shouldRerenderOnTransaction: true,
-    editorProps: { attributes: { class: 'min-h-[320px] px-4 py-3 focus:outline-none', 'aria-label': 'Article body' } },
+    editorProps: { attributes: { class: 'min-h-[320px] px-4 py-3 focus:outline-none', 'aria-label': label } },
     // An empty document is "<p></p>"; store that as nothing.
     onUpdate: ({ editor }) => onChange(editor.isEmpty ? '' : editor.getHTML()),
   })

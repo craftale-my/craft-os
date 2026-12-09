@@ -21,7 +21,7 @@ export async function listCategories(): Promise<HandbookCategory[]> {
 export async function listArticles(): Promise<HandbookArticleSummary[]> {
   const { data, error } = await supabase
     .from('handbook_articles')
-    .select('id, category_id, title, audience, status, updated_at')
+    .select('id, category_id, title_zh, title_en, audience, status, updated_at')
   if (error) throw new Error(error.message)
   return (data ?? []) as HandbookArticleSummary[]
 }
@@ -30,7 +30,7 @@ export async function listArticles(): Promise<HandbookArticleSummary[]> {
 export async function getArticle(id: string): Promise<HandbookArticle | null> {
   const { data, error } = await supabase
     .from('handbook_articles')
-    .select('id, category_id, title, audience, status, updated_at, body_html, updater:staff!handbook_articles_updated_by_fkey(name)')
+    .select('id, category_id, title_zh, title_en, audience, status, updated_at, body_zh, body_en, updater:staff!handbook_articles_updated_by_fkey(name)')
     .eq('id', id)
     .maybeSingle()
   if (error) throw new Error(error.message)

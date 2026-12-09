@@ -31,6 +31,23 @@ Reordering rewrites the whole order as 10, 20, 30….
 Empty states: no articles the reader may see → "No articles yet."; search with
 no match → "No articles match your search."
 
+## Languages (added 2026-12-09, owner's choice)
+
+One article holds a Chinese and an English version: `title_zh` / `body_zh` and
+`title_en` / `body_en`. Either may be empty; a language exists for an article
+once it has a title, and at least one title is required. Neither is primary.
+
+- The reader picks 中文 or English on `/handbook`; the choice is remembered on
+  the device (first visit: Chinese on a Chinese-language device, else English).
+- Lists show the title in that language, falling back to the other. Search
+  matches either title.
+- An article with both shows a 中文 / English switch. An article with one shows
+  it to everyone, with "Not available in English yet. Showing 中文." when it is
+  not the reader's language.
+- The editor has a language switch; each language has its own title and body.
+  Content in a language with no title is refused, since it would never show.
+- The app's own labels stay English.
+
 ## Permissions
 
 - **Read.** Each article has an audience: `all` ("All staff") or `managers`
@@ -53,8 +70,8 @@ handbook_categories
 handbook_articles
   id uuid pk default gen_random_uuid()
   category_id uuid not null references handbook_categories on delete restrict
-  title text not null                 -- 1..120 chars, trimmed
-  body_html text not null default ''  -- <= 200 000 chars
+  title_zh, title_en text not null default ''  -- trimmed, <= 120; at least one set
+  body_zh, body_en text not null default ''    -- HTML, <= 200 000 chars each
   audience text not null default 'all'    check in ('all','managers')
   status text not null default 'draft'    check in ('draft','published')
   created_by uuid references staff on delete set null
@@ -85,7 +102,7 @@ RLS:
 ## Editor and rendering
 
 TipTap (`@tiptap/react`, starter kit, table extensions): headings H2/H3, bold,
-italic, bullet and numbered lists, tables, undo/redo. The body is stored as
+italic, bullet and numbered lists, tables, undo/redo. Each body is stored as
 HTML. Reading uses the same TipTap schema in read-only mode, which parses the
 HTML and drops anything outside the schema (scripts, event handlers, unknown
 tags), so stored HTML is never injected raw. Handbook pages are lazy-loaded so
@@ -98,8 +115,9 @@ no navigation blocker).
 ## First content
 
 The migration seeds two categories, "Outlet Compliance" and "HR". A separate
-seed script inserts the article "拿到 License 后：各部门检查清单" (Chinese,
-audience Managers only, published) under Outlet Compliance. The
+seed script inserts the article "拿到 License 后：各部门检查清单" / "After the
+licence: what each department inspects" (both languages, audience Managers
+only, published) under Outlet Compliance. The
 three points the owner has not yet confirmed are marked 待确认 in the article.
 
 ## Not in this version

@@ -28,11 +28,11 @@ begin
   perform set_config('request.jwt.claims', json_build_object('sub', v_owner, 'role', 'authenticated')::text, true);
   if not has_handbook_cap('manage_handbook') then raise exception 'FAIL B: owner lacks manage_handbook'; end if;
   insert into handbook_categories (name, sort_order) values ('[VERIFY] Cat', 99) returning id into v_cat;
-  insert into handbook_articles (category_id, title, body_html, audience, status, created_by)
+  insert into handbook_articles (category_id, title_en, body_en, audience, status, created_by)
     values (v_cat, '[VERIFY] all',      '<p>a</p>', 'all',      'published', v_staff) returning id into v_all;
-  insert into handbook_articles (category_id, title, body_html, audience, status)
+  insert into handbook_articles (category_id, title_en, body_en, audience, status)
     values (v_cat, '[VERIFY] managers', '<p>m</p>', 'managers', 'published') returning id into v_mgronly;
-  insert into handbook_articles (category_id, title, body_html, audience, status)
+  insert into handbook_articles (category_id, title_en, body_en, audience, status)
     values (v_cat, '[VERIFY] draft',    '<p>d</p>', 'all',      'draft') returning id into v_draft;
   select created_by into v_by from handbook_articles where id = v_all;
   if v_by is distinct from v_owner then raise exception 'FAIL B: created_by not stamped by the server'; end if;
@@ -47,11 +47,11 @@ begin
   select count(*) into v_n from handbook_categories where id = v_cat;
   if v_n <> 1 then raise exception 'FAIL C: staff cannot read categories'; end if;
   begin
-    insert into handbook_articles (category_id, title) values (v_cat, '[VERIFY] by staff');
+    insert into handbook_articles (category_id, title_en) values (v_cat, '[VERIFY] by staff');
     raise exception 'FAIL C: staff inserted an article';
   exception when insufficient_privilege then null;
   end;
-  update handbook_articles set title = '[VERIFY] hacked' where id = v_all;
+  update handbook_articles set title_en = '[VERIFY] hacked' where id = v_all;
   get diagnostics v_n = row_count;
   if v_n <> 0 then raise exception 'FAIL C: staff updated an article'; end if;
   delete from handbook_articles where id = v_all;
@@ -83,7 +83,7 @@ begin
   perform set_config('role', 'authenticated', true);
   select count(*) into v_n from handbook_articles where category_id = v_cat;
   if v_n <> 3 then raise exception 'FAIL E: manager with the override sees % (expected 3)', v_n; end if;
-  update handbook_articles set title = '[VERIFY] edited' where id = v_draft;
+  update handbook_articles set title_zh = '[VERIFY] 已改' where id = v_draft;
   get diagnostics v_n = row_count;
   if v_n <> 1 then raise exception 'FAIL E: manager with the override could not edit'; end if;
   select updated_by into v_by from handbook_articles where id = v_draft;
@@ -97,10 +97,16 @@ begin
   exception when foreign_key_violation then null;
   end;
   begin
-    insert into handbook_articles (category_id, title, audience) values (v_cat, '[VERIFY] bad', 'everyone');
+    insert into handbook_articles (category_id, title_en, audience) values (v_cat, '[VERIFY] bad', 'everyone');
     raise exception 'FAIL F: bad audience accepted';
   exception when check_violation then null;
   end;
+  begin
+    insert into handbook_articles (category_id, body_zh) values (v_cat, '<p>no title in either language</p>');
+    raise exception 'FAIL F: article with no title accepted';
+  exception when check_violation then null;
+  end;
+  insert into handbook_articles (category_id, title_zh) values (v_cat, '[VERIFY] 只有中文');
   perform set_config('request.jwt.claims', '', true);
   select count(*) into v_n from handbook_articles;
   if v_n <> 0 then raise exception 'FAIL F: signed-out caller reads % articles', v_n; end if;

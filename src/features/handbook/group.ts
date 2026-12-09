@@ -1,4 +1,6 @@
 import type { HandbookArticleSummary, HandbookCategory } from './types'
+import { titleIn } from './lang'
+import type { Lang } from './lang'
 
 export interface CategoryGroup {
   category: HandbookCategory
@@ -10,8 +12,8 @@ export function sortCategories(categories: HandbookCategory[]): HandbookCategory
 }
 
 /**
- * Articles under their categories, in category order then by title.
- * A search matches the title, ignoring case. Empty categories are kept only
+ * Articles under their categories, in category order then by the title shown
+ * in the reader's language. A search matches either language's title, ignoring case. Empty categories are kept only
  * when `keepEmpty` is set and nothing is being searched (an editor needs to see
  * a category they have just made; a reader does not).
  */
@@ -20,15 +22,16 @@ export function groupArticles(
   articles: HandbookArticleSummary[],
   query: string,
   keepEmpty: boolean,
+  lang: Lang,
 ): CategoryGroup[] {
   const q = query.trim().toLowerCase()
-  const matching = q ? articles.filter(a => a.title.toLowerCase().includes(q)) : articles
+  const matching = q ? articles.filter(a => a.title_zh.toLowerCase().includes(q) || a.title_en.toLowerCase().includes(q)) : articles
   return sortCategories(categories)
     .map(category => ({
       category,
       articles: matching
         .filter(a => a.category_id === category.id)
-        .sort((a, b) => a.title.localeCompare(b.title)),
+        .sort((a, b) => titleIn(a, lang).localeCompare(titleIn(b, lang))),
     }))
     .filter(g => g.articles.length > 0 || (keepEmpty && !q))
 }

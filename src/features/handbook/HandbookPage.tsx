@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronRight, Plus, Search } from 'lucide-react'
 import { useCan } from '../../shared/lib/permissions'
-import { Badge, Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
+import { Badge, Button, ButtonLink, Card, PageHeader, SegmentedTabs } from '../../shared/components/ui'
 import { listArticles, listCategories } from './api'
 import { groupArticles } from './group'
 import { AUDIENCE_LABELS } from './types'
 import type { HandbookArticleSummary, HandbookCategory } from './types'
 import { CategorySheet } from './CategorySheet'
 import { formatDay } from './format'
+import { LANGS, LANG_LABELS, titleIn, useHandbookLang } from './lang'
 
 export default function HandbookPage() {
   const { can } = useCan()
@@ -18,6 +19,7 @@ export default function HandbookPage() {
   const [query, setQuery] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const [managing, setManaging] = useState(false)
+  const [lang, setLang] = useHandbookLang()
 
   useEffect(() => {
     let live = true
@@ -28,7 +30,7 @@ export default function HandbookPage() {
     return () => { live = false }
   }, [reloadKey])
 
-  const groups = data ? groupArticles(data.categories, data.articles, query, canEdit) : []
+  const groups = data ? groupArticles(data.categories, data.articles, query, canEdit, lang) : []
   const searching = query.trim() !== ''
 
   return (
@@ -44,17 +46,22 @@ export default function HandbookPage() {
         )}
       />
 
-      <label className="relative block mb-5">
-        <span className="sr-only">Search articles</span>
-        <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-brown-muted" />
-        <input
-          type="search"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          placeholder="Search articles"
-          className="w-full h-10 pl-9 pr-3 rounded-xl border border-border-mid bg-white text-sm text-brown-dark placeholder:text-brown-muted focus:outline-none focus:ring-2 focus:ring-accent/40"
-        />
-      </label>
+      <div className="flex flex-wrap items-center gap-3 mb-5">
+        <label className="relative block flex-1 min-w-[12rem]">
+          <span className="sr-only">Search articles</span>
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-brown-muted" />
+          <input
+            type="search"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Search articles"
+            className="w-full h-10 pl-9 pr-3 rounded-xl border border-border-mid bg-white text-sm text-brown-dark placeholder:text-brown-muted focus:outline-none focus:ring-2 focus:ring-accent/40"
+          />
+        </label>
+        <div className="w-44 flex-shrink-0">
+          <SegmentedTabs label="Language" value={lang} onChange={setLang} tabs={LANGS.map(l => ({ id: l, label: LANG_LABELS[l] }))} />
+        </div>
+      </div>
 
       {error && (
         <Card className="text-sm text-bad">
@@ -78,7 +85,7 @@ export default function HandbookPage() {
               {articles.map(a => (
                 <Link key={a.id} to={`/handbook/${a.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-cream transition-colors">
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-brown-dark break-words">{a.title}</p>
+                    <p className="text-sm font-semibold text-brown-dark break-words">{titleIn(a, lang)}</p>
                     <p className="text-xs text-brown-muted mt-0.5">Updated {formatDay(a.updated_at)}</p>
                   </div>
                   {a.status === 'draft' && <Badge>Draft</Badge>}
