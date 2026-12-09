@@ -3,6 +3,7 @@ import { PageHeader } from '../../shared/components/ui'
 import { useCan } from '../../shared/lib/permissions'
 import { AgendaList, ItemRow } from './AgendaList'
 import { EventFormModal } from './EventFormModal'
+import { ItemDetailModal } from './ItemDetailModal'
 import { MonthGrid } from './MonthGrid'
 import { fmtDay, monthTitle, todayMY } from './dates'
 import { LAYERS } from './layers'
@@ -61,9 +62,6 @@ export default function CalendarPage() {
       return next
     })
   }
-
-  // Referenced so the slot type-checks until Task 8 renders the detail modal.
-  void openItem
 
   return (
     <div className="p-4 sm:p-8 max-w-6xl mx-auto">
@@ -131,6 +129,16 @@ export default function CalendarPage() {
       <div className="md:hidden">
         <AgendaList year={ym.y} month={ym.m} items={items} today={today} onOpenItem={setOpenItem} />
       </div>
+
+      {openItem && !form && (
+        <ItemDetailModal
+          item={openItem}
+          canManage={canManage}
+          onClose={() => setOpenItem(null)}
+          onEdit={event => { setOpenItem(null); setForm({ event, date: event.starts_on }) }}
+          onChanged={() => { setOpenItem(null); reload() }}
+        />
+      )}
 
       {form && (
         <EventFormModal
