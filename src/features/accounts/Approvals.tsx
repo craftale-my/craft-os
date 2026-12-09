@@ -16,6 +16,16 @@ const PUSH_NOTE: Record<string, string> = {
   unknown: 'Approved. AutoCount has not confirmed it yet; Craft OS checks again within 5 minutes and never sends it twice.',
   needs_review: 'Approved. AutoCount accepted it but did not give its number: find it in AutoCount and enter the number below.',
 }
+/** After a receipt or payment posted but the knock-off that settles its invoices or bills did not: what happened to it. */
+const SETTLE_NOTE: Record<string, string> = {
+  failed_validation: 'AutoCount refused the knock-off against the {docs} it settles. Look under Open Items.',
+  failed_auth: 'AutoCount refused the API key for the knock-off against the {docs} it settles. Check Accounts Settings, then press Retry under Open Items.',
+  rate_limited: 'AutoCount is busy. The knock-off against the {docs} it settles will be sent within 5 minutes; look under Open Items.',
+  unknown: 'AutoCount has not confirmed the knock-off against the {docs} it settles yet. Craft OS checks again within 5 minutes and never sends it twice; look under Open Items.',
+  needs_review: 'AutoCount accepted the knock-off against the {docs} it settles but did not give its number. Someone needs to check it under Open Items.',
+}
+const SETTLE_NOTE_OTHER = 'The knock-off against the {docs} it settles is not through yet. Look under Open Items.'
+
 const PUSH_NOTE_OTHER = 'Approved, but AutoCount did not confirm it yet. Craft OS will check again.'
 
 /** The push call's answer when another push (the queue, or a second click) already holds the document. */
@@ -48,6 +58,7 @@ export default function ApprovalsPage() {
   useEffect(() => { load() }, [load])
 
   const act = async (id: string, step: () => Promise<void>, push: boolean) => {
+    const type = rows.find(x => x.id === id)?.doc_type
     setBusyId(id); setError(null); setNote(null)
     try {
       await step()
@@ -59,7 +70,9 @@ export default function ApprovalsPage() {
         } else if (r.data.outcome !== 'posted') {
           setNote(PUSH_NOTE[r.data.outcome] ?? PUSH_NOTE_OTHER)
         } else if (r.data.settlement && r.data.settlement !== 'posted') {
-          setNote('Posted. Its knock-off against the invoices it settles is not through yet; look for it under Open Items.')
+          const what = type === 'payment' ? 'payment' : 'receipt'
+          const docs = type === 'payment' ? 'bills' : 'invoices'
+          setNote(`The ${what} is posted. ${(SETTLE_NOTE[r.data.settlement] ?? SETTLE_NOTE_OTHER).replace('{docs}', docs)}`)
         }
       }
       setRejecting(null); setReason('')

@@ -120,6 +120,22 @@ describe('ApprovalsPage', () => {
     expect(await screen.findByText(/Approved\. AutoCount has not confirmed it yet/)).toBeTruthy()
   })
 
+  it('says the receipt is posted when AutoCount refused its knock-off, and where to look', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({ doc_type: 'receipt', payload: { master: { journalType: 'BANK' }, details: [] } })])
+    api.callAutocount.mockResolvedValue({ ok: true, data: { outcome: 'posted', settlement: 'failed_validation' } })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText('The receipt is posted. AutoCount refused the knock-off against the invoices it settles. Look under Open Items.')).toBeTruthy()
+  })
+
+  it('says a payment\'s knock-off will be retried when AutoCount is busy', async () => {
+    api.fetchDrafts.mockResolvedValue([draft({ doc_type: 'payment', payload: { master: { journalType: 'BANK' }, details: [] } })])
+    api.callAutocount.mockResolvedValue({ ok: true, data: { outcome: 'posted', settlement: 'rate_limited' } })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(await screen.findByText(/The payment is posted\. AutoCount is busy\. The knock-off against the bills it settles will be sent within 5 minutes/)).toBeTruthy()
+  })
+
   it('offers no approval of a document you entered yourself', async () => {
     api.fetchDrafts.mockResolvedValue([draft({ created_by: 'owner' })])
     show()

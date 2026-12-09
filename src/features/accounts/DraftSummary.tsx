@@ -9,6 +9,21 @@ const money = (v: unknown) => formatCents(Math.round(num(v) * 100))
 
 const TD = 'py-1.5 pr-3'
 
+/** A line's description with its department and tax code underneath when it has them. */
+function LineText({ l }: { l: Row }) {
+  return (
+    <>
+      {text(l.description)}
+      {(text(l.deptNo) || text(l.taxCode)) && (
+        <span className="block text-xs">
+          {text(l.deptNo) && <span className="mr-3">{`Dept ${text(l.deptNo)}`}</span>}
+          {text(l.taxCode) && <span>{`Tax ${text(l.taxCode)}`}</span>}
+        </span>
+      )}
+    </>
+  )
+}
+
 /** Everything in a draft that will be posted, for the person approving it. */
 export function DraftSummary({ d }: { d: AcDraft }) {
   const master = (d.payload.master ?? {}) as Row
@@ -38,14 +53,15 @@ export function DraftSummary({ d }: { d: AcDraft }) {
     return (
       <div className="mt-3">
         <p className="text-xs text-brown-muted">
-          {`${d.doc_type === 'receipt' ? 'From' : 'To'} ${text(master.dealWith)}`}{d.party_code ? ` · ${d.party_code}` : ''}{` · journal type ${text(master.journalType)}`}
+          {`${d.doc_type === 'receipt' ? 'From' : 'To'} ${text(master.dealWith)}`}{d.party_code ? ` · ${d.party_code}` : ''}
+          {text(master.journalType) ? ` · journal type ${text(master.journalType)}` : <span className="text-bad">{' · journal type missing'}</span>}
         </p>
         {memo && <p className="text-sm text-brown-dark whitespace-pre-line mt-1">{memo}</p>}
         <table className="w-full text-sm mt-2"><tbody>
           {lines.map((l, i) => (
             <tr key={i} className="border-t border-border-mid/60">
               <td className={`${TD} w-32 font-mono text-xs`}>{text(l.accNo)}</td>
-              <td className={`${TD} text-brown-muted`}>{text(l.description)}</td>
+              <td className={`${TD} text-brown-muted`}><LineText l={l} /></td>
               <td className="py-1.5 w-28 text-right">{money(l.amount)}</td>
             </tr>
           ))}
@@ -82,15 +98,7 @@ export function DraftSummary({ d }: { d: AcDraft }) {
           {lines.map((l, i) => (
             <tr key={i} className="border-t border-border-mid/60">
               <td className={`${TD} w-32 font-mono text-xs`}>{text(l.accNo)}</td>
-              <td className={`${TD} text-brown-muted`}>
-                {text(l.description)}
-                {(text(l.deptNo) || text(l.taxCode)) && (
-                  <span className="block text-xs">
-                    {text(l.deptNo) && <span className="mr-3">{`Dept ${text(l.deptNo)}`}</span>}
-                    {text(l.taxCode) && <span>{`Tax ${text(l.taxCode)}`}</span>}
-                  </span>
-                )}
-              </td>
+              <td className={`${TD} text-brown-muted`}><LineText l={l} /></td>
               <td className={`${TD} w-28 text-right`}>{num(l.dr) ? money(l.dr) : ''}</td>
               <td className="py-1.5 w-28 text-right">{num(l.cr) ? money(l.cr) : ''}</td>
             </tr>

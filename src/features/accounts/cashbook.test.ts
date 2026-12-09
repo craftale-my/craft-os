@@ -31,8 +31,8 @@ describe('cashTotals', () => {
 
 describe('cashProblems', () => {
   it('finds nothing wrong with a complete receipt or payment', () => {
-    expect(cashProblems('receipt', form())).toEqual([])
-    expect(cashProblems('payment', form({ settle: [] }))).toEqual([])
+    expect(cashProblems('receipt', form(), METHODS)).toEqual([])
+    expect(cashProblems('payment', form({ settle: [] }), METHODS)).toEqual([])
   })
 
   it('lists every reason a receipt cannot be submitted', () => {
@@ -42,7 +42,7 @@ describe('cashProblems', () => {
       methods: [{ paymentMethod: '', chequeNo: '', amount: '5' }, { paymentMethod: 'BANK', chequeNo: 'x'.repeat(21), amount: '0' }],
       settle: [],
     })
-    expect(cashProblems('receipt', bad)).toEqual([
+    expect(cashProblems('receipt', bad, METHODS)).toEqual([
       'Pick a date',
       'Say who the receipt is from',
       'Add a description',
@@ -53,36 +53,45 @@ describe('cashProblems', () => {
       'Payment method 2: the cheque number is over 20 characters',
       'Payment method 2: enter an amount',
     ])
-    expect(cashProblems('payment', form({ dealWith: '', settle: [] }))).toEqual(['Say who the payment is to'])
+    expect(cashProblems('payment', form({ dealWith: '', settle: [] }), METHODS)).toEqual(['Say who the payment is to'])
   })
 
   it('wants a line and a payment method', () => {
-    expect(cashProblems('receipt', form({ lines: [emptyCashLine()], methods: [emptyCashMethod()], settle: [] })))
+    expect(cashProblems('receipt', form({ lines: [emptyCashLine()], methods: [emptyCashMethod()], settle: [] }), METHODS))
       .toEqual(['Add at least one line', 'Add a payment method'])
   })
 
   it('wants the lines and the payment methods to agree', () => {
-    expect(cashProblems('receipt', form({ methods: [{ paymentMethod: 'BANK', chequeNo: '', amount: '100' }, { paymentMethod: 'CASH', chequeNo: '', amount: '29.99' }] })))
+    expect(cashProblems('receipt', form({ methods: [{ paymentMethod: 'BANK', chequeNo: '', amount: '100' }, { paymentMethod: 'CASH', chequeNo: '', amount: '29.99' }] }), METHODS))
       .toEqual(['Lines (130.00) and payment methods (129.99) differ'])
-    expect(cashProblems('receipt', form({ methods: [{ paymentMethod: 'BANK', chequeNo: '', amount: '100' }, { paymentMethod: 'CASH', chequeNo: '', amount: '30' }] }))).toEqual([])
+    expect(cashProblems('receipt', form({ methods: [{ paymentMethod: 'BANK', chequeNo: '', amount: '100' }, { paymentMethod: 'CASH', chequeNo: '', amount: '30' }] }), METHODS)).toEqual([])
   })
 
   it('checks the settlements against what is open and what the party line holds', () => {
     const over = form({ settle: [{ docNo: 'I-000002', docType: 'IV', docDate: '', outstanding: 60, amount: '60.01' }] })
-    expect(cashProblems('receipt', over)).toEqual(['I-000002: 60.01 is more than the 60.00 still open'])
+    expect(cashProblems('receipt', over, METHODS)).toEqual(['I-000002: 60.01 is more than the 60.00 still open'])
     const tooMuch = form({ lines: [{ ...emptyCashLine(), accNo: '300-T001', amount: '100' }, { ...emptyCashLine(), accNo: '902-0000', amount: '30' }] })
-    expect(cashProblems('receipt', tooMuch)).toEqual(['130.00 is settled but only 100.00 is on 300-T001'])
-    expect(cashProblems('receipt', form({ partyCode: '' }))).toEqual(['Pick the customer whose invoices this pays'])
-    expect(cashProblems('payment', form({ partyCode: '' }))).toEqual(['Pick the supplier whose bills this pays'])
-    expect(cashProblems('receipt', form({ settle: [{ docNo: 'I-000001', docType: 'IV', docDate: '', outstanding: 100, amount: 'abc' }] })))
+    expect(cashProblems('receipt', tooMuch, METHODS)).toEqual(['130.00 is settled but only 100.00 is on 300-T001'])
+    expect(cashProblems('receipt', form({ partyCode: '' }), METHODS)).toEqual(['Pick the customer whose invoices this pays'])
+    expect(cashProblems('payment', form({ partyCode: '' }), METHODS)).toEqual(['Pick the supplier whose bills this pays'])
+    expect(cashProblems('receipt', form({ settle: [{ docNo: 'I-000001', docType: 'IV', docDate: '', outstanding: 100, amount: 'abc' }] }), METHODS))
       .toEqual(['I-000001: the amount is not a number'])
   })
 
   it('refuses names and descriptions longer than AutoCount allows', () => {
-    expect(cashProblems('receipt', form({ dealWith: 'x'.repeat(101) }))).toEqual(['The name is over 100 characters'])
-    expect(cashProblems('receipt', form({ description: 'x'.repeat(81) }))).toEqual(['Description is over 80 characters'])
-    expect(cashProblems('receipt', form({ lines: [{ ...emptyCashLine(), accNo: '300-T001', description: 'x'.repeat(101), amount: '130' }] })))
+    expect(cashProblems('receipt', form({ dealWith: 'x'.repeat(101) }), METHODS)).toEqual(['The name is over 100 characters'])
+    expect(cashProblems('receipt', form({ description: 'x'.repeat(81) }), METHODS)).toEqual(['Description is over 80 characters'])
+    expect(cashProblems('receipt', form({ lines: [{ ...emptyCashLine(), accNo: '300-T001', description: 'x'.repeat(101), amount: '130' }] }), METHODS))
       .toEqual(['Line 1: description is over 100 characters'])
+  })
+})
+
+describe('cashProblems payment method journal type', () => {
+  it('refuses a first payment method AutoCount does not know or that has no journal type', () => {
+    const msg = (c: string) => `Payment method 1: AutoCount has no journal type for "${c}". Sync master data in Accounts Settings.`
+    expect(cashProblems('receipt', form(), [])).toEqual([msg('BANK')])
+    expect(cashProblems('receipt', form(), [{ code: 'BANK', journalType: ' ', acceptChequeNo: true }])).toEqual([msg('BANK')])
+    expect(cashProblems('receipt', form({ methods: [{ paymentMethod: 'ZZZ', chequeNo: '', amount: '130' }] }), METHODS)).toEqual([msg('ZZZ')])
   })
 })
 
@@ -145,8 +154,15 @@ describe('mergeSettle', () => {
   it('shows the open invoices for a receipt and the open bills for a payment, keeping typed amounts', () => {
     const merged = mergeSettle('receipt', form().settle, open)
     expect(merged.map(s => [s.docNo, s.amount, s.outstanding])).toEqual([
-      ['I-000002', '30', 60], ['I-000003', '', 10], ['I-000001', '100', 100],
+      ['I-000002', '30', 60], ['I-000003', '', 10], ['I-000001', '100', 0],
     ])
     expect(mergeSettle('payment', [], open).map(s => s.docNo)).toEqual(['PI-000001'])
+  })
+
+  it('keeps a saved document that is no longer open with nothing outstanding, so the checks flag it', () => {
+    const merged = mergeSettle('receipt', form().settle, open)
+    const gone = merged.find(s => s.docNo === 'I-000001')
+    expect(gone).toMatchObject({ outstanding: 0, gone: true, amount: '100' })
+    expect(cashProblems('receipt', form({ settle: merged }), METHODS)).toContain('I-000001: 100.00 is more than the 0.00 still open')
   })
 })

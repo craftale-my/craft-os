@@ -80,4 +80,48 @@ describe('KnockOffFormPage', () => {
     expect((screen.getByLabelText('Knock off I-000001') as HTMLInputElement).disabled).toBe(true)
     expect(api.fetchOpenItems).not.toHaveBeenCalled()
   })
+  it('keeps a system-made knock-off read-only even for its author when it failed', async () => {
+    api.fetchDraft.mockResolvedValue({
+      id: 'k2', status: 'failed', created_by: 'me', doc_type: 'knock_off', fail_kind: null, autocount_doc_no: null, reject_reason: null, last_error: 'refused', parent_id: 'p1',
+      payload: { master: { accNo: '300-T001', docDate: '2026-12-09' }, details: [{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 100 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -100 }] },
+    } as unknown as AcDraft)
+    show('/accounts/knockoffs/k2')
+    expect(await screen.findByLabelText('Knock off I-000001')).toBeTruthy()
+    expect((screen.getByLabelText('Knock off I-000001') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Submit for approval' })).toBeNull()
+  })
+
+  it('gives no amount box to a document type the server cannot knock off', async () => {
+    api.fetchOpenItems.mockResolvedValue([
+      { docNo: 'DN-000001', docType: 'DN', docDate: '2026-12-02', amount: 60, outstanding: 60, side: 'debit' },
+      { docNo: 'OR-000002', docType: 'OR', docDate: '2026-12-04', amount: -30, outstanding: 30, side: 'credit' },
+    ])
+    show('/accounts/knockoffs/new')
+    await screen.findByLabelText('Customer or supplier')
+    type('Customer or supplier', '300-T001')
+    expect(await screen.findByLabelText('Knock off OR-000002')).toBeTruthy()
+    expect(screen.queryByLabelText('Knock off DN-000001')).toBeNull()
+    expect(screen.getByText('Match this one in AutoCount')).toBeTruthy()
+  })
+
+  it('does not say nothing is open when loading the open items failed', async () => {
+    api.fetchOpenItems.mockRejectedValue(new Error('AutoCount is down'))
+    show('/accounts/knockoffs/new')
+    await screen.findByLabelText('Customer or supplier')
+    type('Customer or supplier', '300-T001')
+    expect(await screen.findByText('Could not load open documents: AutoCount is down')).toBeTruthy()
+    expect(screen.queryByText('Nothing is open on this account.')).toBeNull()
+  })
+
+  it('marks a reopened draft line that is no longer open and refuses to submit it', async () => {
+    api.fetchDraft.mockResolvedValue({
+      id: 'k3', status: 'draft', created_by: 'me', doc_type: 'knock_off', fail_kind: null, autocount_doc_no: null, reject_reason: null, last_error: null, parent_id: null,
+      payload: { master: { accNo: '300-T001', docDate: '2026-12-09' }, details: [{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 100, outstanding: 100 }, { docNo: 'OR-000002', docType: 'OR', knockOffAmount: -30, outstanding: 30 }] },
+    } as unknown as AcDraft)
+    show('/accounts/knockoffs/k3')
+    expect(await screen.findByText('No longer open')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('I-000001: 100.00 is more than the 0.00 still open')).toBeTruthy()
+    expect(api.saveDraft).not.toHaveBeenCalled()
+  })
 })

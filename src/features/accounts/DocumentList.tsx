@@ -47,7 +47,11 @@ export function DocumentList({ docType, title, subtitle, newPath, newLabel, noun
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    fetchDrafts({ ...(docType ? { docType } : {}), limit: 500 }).then(setDrafts).catch(e => setError(e instanceof Error ? e.message : String(e)))
+    let alive = true
+    fetchDrafts({ ...(docType ? { docType } : {}), limit: 500 })
+      .then(rows => { if (alive) setDrafts(rows) })
+      .catch(e => { if (alive) setError(e instanceof Error ? e.message : String(e)) })
+    return () => { alive = false }
   }, [docType])
 
   useEffect(() => {

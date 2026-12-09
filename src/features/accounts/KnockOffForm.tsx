@@ -7,7 +7,7 @@ import { fetchDraft, fetchMaster, fetchOpenItems, saveDraft, submitDraft } from 
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { canEdit } from './draftStatus'
 import { formatCents } from './journal'
-import { emptyKo, fromKoPayload, koProblems, koTotals, mergeKoLines, toKoPayload, type KoFormState } from './knockoff'
+import { emptyKo, fromKoPayload, koMatchable, koProblems, koTotals, mergeKoLines, toKoPayload, type KoFormState } from './knockoff'
 import type { AcDraft, MasterRow } from './types'
 
 const INPUT = 'w-full rounded-lg border border-border-mid bg-white px-3 h-10 text-sm text-brown-dark disabled:bg-cream disabled:text-brown-muted'
@@ -49,7 +49,8 @@ export default function KnockOffFormPage() {
     return () => { alive = false }
   }, [id, today])
 
-  const editable = draft ? canEdit(draft, staff?.id) : !id
+  // A knock-off Craft OS made to settle a receipt or payment is never edited by hand, whoever entered it.
+  const editable = draft ? canEdit(draft, staff?.id) && !draft.parent_id : !id
   const accNo = form.accNo.trim()
   const known = parties.some(p => p.code === accNo)
 
@@ -129,7 +130,7 @@ export default function KnockOffFormPage() {
         {openError && <p className="text-xs text-bad mt-3">{`Could not load open documents: ${openError}`}</p>}
       </Card>
 
-      {known && !opening && form.lines.length === 0 && <Card className="mb-4"><p className="text-sm text-brown-muted">Nothing is open on this account.</p></Card>}
+      {known && !opening && !openError && form.lines.length === 0 && <Card className="mb-4"><p className="text-sm text-brown-muted">Nothing is open on this account.</p></Card>}
 
       {form.lines.length > 0 && (
         <div className="grid gap-4 lg:grid-cols-2 mb-4">
@@ -146,9 +147,13 @@ export default function KnockOffFormPage() {
                 <tbody>
                   {side(which).map(l => (
                     <tr key={`${l.docType}-${l.docNo}`} className="border-b border-border-mid/60">
-                      <td className="p-3"><span className="font-mono text-xs">{l.docNo}</span><span className="block text-[11px] text-brown-muted">{l.docDate}</span></td>
+                      <td className="p-3"><span className="font-mono text-xs">{l.docNo}</span><span className="block text-[11px] text-brown-muted">{l.docDate}</span>{l.gone && <span className="block text-[11px] text-bad">No longer open</span>}</td>
                       <td className="p-3 text-right">{formatCents(Math.round(l.outstanding * 100))}</td>
-                      <td className="p-2"><input aria-label={`Knock off ${l.docNo}`} inputMode="decimal" className={`${INPUT} text-right`} disabled={!editable} value={l.apply} onChange={e => setApply(l.docNo, l.docType, e.target.value)} /></td>
+                      <td className="p-2">
+                        {koMatchable(l.docType)
+                          ? <input aria-label={`Knock off ${l.docNo}`} inputMode="decimal" className={`${INPUT} text-right`} disabled={!editable} value={l.apply} onChange={e => setApply(l.docNo, l.docType, e.target.value)} />
+                          : <span className="block text-right text-[11px] text-brown-muted">Match this one in AutoCount</span>}
+                      </td>
                     </tr>
                   ))}
                   {side(which).length === 0 && <tr><td className="p-3 text-brown-muted" colSpan={3}>None.</td></tr>}

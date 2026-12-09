@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AcReply } from './client.ts'
-import { pushOne, pushQueue, MAX_LOOKUP_PAGES, PUSH_GAP_MS, type DraftRow, type PushPorts } from './push.ts'
+import {
+  pushOne, pushQueue, pushSettlement, MAX_LOOKUP_PAGES, PUSH_GAP_MS, type DraftRow, type PushPorts, type SettlePorts,
+} from './push.ts'
 
 const REF = 'CO-0123456789abcdef0123'
 const draft = (over: Partial<DraftRow> = {}): DraftRow => ({
@@ -294,7 +296,7 @@ describe('pushOne (cash book and knock-off)', () => {
     const [path, body] = p.list.mock.calls[0] as unknown as [string, { filter: Record<string, unknown> }]
     expect(path).toBe('/knockoffentry/listing')
     expect(body.filter.accNo).toEqual({ multiSelect: ['300-T001'] })
-    expect(p.takenDocNos).toHaveBeenCalledWith('knock_off', 'd1')
+    expect(p.takenDocNos).toHaveBeenCalledWith('knock_off', 'd1', '300-T001')
     expect(p.create).not.toHaveBeenCalled()
     expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'KO-000003', location: null }, 1)
   })
@@ -310,10 +312,75 @@ describe('pushOne (cash book and knock-off)', () => {
     expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'KO-000004', location: 'https://x/1/knockoffentry?docNo=KO-000004' }, 1)
   })
 
+  it('asks a person, sending nothing, when a live knock-off has our documents but other amounts', async () => {
+    const near = { master: { accNo: '300-T001', docNo: 'KO-000005' }, details: [
+      { docNo: 'I-000001', sourceType: 'IV', knockOffAmount: 120 }, { docNo: 'OR-000001', sourceType: 'OR', knockOffAmount: -120 },
+    ] }
+    const p = ports({ list: vi.fn(async () => page([near])) })
+    expect(await pushOne(p, draft({ doc_type: 'knock_off', payload: koPayload, needs_lookup: true }))).toBe('needs_review')
+    expect(p.create).not.toHaveBeenCalled()
+    const [, outcome, f] = p.finish.mock.calls[0] as unknown as [string, string, { error: string }]
+    expect(outcome).toBe('needs_review')
+    expect(f.error).toContain('KO-000005')
+  })
+
+  it('takes an exact knock-off on a later page over a near one on an earlier page', async () => {
+    const near = { master: { accNo: '300-T001', docNo: 'KO-000005' }, details: [
+      { docNo: 'I-000001', sourceType: 'IV', knockOffAmount: 120 }, { docNo: 'OR-000001', sourceType: 'OR', knockOffAmount: -120 },
+    ] }
+    const list = vi.fn()
+      .mockResolvedValueOnce(page([near], 2))
+      .mockResolvedValueOnce(page([liveKo('KO-000006')], 2))
+    const p = ports({ list })
+    expect(await pushOne(p, draft({ doc_type: 'knock_off', payload: koPayload, needs_lookup: true }))).toBe('posted')
+    expect(p.finish).toHaveBeenCalledWith('d1', 'posted', { docNo: 'KO-000006', location: null }, 1)
+  })
+
   it('refuses an unbalanced knock-off before sending', async () => {
     const p = ports()
     const bad = { ...koPayload, details: [koPayload.details[0], { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -100 }] }
     expect(await pushOne(p, draft({ doc_type: 'knock_off', payload: bad }))).toBe('failed_validation')
     expect(p.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('pushSettlement', () => {
+  const koDraft = draft({ id: 'k1', doc_type: 'knock_off', payload: { master: { accNo: '300-T001', docDate: '2026-12-09' }, details: [
+    { docNo: 'I-000001', docType: 'IV', knockOffAmount: 130 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -130 },
+  ] } })
+  const settle = (over: Partial<SettlePorts> = {}) => ({
+    children: vi.fn(async (): Promise<string[]> => ['k1']),
+    claim: vi.fn(async (): Promise<DraftRow | null> => koDraft),
+    log: vi.fn(),
+    ...over,
+  })
+
+  it('sends the knock-off a posted receipt left behind and answers its outcome', async () => {
+    const p = ports()
+    const s = settle()
+    expect(await pushSettlement(p, s, 'r1')).toBe('posted')
+    expect(s.children).toHaveBeenCalledWith('r1')
+    expect(s.claim).toHaveBeenCalledWith('k1')
+    expect(p.sleep).toHaveBeenCalledWith(PUSH_GAP_MS)
+    expect(s.log).not.toHaveBeenCalled()
+  })
+
+  it('answers null when there is nothing to settle', async () => {
+    expect(await pushSettlement(ports(), settle({ children: vi.fn(async () => []) }), 'r1')).toBeNull()
+  })
+
+  it('answers unknown, and logs, when sending the knock-off throws', async () => {
+    const boom = new Error('ac_finish: attempt 2 of document k1 is no longer the current one')
+    for (const s of [
+      settle({ children: vi.fn(async () => { throw boom }) }),
+      settle({ claim: vi.fn(async () => { throw boom }) }),
+    ]) {
+      expect(await pushSettlement(ports(), s, 'r1')).toBe('unknown')
+      expect(s.log).toHaveBeenCalledTimes(1)
+      expect(String(vi.mocked(s.log).mock.calls[0][0])).toContain('no longer the current one')
+    }
+    const s = settle()
+    expect(await pushSettlement(ports({ finish: vi.fn(async () => { throw { message: 'db down', details: 'x' } }) }), s, 'r1')).toBe('unknown')
+    expect(String(vi.mocked(s.log).mock.calls[0][0])).toContain('db down')
   })
 })

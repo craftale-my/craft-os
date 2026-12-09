@@ -24,6 +24,8 @@ const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 const cents = (v: unknown) => Math.round((typeof v === 'number' && Number.isFinite(v) ? v : 0) * 100)
 const money = (c: number) => (c / 100).toFixed(2)
+/** More than 2 decimal places. Binary floating-point noise (0.1 + 0.2) is under 0.001 cent and does not count. */
+const subCent = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v * 100 - Math.round(v * 100)) > 0.001
 
 const JOURNAL_MASTER = ['docDate', 'currencyCode', 'currencyRate', 'journalType', 'description', 'note'] as const
 const JOURNAL_LINE = ['accNo', 'toAccountRate', 'description', 'dr', 'cr', 'taxCode', 'deptNo', 'inclusiveTax'] as const
@@ -125,6 +127,7 @@ function checkCash(docType: 'receipt' | 'payment', payload: Obj): string | null 
     const line = isObj(raw) ? raw : {}
     if (!text(line.accNo)) return `Line ${i + 1} has no account`
     if (text(line.description).length > 100) return `Line ${i + 1} description is over 100 characters`
+    if (subCent(line.amount)) return `Line ${i + 1} has more than 2 decimal places`
     const a = cents(line.amount)
     if (a <= 0) return `Line ${i + 1} has no amount`
     total += a
@@ -137,6 +140,7 @@ function checkCash(docType: 'receipt' | 'payment', payload: Obj): string | null 
     const m = isObj(raw) ? raw : {}
     if (!text(m.paymentMethod)) return `Payment method ${i + 1} is not chosen`
     if (text(m.chequeNo).length > 20) return `Payment method ${i + 1}: the cheque number is over 20 characters`
+    if (subCent(m.paymentAmt)) return `Payment method ${i + 1} has more than 2 decimal places`
     const a = cents(m.paymentAmt)
     if (a <= 0) return `Payment method ${i + 1} has no amount`
     paid += a
@@ -155,6 +159,7 @@ function checkCash(docType: 'receipt' | 'payment', payload: Obj): string | null 
       if (s.docType !== SETTLES[docType]) return `Settlement ${i + 1} is not a ${docType === 'receipt' ? 'customer invoice' : 'supplier bill'}`
       if (seen.has(text(s.docNo))) return `Settlement ${i + 1} repeats ${text(s.docNo)}`
       seen.add(text(s.docNo))
+      if (subCent(s.amount)) return `Settlement ${i + 1} has more than 2 decimal places`
       const a = cents(s.amount)
       if (a <= 0) return `Settlement ${i + 1} has no amount`
       settled += a
@@ -185,6 +190,7 @@ function checkKnockOff(payload: Obj): string | null {
     const key = `${type}|${text(l.docNo)}`
     if (seen.has(key)) return `Line ${i + 1} repeats ${text(l.docNo)}`
     seen.add(key)
+    if (subCent(l.knockOffAmount)) return `Line ${i + 1} has more than 2 decimal places`
     const a = cents(l.knockOffAmount)
     if (a === 0) return `Line ${i + 1} has no amount`
     if (KO_SIGN[type] !== 0 && Math.sign(a) !== KO_SIGN[type]) return `Line ${i + 1}: ${text(l.docNo)} is on the wrong side`
@@ -250,31 +256,55 @@ export function findByRef(docType: DocType, rows: unknown[], pushRef: string): s
   return null
 }
 
-const koKey = (docNo: unknown, docType: unknown, amount: unknown) => `${text(docType)}|${text(docNo)}|${cents(amount)}`
+/** A knock-off amount in absolute cents; AutoCount's sign per side is not part of the match. */
+const koCents = (v: number) => String(Math.abs(Math.round(v * 100)))
+/** Our payload: JSON numbers only (a string amount never matches, as checkKnockOff would refuse it). */
+const ownAmount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? koCents(v) : '?')
+/** A live row: AutoCount may send a numeric string ("130.00"); anything unreadable never matches. */
+const liveAmount = (v: unknown) => {
+  if (typeof v === 'number' && Number.isFinite(v)) return koCents(v)
+  if (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v)) return koCents(Number(v))
+  return '!'
+}
+const koKey = (docNo: unknown, docType: unknown, amount: string) => `${text(docType)}|${text(docNo)}|${amount}`
+const docSet = (lines: unknown[]) => lines.map(l => text(field(l, 'docNo'))).sort().join(';')
+
+/** A live knock-off on our account with exactly our document numbers but other amounts or types: it may be ours. */
+export interface Ambiguous { ambiguous: string }
 
 /**
  * The AutoCount number of the live knock-off that has exactly this payload's account and lines, or null.
  * `taken` are knock-off numbers other drafts already own: two identical knock-offs must not share one document.
+ * Cancelled rows are skipped, as findByRef does. When no row matches but a live, untaken row on the account settles
+ * exactly our documents with other amounts or types, the answer is { ambiguous }: a person must look, because
+ * sending again could settle the same documents twice.
  */
-export function findKnockOff(rows: unknown[], payload: Obj, taken: readonly string[]): string | null {
+export function findKnockOff(rows: unknown[], payload: Obj, taken: readonly string[]): string | Ambiguous | null {
   const master = isObj(payload.master) ? payload.master : {}
-  const want = (Array.isArray(payload.details) ? payload.details : [])
-    .map(l => koKey(field(l, 'docNo'), field(l, 'docType'), field(l, 'knockOffAmount'))).sort().join(';')
+  const ours = Array.isArray(payload.details) ? payload.details : []
+  const want = ours.map(l => koKey(field(l, 'docNo'), field(l, 'docType'), ownAmount(field(l, 'knockOffAmount')))).sort().join(';')
   if (!want) return null
+  const wantDocs = docSet(ours)
+  let near: string | null = null
   for (const row of rows) {
     const m = field(row, 'master')
     const docNo = field(m, 'docNo')
     if (typeof docNo !== 'string' || !docNo || taken.includes(docNo)) continue
+    if (field(m, 'cancelled') === true) continue
     if (text(field(m, 'accNo')) !== text(master.accNo)) continue
     const lines = field(row, 'details')
-    const have = (Array.isArray(lines) ? lines : [])
-      .map(l => koKey(field(l, 'docNo'), field(l, 'sourceType') ?? field(l, 'docType'), field(l, 'knockOffAmount'))).sort().join(';')
+    const theirs = Array.isArray(lines) ? lines : []
+    const have = theirs
+      .map(l => koKey(field(l, 'docNo'), field(l, 'sourceType') ?? field(l, 'docType'), liveAmount(field(l, 'knockOffAmount')))).sort().join(';')
     if (have === want) return docNo
+    if (near === null && docSet(theirs) === wantDocs) near = docNo
   }
-  return null
+  return near === null ? null : { ambiguous: near }
 }
 
 /** The live document a draft became: by reference, or for a knock-off by account and lines. */
-export function findLive(docType: DocType, rows: unknown[], pushRef: string, payload: Obj, taken: readonly string[]): string | null {
+export function findLive(
+  docType: DocType, rows: unknown[], pushRef: string, payload: Obj, taken: readonly string[],
+): string | Ambiguous | null {
   return docType === 'knock_off' ? findKnockOff(rows, payload, taken) : findByRef(docType, rows, pushRef)
 }

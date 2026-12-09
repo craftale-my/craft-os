@@ -25,7 +25,7 @@ import { resolveSecretKey } from '../_shared/secretKey.ts'
 import { ACTIONS, decide, secretMatches } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
 import { DOC, type DocType } from './documents.ts'
-import { pushOne, pushQueue, type DraftRow, type PushPorts } from './push.ts'
+import { pushOne, pushQueue, pushSettlement, type DraftRow, type PushPorts } from './push.ts'
 import { syncAll, type SyncPorts } from './sync.ts'
 
 const CORS = {
@@ -103,10 +103,11 @@ function pushPorts(admin: SupabaseClient, cfg: AcConfig): PushPorts {
   return {
     create: (path, body) => acRequest(cfg, fetch, 'POST', path, { body }),
     list: (path, body) => acRequest(cfg, fetch, 'POST', path, { body }),
-    takenDocNos: async (type, exceptDraftId) => {
+    // Only drafts of the same type on the same party account: the lookup matches nothing on another account.
+    takenDocNos: async (type, exceptDraftId, partyCode) => {
+      if (!partyCode) return []
       const { data, error } = await admin.from('ac_drafts').select('autocount_doc_no')
-        .eq('doc_type', type).neq('id', exceptDraftId).not('autocount_doc_no', 'is', null)
-        .order('updated_at', { ascending: false }).limit(2000)
+        .eq('doc_type', type).eq('party_code', partyCode).neq('id', exceptDraftId).not('autocount_doc_no', 'is', null)
       if (error) throw error
       return (data ?? []).map(r => String(r.autocount_doc_no))
     },
@@ -137,14 +138,16 @@ async function actionPush(admin: SupabaseClient, cfg: AcConfig, body: Record<str
   const outcome = await pushOne(ports, d)
   if (outcome !== 'posted') return { outcome }
   // A receipt or payment that settles invoices left a knock-off draft behind (SQL ac_finish): send it now.
-  const { data: children, error } = await admin.from('ac_drafts').select('id').eq('parent_id', id).eq('status', 'approved')
-  if (error) throw error
-  let settlement: string | null = null
-  for (const c of children ?? []) {
-    await sleep(1000)
-    const child = await claim(admin, String(c.id))
-    if (child) settlement = await pushOne(ports, child)
-  }
+  // The parent is posted whatever happens here: a failure answers settlement 'unknown', never an error.
+  const settlement = await pushSettlement(ports, {
+    children: async (parentId) => {
+      const { data, error } = await admin.from('ac_drafts').select('id').eq('parent_id', parentId).eq('status', 'approved')
+      if (error) throw error
+      return (data ?? []).map(c => String(c.id))
+    },
+    claim: (childId) => claim(admin, childId),
+    log: (message) => console.error(message),
+  }, d.id)
   return { outcome, settlement }
 }
 

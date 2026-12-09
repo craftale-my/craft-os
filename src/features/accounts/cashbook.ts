@@ -7,7 +7,11 @@ export type CashKind = 'receipt' | 'payment'
 export interface CashLine { accNo: string; description: string; amount: string; taxCode: string; deptNo: string }
 export interface CashMethod { paymentMethod: string; chequeNo: string; amount: string }
 /** An open invoice (receipt) or supplier bill (payment) this document pays, in full or in part. */
-export interface SettleLine { docNo: string; docType: string; docDate: string; outstanding: number; amount: string }
+export interface SettleLine {
+  docNo: string; docType: string; docDate: string; outstanding: number; amount: string
+  /** Set when AutoCount no longer lists the document as open: nothing is left to settle on it. */
+  gone?: boolean
+}
 
 export interface CashFormState {
   docDate: string
@@ -57,7 +61,7 @@ export function cashTotals(f: CashFormState) {
   }
 }
 
-export function cashProblems(kind: CashKind, f: CashFormState): string[] {
+export function cashProblems(kind: CashKind, f: CashFormState, methodList: MethodInfo[]): string[] {
   const w = CASH_WORDS[kind]
   const out: string[] = []
   if (!f.docDate) out.push('Pick a date')
@@ -84,6 +88,10 @@ export function cashProblems(kind: CashKind, f: CashFormState): string[] {
     if (a === null) { out.push(`Payment method ${i + 1}: the amount is not a number`); amountsOk = false } else if (a === 0) out.push(`Payment method ${i + 1}: enter an amount`)
   })
   if (methods.length < 1) out.push('Add a payment method')
+  const firstCode = methods[0]?.paymentMethod.trim()
+  if (firstCode && !methodList.find(m => m.code === firstCode)?.journalType.trim()) {
+    out.push(`Payment method 1: AutoCount has no journal type for "${firstCode}". Sync master data in Accounts Settings.`)
+  }
 
   f.settle.forEach((s) => {
     const a = toCents(s.amount)
@@ -151,11 +159,14 @@ export function fromCashPayload(p: unknown, today: string): CashFormState {
   }
 }
 
-/** Put fresh open items next to what the draft already settles: saved amounts are kept, new documents start empty. */
+/**
+ * Put fresh open items next to what the draft already settles: saved amounts are kept, new documents start empty.
+ * A saved document AutoCount no longer lists is kept with nothing outstanding, so the checks flag it.
+ */
 export function mergeSettle(kind: CashKind, current: SettleLine[], open: { docNo: string; docType: string; docDate: string; outstanding: number }[]): SettleLine[] {
   const saved = new Map(current.map(s => [s.docNo, s]))
   const fresh = open.filter(o => o.docType === SETTLE_TYPE[kind])
     .map(o => ({ docNo: o.docNo, docType: o.docType, docDate: o.docDate, outstanding: o.outstanding, amount: saved.get(o.docNo)?.amount ?? '' }))
-  const gone = current.filter(s => s.amount.trim() && !fresh.some(x => x.docNo === s.docNo))
+  const gone = current.filter(s => s.amount.trim() && !fresh.some(x => x.docNo === s.docNo)).map(s => ({ ...s, outstanding: 0, gone: true }))
   return [...fresh, ...gone]
 }

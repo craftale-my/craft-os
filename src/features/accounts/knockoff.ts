@@ -12,7 +12,15 @@ export interface OpenItem {
   side: 'debit' | 'credit'
 }
 
-export interface KoLine extends OpenItem { apply: string }
+export interface KoLine extends OpenItem {
+  apply: string
+  /** Set when AutoCount no longer lists the document as open: nothing is left to knock off. */
+  gone?: boolean
+}
+
+/** The document types the server will knock off (supabase/functions/autocount/documents.ts KO_SIGN). */
+export const KO_TYPES = ['IV', 'PR', 'PI', 'CN', 'JE', 'PV', 'OR']
+export const koMatchable = (docType: string) => KO_TYPES.includes(docType)
 
 export interface KoFormState { accNo: string; docDate: string; lines: KoLine[] }
 
@@ -43,6 +51,7 @@ export function koProblems(f: KoFormState): string[] {
     if (a === null) { out.push(`${l.docNo}: the amount is not a number`); amountsOk = false; continue }
     const open = Math.round(l.outstanding * 100)
     if (a > open) out.push(`${l.docNo}: ${formatCents(a)} is more than the ${formatCents(open)} still open`)
+    if (a !== 0 && !koMatchable(l.docType)) out.push(`${l.docNo}: Craft OS cannot knock off this kind of document. Match it in AutoCount`)
   }
   const lines = used(f.lines)
   if (!lines.some(l => l.side === 'debit') || !lines.some(l => l.side === 'credit')) {
@@ -89,10 +98,11 @@ export function fromKoPayload(p: unknown, today: string): KoFormState {
   }
 }
 
-/** Fresh open items with the amounts a draft already holds kept on the documents that are still open. */
+/** Fresh open items with the amounts a draft already holds kept; a held document no longer open is kept with nothing outstanding. */
 export function mergeKoLines(current: KoLine[], open: OpenItem[]): KoLine[] {
   const saved = new Map(current.map(l => [`${l.docType}|${l.docNo}`, l.apply]))
   const fresh = open.map(o => ({ ...o, apply: saved.get(`${o.docType}|${o.docNo}`) ?? '' }))
   const gone = current.filter(l => l.apply.trim() && !fresh.some(x => x.docNo === l.docNo && x.docType === l.docType))
+    .map(l => ({ ...l, outstanding: 0, gone: true }))
   return [...fresh, ...gone]
 }

@@ -64,6 +64,16 @@ describe('toKoPayload / fromKoPayload', () => {
 describe('mergeKoLines', () => {
   it('refreshes what is open and keeps the amounts already typed', () => {
     const merged = mergeKoLines(form(['100', '', '100']).lines, [OPEN[1], { ...OPEN[2], outstanding: 30 }])
-    expect(merged.map(l => [l.docNo, l.apply, l.outstanding])).toEqual([['I-000002', '', 60], ['OR-000001', '100', 30], ['I-000001', '100', 100]])
+    expect(merged.map(l => [l.docNo, l.apply, l.outstanding])).toEqual([['I-000002', '', 60], ['OR-000001', '100', 30], ['I-000001', '100', 0]])
+    expect(merged[2].gone).toBe(true)
+    expect(koProblems({ ...form([]), lines: merged })).toContain('I-000001: 100.00 is more than the 0.00 still open')
+  })
+})
+
+describe('document types the server cannot knock off', () => {
+  it('refuses an amount on one', () => {
+    const f = form(['100', '', '100'])
+    f.lines[1] = { ...f.lines[1], docType: 'DN', apply: '5' }
+    expect(koProblems(f).some(p => p.startsWith('I-000002') && /Match it in AutoCount/.test(p))).toBe(true)
   })
 })

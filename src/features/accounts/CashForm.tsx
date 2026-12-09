@@ -34,13 +34,16 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
   const [problems, setProblems] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
   const [openError, setOpenError] = useState<string | null>(null)
+  const [opening, setOpening] = useState(false)
+  const [methodsError, setMethodsError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
     ;(async () => {
       try {
         const [party, acc, pm, existing] = await Promise.all([
-          fetchMaster(kind === 'receipt' ? 'debtor' : 'creditor'), fetchMaster('account'), fetchPaymentMethods(),
+          fetchMaster(kind === 'receipt' ? 'debtor' : 'creditor'), fetchMaster('account'),
+          fetchPaymentMethods().catch((e) => { if (alive) setMethodsError(e instanceof Error ? e.message : String(e)); return [] as MethodInfo[] }),
           id ? fetchDraft(id) : Promise.resolve(null),
         ])
         if (!alive) return
@@ -64,10 +67,11 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
   useEffect(() => {
     if (!editable || loading || !knownParty || !form.docDate) return
     let alive = true
-    setOpenError(null)
+    setOpenError(null); setOpening(true)
     fetchOpenItems(party, form.docDate)
       .then(rows => { if (alive) setForm(f => ({ ...f, settle: mergeSettle(kind, f.settle, rows) })) })
       .catch(e => { if (alive) setOpenError(e instanceof Error ? e.message : String(e)) })
+      .finally(() => { if (alive) setOpening(false) })
     return () => { alive = false }
   }, [editable, loading, knownParty, party, form.docDate, kind])
 
@@ -78,22 +82,28 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
 
   const pickParty = (code: string) => setForm((f) => {
     const found = parties.find(p => p.code === code.trim())
-    if (!found) return { ...f, partyCode: code, settle: [] }
+    const was = parties.find(p => p.code === f.partyCode.trim())
+    // What the previous party filled in is replaced; anything the person typed over it is left alone.
+    const dealBlank = !f.dealWith.trim() || f.dealWith.trim() === was?.name
     const first = f.lines[0]
-    const lines = first && !first.accNo.trim() ? [{ ...first, accNo: found.code }, ...f.lines.slice(1)] : f.lines
-    return { ...f, partyCode: found.code, dealWith: f.dealWith.trim() ? f.dealWith : found.name, lines, settle: [] }
+    const accBlank = !!first && (!first.accNo.trim() || first.accNo.trim() === was?.code)
+    const dealWith = dealBlank ? (found?.name ?? '') : f.dealWith
+    const lines = first && accBlank ? [{ ...first, accNo: found?.code ?? '' }, ...f.lines.slice(1)] : f.lines
+    return { ...f, partyCode: found ? found.code : code, dealWith, lines, settle: [] }
   })
 
   const save = async (thenSubmit: boolean) => {
     setError(null)
-    const found = thenSubmit ? cashProblems(kind, form) : []
+    const found = thenSubmit ? cashProblems(kind, form, methods) : []
     setProblems(found)
     if (found.length) return
     setBusy(true)
     try {
+      // Text typed in the party box that is not a customer or supplier account is not stored as one.
+      const stored = { ...form, partyCode: knownParty ? party : '' }
       await saveDraft({
-        id: draftId, docType: kind, payload: toCashPayload(form, methods), docDate: form.docDate || today,
-        partyCode: form.partyCode.trim() || null, total: totals.lines / 100, description: form.description.trim(),
+        id: draftId, docType: kind, payload: toCashPayload(stored, methods), docDate: form.docDate || today,
+        partyCode: stored.partyCode || null, total: totals.lines / 100, description: form.description.trim(),
       })
       if (thenSubmit) await submitDraft(draftId)
       navigate(LIST[kind])
@@ -213,21 +223,25 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
         </table>
       </Card>
 
-      {(form.settle.length > 0 || openError) && (
+      {(form.settle.length > 0 || openError || opening || (editable && knownParty)) && (
         <Card padded={false} className="mb-4 overflow-x-auto">
           <div className="p-3 border-b border-border-mid">
             <h2 className="text-sm font-medium text-brown-dark">{w.settles}</h2>
             <p className="text-xs text-brown-muted">Optional. After this {w.one} is posted, Craft OS knocks these off against it in AutoCount.</p>
             {openError && <p className="text-xs text-bad mt-1">{`Could not load open documents: ${openError}`}</p>}
+            {opening && <p className="text-xs text-brown-muted mt-1">{`Checking open ${kind === 'receipt' ? 'invoices' : 'bills'}…`}</p>}
+            {!opening && !openError && knownParty && form.settle.length === 0 && (
+              <p className="text-xs text-brown-muted mt-1">{`Nothing is open for this ${w.party.toLowerCase()}.`}</p>
+            )}
           </div>
-          <table className="w-full text-sm min-w-[560px]">
+          {form.settle.length > 0 && <table className="w-full text-sm min-w-[560px]">
             <thead><tr className="text-left text-xs text-brown-muted border-b border-border-mid">
-              <th className="p-3 w-36">Document</th><th className="p-3 w-32">Date</th><th className="p-3 text-right">Still open</th><th className="p-3 w-36 text-right">Pay now</th>
+              <th className="p-3 w-36">Document</th><th className="p-3 w-32">Date</th><th className="p-3 text-right">Still open</th><th className="p-3 w-36 text-right">{kind === 'receipt' ? 'Receive now' : 'Pay now'}</th>
             </tr></thead>
             <tbody>
               {form.settle.map(s => (
                 <tr key={s.docNo} className="border-b border-border-mid/60">
-                  <td className="p-3 font-mono text-xs">{s.docNo}</td>
+                  <td className="p-3 font-mono text-xs">{s.docNo}{s.gone && <span className="block text-[11px] text-bad font-sans">No longer open</span>}</td>
                   <td className="p-3">{s.docDate}</td>
                   <td className="p-3 text-right">{formatCents(Math.round(s.outstanding * 100))}</td>
                   <td className="p-2"><input aria-label={`Pay ${s.docNo}`} inputMode="decimal" className={`${INPUT} text-right`} disabled={!editable} value={s.amount} onChange={e => setSettle(s.docNo, e.target.value)} /></td>
@@ -235,8 +249,13 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
               ))}
             </tbody>
             <tfoot><tr><td className="p-3 text-xs text-brown-muted" colSpan={3}>Settled</td><td className="p-3 text-right font-medium">{formatCents(totals.settle)}</td></tr></tfoot>
-          </table>
+          </table>}
         </Card>
+      )}
+
+      {methodsError && <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">{`Could not load the payment methods: ${methodsError}. You can save a draft, but not submit it until they load.`}</p></Card>}
+      {!methodsError && methods.length === 0 && editable && (
+        <Card className="mb-4 border border-bad/25"><p className="text-sm text-bad">AutoCount has no payment methods yet. Sync master data in Accounts Settings before submitting.</p></Card>
       )}
 
       {problems.length > 0 && (
@@ -246,7 +265,7 @@ export default function CashFormPage({ kind }: { kind: CashKind }) {
       {editable && (
         <div className="flex gap-3 justify-end">
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
-          <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
+          <Button disabled={busy || methods.length === 0} onClick={() => save(true)}>Submit for approval</Button>
         </div>
       )}
     </div>

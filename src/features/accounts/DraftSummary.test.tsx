@@ -24,6 +24,15 @@ describe('DraftSummary', () => {
     expect(screen.getAllByText('130.00')).toHaveLength(2)
   })
 
+  it('shows a receipt line\'s tax code and department, and flags a missing journal type', () => {
+    render(<DraftSummary d={d({ doc_type: 'payment', payload: {
+      master: { dealWith: 'TNB' }, details: [{ accNo: '500-0000', description: 'Power', amount: 10, taxCode: 'TX-6', deptNo: 'KITCHEN' }],
+    } })} />)
+    expect(screen.getByText('Dept KITCHEN')).toBeTruthy()
+    expect(screen.getByText('Tax TX-6')).toBeTruthy()
+    expect(screen.getByText(/journal type missing/).className).toMatch(/text-bad/)
+  })
+
   it('shows a knock-off\'s account and each document\'s side', () => {
     render(<DraftSummary d={d({ doc_type: 'knock_off', parent_id: 'p1', payload: {
       master: { accNo: '400-T001' }, details: [{ docNo: 'PI-000001', docType: 'PI', knockOffAmount: -80 }, { docNo: 'PV-000001', docType: 'PV', knockOffAmount: 80 }],

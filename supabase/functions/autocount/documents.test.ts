@@ -242,6 +242,17 @@ describe('checkPayload (receipt and payment)', () => {
     expect(checkPayload('receipt', settle([{ docNo: 'I-000001', docType: 'IV', amount: 10 }], { partyCode: '300-OTHER' })))
       .toBe('The settlements (10.00) are more than the amount on 300-OTHER (0.00)')
   })
+
+  it('refuses amounts with more than 2 decimal places', () => {
+    expect(checkPayload('receipt', receipt({ details: [{ accNo: '300-T001', amount: 130.001 }] }))).toBe('Line 1 has more than 2 decimal places')
+    expect(checkPayload('receipt', receipt({ paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 130.004 }] })))
+      .toBe('Payment method 1 has more than 2 decimal places')
+    expect(checkPayload('receipt', receipt({ partyCode: '300-T001', settle: [{ docNo: 'I-000001', docType: 'IV', amount: 10.005 }] })))
+      .toBe('Settlement 1 has more than 2 decimal places')
+    // binary floating-point noise is not a third decimal
+    expect(checkPayload('receipt', receipt({ details: [{ accNo: '300-T001', amount: 0.1 + 0.2 }], paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 0.3 }] }))).toBeNull()
+    expect(checkPayload('receipt', receipt({ details: [{ accNo: '300-T001', amount: 129.99 }], paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 129.99 }] }))).toBeNull()
+  })
 })
 
 describe('checkPayload (knock-off)', () => {
@@ -265,6 +276,11 @@ describe('checkPayload (knock-off)', () => {
     expect(checkPayload('knock_off', ko([{ docNo: '', docType: 'IV', knockOffAmount: 1 }, good[2]]))).toBe('Line 1 has no document number')
     expect(checkPayload('knock_off', ko([{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 0 }, good[2]]))).toBe('Line 1 has no amount')
     expect(checkPayload('knock_off', ko([good[0], good[0], good[2]]))).toBe('Line 2 repeats I-000001')
+  })
+
+  it('refuses amounts with more than 2 decimal places', () => {
+    expect(checkPayload('knock_off', ko([{ docNo: 'I-000001', docType: 'IV', knockOffAmount: 100.001 }, { docNo: 'OR-000001', docType: 'OR', knockOffAmount: -100.001 }])))
+      .toBe('Line 1 has more than 2 decimal places')
   })
 })
 
@@ -293,9 +309,8 @@ describe('findKnockOff / findLive', () => {
     expect(findLive('knock_off', [live('KO-000007', same)], 'CO-ignored', payload, [])).toBe('KO-000007')
   })
 
-  it('does not match another account, a different amount, or fewer or more lines', () => {
+  it('does not match another account, or fewer or more lines', () => {
     expect(findKnockOff([live('KO-1', same, '300-OTHER')], payload, [])).toBeNull()
-    expect(findKnockOff([live('KO-1', [['I-000001', 'IV', 100], ['I-000002', 'IV', 29.99], ['OR-000001', 'OR', -130]])], payload, [])).toBeNull()
     expect(findKnockOff([live('KO-1', same.slice(0, 2))], payload, [])).toBeNull()
     expect(findKnockOff([live('KO-1', [...same, ['I-000003', 'IV', 1]])], payload, [])).toBeNull()
     expect(findKnockOff([live('KO-1', same)], { master: { accNo: '300-T001' }, details: [] }, [])).toBeNull()
@@ -304,6 +319,44 @@ describe('findKnockOff / findLive', () => {
   it('skips a knock-off another draft already owns', () => {
     expect(findKnockOff([live('KO-1', same), live('KO-2', same)], payload, ['KO-1'])).toBe('KO-2')
     expect(findKnockOff([live('KO-1', same)], payload, ['KO-1'])).toBeNull()
+  })
+
+  it('compares amounts by absolute value, to the cent', () => {
+    expect(findKnockOff([live('KO-1', [['I-000001', 'IV', -100], ['I-000002', 'IV', 30], ['OR-000001', 'OR', 130]])], payload, [])).toBe('KO-1')
+    expect(findKnockOff([live('KO-1', [['I-000001', 'IV', 100.004], ['I-000002', 'IV', 30], ['OR-000001', 'OR', -130]])], payload, [])).toBe('KO-1')
+  })
+
+  it('reads numeric strings as numbers in live rows only', () => {
+    const asText = (docNo: string) => ({ master: { accNo: '300-T001', docNo }, details: [
+      { docNo: 'I-000001', sourceType: 'IV', knockOffAmount: '100.00' }, { docNo: 'I-000002', sourceType: 'IV', knockOffAmount: ' 30 ' },
+      { docNo: 'OR-000001', sourceType: 'OR', knockOffAmount: '-130' },
+    ] })
+    expect(findKnockOff([asText('KO-1')], payload, [])).toBe('KO-1')
+    const ours = { ...payload, details: payload.details.map(l => ({ ...l, knockOffAmount: String(l.knockOffAmount) })) }
+    expect(findKnockOff([live('KO-1', same)], ours, [])).not.toBe('KO-1')
+  })
+
+  it('skips a cancelled knock-off', () => {
+    const cancelled = live('KO-1', same)
+    ;(cancelled.master as Record<string, unknown>).cancelled = true
+    expect(findKnockOff([cancelled], payload, [])).toBeNull()
+    const near = live('KO-2', [['I-000001', 'IV', 1], ['I-000002', 'IV', 30], ['OR-000001', 'OR', -130]])
+    ;(near.master as Record<string, unknown>).cancelled = true
+    expect(findKnockOff([near], payload, [])).toBeNull()
+  })
+
+  it('cannot tell when a live knock-off has our documents but other amounts or types', () => {
+    const otherAmount = live('KO-1', [['I-000001', 'IV', 100], ['I-000002', 'IV', 29.99], ['OR-000001', 'OR', -130]])
+    const otherType = live('KO-1', [['I-000001', 'IV', 100], ['I-000002', 'CN', 30], ['OR-000001', 'OR', -130]])
+    const unreadable = live('KO-1', same)
+    ;(unreadable.details[0] as Record<string, unknown>).knockOffAmount = 'abc'
+    for (const row of [otherAmount, otherType, unreadable]) {
+      expect(findKnockOff([row], payload, [])).toEqual({ ambiguous: 'KO-1' })
+      expect(findLive('knock_off', [row], 'CO-x', payload, [])).toEqual({ ambiguous: 'KO-1' })
+    }
+    // one another draft owns is not ours to doubt; an exact match wins over a near one
+    expect(findKnockOff([otherAmount], payload, ['KO-1'])).toBeNull()
+    expect(findKnockOff([otherAmount, live('KO-2', same)], payload, [])).toBe('KO-2')
   })
 
   it('still finds every other document type by its reference', () => {

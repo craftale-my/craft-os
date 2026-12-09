@@ -119,4 +119,89 @@ describe('CashFormPage', () => {
     show('/accounts/receipts/d2')
     expect(await screen.findByText('This document does not exist.')).toBeTruthy()
   })
+  it('swaps the name and first account when the party changes, but not what was typed over them', async () => {
+    api.fetchMaster.mockImplementation(async (kind: string) =>
+      kind === 'debtor' ? [{ kind, code: '300-T001', name: 'Customer One', is_active: true, source: 'autocount' }, { kind, code: '300-T002', name: 'Customer Two', is_active: true, source: 'autocount' }]
+        : [])
+    show('/accounts/receipts/new')
+    await screen.findByLabelText('Customer (optional)')
+    type('Customer (optional)', '300-T001')
+    type('Customer (optional)', '300-T002')
+    expect((screen.getByLabelText('Received from') as HTMLInputElement).value).toBe('Customer Two')
+    expect((screen.getByLabelText('Line 1 account') as HTMLInputElement).value).toBe('300-T002')
+    type('Received from', 'Mr Lim')
+    type('Customer (optional)', '300-T001')
+    expect((screen.getByLabelText('Received from') as HTMLInputElement).value).toBe('Mr Lim')
+    expect((screen.getByLabelText('Line 1 account') as HTMLInputElement).value).toBe('300-T001')
+  })
+
+  it('labels the settle column by kind, and says when nothing is open', async () => {
+    api.fetchOpenItems.mockResolvedValue([])
+    show('/accounts/payments/new', 'payment')
+    await screen.findByLabelText('Supplier (optional)')
+    type('Supplier (optional)', '400-T001')
+    expect(await screen.findByText('Nothing is open for this supplier.')).toBeTruthy()
+  })
+
+  it('names the column Receive now on a receipt and shows a checking line while it loads', async () => {
+    let done: (v: unknown[]) => void = () => {}
+    api.fetchOpenItems.mockReturnValue(new Promise(r => { done = r }))
+    show('/accounts/receipts/new')
+    await screen.findByLabelText('Customer (optional)')
+    type('Customer (optional)', '300-T001')
+    expect(await screen.findByText('Checking open invoices…')).toBeTruthy()
+    done([{ docNo: 'I-000001', docType: 'IV', docDate: '2026-12-01', amount: 100, outstanding: 100, side: 'debit' }])
+    expect(await screen.findByText('Receive now')).toBeTruthy()
+  })
+
+  it('does not store typed party text that is not a known account', async () => {
+    show('/accounts/receipts/new')
+    await screen.findByLabelText('Customer (optional)')
+    type('Customer (optional)', 'someone')
+    type('Received from', 'Walk-in')
+    type('Description', 'Sale')
+    type('Line 1 account', '500-0000')
+    type('Line 1 amount', '5')
+    type('Payment method 1', 'CASH')
+    type('Payment method 1 amount', '5')
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(api.saveDraft).toHaveBeenCalledTimes(1))
+    expect(api.saveDraft.mock.calls[0][0].partyCode).toBeNull()
+    expect(api.saveDraft.mock.calls[0][0].payload.partyCode).toBe('')
+  })
+
+  it('says so and blocks Submit when the payment methods did not load', async () => {
+    api.fetchPaymentMethods.mockRejectedValue(new Error('network down'))
+    show('/accounts/receipts/new')
+    expect(await screen.findByText(/Could not load the payment methods: network down/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Submit for approval' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Save draft' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('refuses to submit a payment method AutoCount gave no journal type', async () => {
+    api.fetchPaymentMethods.mockResolvedValue([{ code: 'CASH', journalType: '', acceptChequeNo: false }])
+    show('/accounts/receipts/new')
+    await screen.findByLabelText('Customer (optional)')
+    type('Received from', 'Walk-in')
+    type('Description', 'Sale')
+    type('Line 1 account', '500-0000')
+    type('Line 1 amount', '5')
+    type('Payment method 1', 'CASH')
+    type('Payment method 1 amount', '5')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('Payment method 1: AutoCount has no journal type for "CASH". Sync master data in Accounts Settings.')).toBeTruthy()
+    expect(api.saveDraft).not.toHaveBeenCalled()
+  })
+
+  it('flags a reopened settle line that AutoCount no longer lists as open', async () => {
+    api.fetchDraft.mockResolvedValue({
+      id: 'd9', status: 'draft', created_by: 'me', doc_type: 'receipt', fail_kind: null, autocount_doc_no: null, reject_reason: null, last_error: null, parent_id: null,
+      payload: { partyCode: '300-T001', master: { docDate: '2026-12-09', dealWith: 'Customer One', description: 'x', journalType: 'BANK' },
+        details: [{ accNo: '300-T001', amount: 50 }], paymentDetails: [{ paymentMethod: 'BANK', paymentAmt: 50 }], settle: [{ docNo: 'I-000077', docType: 'IV', docDate: '2026-12-01', outstanding: 50, amount: 50 }] },
+    } as unknown as AcDraft)
+    show('/accounts/receipts/d9')
+    expect(await screen.findByText('No longer open')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    expect(await screen.findByText('I-000077: 50.00 is more than the 0.00 still open')).toBeTruthy()
+  })
 })
