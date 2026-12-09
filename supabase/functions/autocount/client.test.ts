@@ -7,7 +7,7 @@ const reply = (status: number, body: unknown = null, headers: Record<string, str
   new Response(body === null ? null : JSON.stringify(body), { status, headers })
 
 describe('isAllowed', () => {
-  it('allows reads, listing searches and the eight create calls', () => {
+  it('allows reads, listing searches and the create calls', () => {
     expect(isAllowed('GET', '/journalentry')).toBe(true)
     expect(isAllowed('GET', '/knockoffentry/outstandingtransactions')).toBe(true)
     expect(isAllowed('POST', '/journalentry/listing')).toBe(true)
@@ -62,6 +62,30 @@ describe('acRequest', () => {
     expect(await one(429, null, { 'x-rate-limit-reset': '2026-12-09T08:23:53.1281773Z' }))
       .toEqual({ kind: 'rate_limited', retryAt: '2026-12-09T08:23:53.1281773Z' })
     expect(await one(500, 'boom')).toEqual({ kind: 'unknown', message: 'HTTP 500' })
+  })
+
+  it('treats a failed body read as unknown, so a create is never reported as thrown', async () => {
+    const broken = (status: number) => ({
+      status, headers: new Headers(), text: async () => { throw new Error('aborted') },
+    }) as unknown as Response
+    expect(await acRequest(cfg, async () => broken(201), 'POST', '/journalentry', { body: {} }))
+      .toEqual({ kind: 'unknown', message: 'aborted' })
+    for (const status of [400, 401, 403]) {
+      expect(await acRequest(cfg, async () => broken(status), 'POST', '/journalentry', { body: {} }))
+        .toEqual({ kind: 'unknown', message: 'aborted' })
+    }
+  })
+
+  it('only 2xx is ok: other unclassified statuses are unknown', async () => {
+    expect(await acRequest(cfg, async () => reply(304), 'POST', '/journalentry', { body: {} }))
+      .toEqual({ kind: 'unknown', message: 'HTTP 304' })
+    expect(await acRequest(cfg, async () => reply(302, null, { location: 'https://ac.test/x' }), 'POST', '/journalentry', { body: {} }))
+      .toEqual({ kind: 'unknown', message: 'HTTP 302' })
+  })
+
+  it('a 204 with an empty body is ok', async () => {
+    expect(await acRequest(cfg, async () => reply(204), 'POST', '/journalentry', { body: {} }))
+      .toEqual({ kind: 'ok', status: 204, body: null, location: null })
   })
 
   it('reports a network failure as unknown', async () => {

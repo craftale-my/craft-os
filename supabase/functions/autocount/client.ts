@@ -83,7 +83,14 @@ export async function acRequest(
   if (res.status === 429) return { kind: 'rate_limited', retryAt: res.headers.get('x-rate-limit-reset') }
   if (res.status === 404) return { kind: 'not_found' }
   if (res.status >= 500) return { kind: 'unknown', message: `HTTP ${res.status}` }
-  const body = await readBody(res)
+  if (res.status < 200 || (res.status >= 300 && res.status < 400)) return { kind: 'unknown', message: `HTTP ${res.status}` }
+  let body: unknown
+  try {
+    body = await readBody(res)
+  } catch (e) {
+    // The request may have been applied: the caller must treat this as an unknown outcome, never a throw.
+    return { kind: 'unknown', message: e instanceof Error ? e.message : String(e) }
+  }
   if (res.status === 401 || res.status === 403) return { kind: 'auth', message: messageOf(body, res.status) }
   if (res.status >= 400) return { kind: 'validation', message: messageOf(body, res.status) }
   return { kind: 'ok', status: res.status, body, location: res.headers.get('location') }
