@@ -160,3 +160,16 @@ Observed on the AutoCount test book (76412) while writing Plan 2 (`docs/superpow
 - A knock-off is found again by its account and exact lines, never by a reference; the lookup ignores knock-offs other drafts already own.
 - The account listing does include customer and supplier accounts.
 - Receipts settle invoices only and payments settle bills only; everything else is matched on Open Items.
+
+## Amendments from Plan 3 (2026-12-09)
+
+Decided while writing and running Plan 3 (`docs/superpowers/plans/2026-12-11-accounts-purchase-sales.md`) against the test book.
+
+- **Lines are by account.** Purchase invoices, invoices and credit notes carry an account, description, quantity and price per line; quotation lines have no account (AutoCount's model has none). Products are not used.
+- **Attachments stay in Craft OS.** AutoCount's API has no attachment endpoint. Files live in the private bucket `ac-attachments` with rows in `ac_attachments`, on all four purchase and sales types; they freeze when the draft is submitted.
+- **e-Invoice (section 5) is a tick per invoice and credit note, off by default.** The test book has no e-Invoice set up, so only "not submitted" has been exercised. Whether production defaults it to on is an owner decision before go-live.
+- **A supplier's bill number is entered once**: a second draft with the same supplier and number is refused while the first is not rejected.
+- **Quotation → invoice is a copy.** Nothing links the two documents afterwards.
+- **A credit note is an open credit**, matched against its invoice on Open Items.
+- **Totals in Craft OS are before tax**; AutoCount adds tax from the tax code and its own total shows in the live list.
+
