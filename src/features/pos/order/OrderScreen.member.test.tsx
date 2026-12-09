@@ -17,6 +17,10 @@ vi.mock('./billMember', async (orig) => ({
   setBillMember: (id: string, p: string) => h.setBillMember(id, p),
   clearBillMember: (id: string) => h.clearBillMember(id),
 }))
+vi.mock('./billReward', async (orig) => ({
+  ...(await orig<typeof import('./billReward')>()),
+  fetchBillRewards: vi.fn(async () => ({ enabled: false, member: null, applied: [], rewards: [] })),
+}))
 vi.mock('./posApi', () => ({
   fetchBillItems: vi.fn(async () => []),
   fetchBranchCatalogs: vi.fn(async () => ({ catalogs: [], assignments: [] })),

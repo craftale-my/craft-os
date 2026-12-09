@@ -1,16 +1,25 @@
 // src/qr/member/MemberSheet.tsx
 /** Join / sign in and the balance (spec 2026-11-22-members-phone-points-design.md §3 "Guest (QR page)"):
  *  1. the number, 2. the six-digit code, 3. "You're in!"; signed in: the balance, the last entries, Sign out.
+ *  With Craft Rewards on (spec 2026-12-09-loyalty-rewards-design.md §5 Guest; `member_me.rewardsEnabled` and the
+ *  list's `enabled`): YOUR POINTS, the bar to the next reward, `Use a reward` → the rewards list (and the
+ *  birthday) → a reward's code for the cashier. While the code shows, the balance is read every 5 s and the
+ *  sheet returns to it when it changes (the birthday dessert moves no points: its list is read too). Off, the
+ *  signed-in view is the one from before rewards.
  *  A modal dialog: labelled by its title, Escape and ✕ close it, focus moves in on open, Tab stays inside,
  *  and focus goes back to the strip button (`data-member-button`) on close. */
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import Mascot from '../Mascot'
 import type { MemberApi, MemberEntry, RequestReason, VerifyReason } from './memberApi'
 import type { Member } from './useMember'
+import { entryWords, progress } from './rewards'
+import { useMemberRewards } from './useMemberRewards'
+import RewardsList from './RewardsList'
+import RedeemCode from './RedeemCode'
 import { formatPhone, normalisePhone } from '../../shared/lib/memberPhone'
+import CodeBoxes, { CODE_LENGTH } from '../../shared/components/CodeBoxes'
 
 export const RESEND_SECONDS = 60
-const CODE_LENGTH = 6
 
 const REASON_TEXT: Record<RequestReason | VerifyReason, string> = {
   invalid_phone: 'Enter a Malaysian mobile number, like 012-345 6789.',
@@ -26,22 +35,22 @@ export const reasonText = (r: RequestReason | VerifyReason) => REASON_TEXT[r]
 
 const pointsText = (n: number) => `${n.toLocaleString('en-MY')} ${n === 1 ? 'point' : 'points'}`
 const rateText = (rate: number) => `${rate} ${rate === 1 ? 'point' : 'points'}`
-/** `22 Nov · Craft Cafe Cheras · +42` (Malaysia's calendar day) */
+/** `22 Nov · Craft Cafe Cheras · +42`, `6 Dec · Welcome bonus · +30` (Malaysia's calendar day) */
 export function entryText(e: MemberEntry): string {
   const d = new Date(e.at)
   const day = Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Kuala_Lumpur' })
   const pts = e.points > 0 ? `+${e.points}` : `−${Math.abs(e.points)}`
-  return [day, e.branchName, pts].filter(Boolean).join(' · ')
+  return [day, entryWords(e), pts].filter(Boolean).join(' · ')
 }
 
 type Step = { kind: 'phone' } | { kind: 'code'; phone: string } | { kind: 'done'; phone: string }
 
 const systemNow = () => Date.now()
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+export const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
 
 export default function MemberSheet({ member, api, tableToken, onClose, now = systemNow }: {
   member: Member
-  api: Pick<MemberApi, 'requestCode' | 'verifyCode'>
+  api: Pick<MemberApi, 'requestCode' | 'verifyCode' | 'memberRewards' | 'redeemStart' | 'redeemCancel' | 'setBirthday'>
   /** the QR table token: a code is asked from a table */
   tableToken: string | null
   onClose: () => void
@@ -61,6 +70,18 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
   const panelRef = useRef<HTMLDivElement>(null)
   const codeRef = useRef<HTMLInputElement>(null)
   const titleId = useId()
+  const progressId = useId()
+
+  // signed in (a stored token counts before its balance is back: "Loading your points…")
+  const signedIn = member.status === 'in' && step.kind !== 'done'
+  const rw = useMemberRewards({ api, member, active: signedIn, now })
+  // a new view: focus goes to the dialog, which reads its new title
+  const lastView = useRef(rw.view)
+  useEffect(() => {
+    if (lastView.current === rw.view) return
+    lastView.current = rw.view
+    panelRef.current?.focus()
+  }, [rw.view])
 
   // focus in on open (the step's input, else the panel); back to the strip button on close
   useEffect(() => {
@@ -120,29 +141,72 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
       await member.signIn(r.token)
     } finally { busyRef.current = false; setBusyWhat(null) }
   }
-  // no maxLength on the input: a pasted "123 456" or a whole message arrives whole, and its first six digits
-  // count (NFKC: full-width digits too)
-  const typeCode = (raw: string) => {
-    const v = raw.normalize('NFKC').replace(/\D/g, '').slice(0, CODE_LENGTH)
+  // CodeBoxes takes the first six digits of a paste
+  const typeCode = (v: string) => {
     setCode(v)
     if (v.length === CODE_LENGTH) void confirm(v)                 // fills itself from the keyboard's suggestion or a paste: no tap needed
   }
 
-  // signed in (a stored token counts before its balance is back: "Loading your points…")
-  const signedIn = member.status === 'in' && step.kind !== 'done'
   const busyText = busyWhat === 'check' ? 'Checking…' : busyWhat === 'send' ? 'Sending…' : ''
   return (
     <div className="fixed inset-0 z-20 flex items-end justify-center bg-black/40 sm:items-center" onClick={busy ? undefined : onClose}>
       <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown}
         className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-card p-4 outline-none sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
         <button type="button" onClick={onClose} aria-label="Close"
-          className="absolute right-2 top-2 flex h-10 w-10 items-center justify-center rounded-full text-xl text-brown-muted hover:bg-brown-track">✕</button>
+          className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full text-xl text-brown-muted hover:bg-brown-track">✕</button>
         <p aria-live="polite" className="sr-only">{busyText}</p>
         {signedIn && !member.me ? (
           <>
             <h2 id={titleId} className="pr-10 text-lg font-semibold text-brown-dark">Your points</h2>
             <p aria-live="polite" className="mt-3 text-sm text-brown-muted">Loading your points…</p>
             <button type="button" onClick={onClose} className="mt-4 w-full rounded-xl bg-brown-btn py-3 text-white hover:bg-brown-btn-hover">Done</button>
+          </>
+        ) : signedIn && member.me && rw.on && rw.view === 'code' && rw.redeem ? (
+          <RedeemCode titleId={titleId} start={rw.redeem.start} busy={rw.starting} now={now} onCancel={rw.cancelCode} onNew={rw.newCode} />
+        ) : signedIn && member.me && rw.on && rw.rewards && rw.view === 'list' ? (
+          <>
+            <h2 id={titleId} className="pr-10 text-lg font-semibold text-brown-dark">Use a reward</h2>
+            {rw.error && <p role="alert" className="mt-2 text-sm text-red-700">{rw.error}</p>}
+            <div className="mt-2">
+              <RewardsList rewards={rw.rewards} busy={rw.starting} now={now} onPick={(r) => void rw.pick(r)} onBirthday={rw.saveBirthday} />
+            </div>
+            <button type="button" onClick={rw.back} disabled={rw.starting} className="mt-4 w-full rounded-xl border border-border py-3 disabled:opacity-40">Back</button>
+          </>
+        ) : signedIn && member.me && rw.on && rw.rewards ? (
+          <>
+            <h2 id={titleId} className="type-eyebrow pr-10 text-xs uppercase text-brown-muted">Your points</h2>
+            <p className="mt-1 text-sm text-brown-muted">{member.me.phoneMasked}</p>
+            <p className="type-condensed mt-2 text-[56px] font-bold leading-none tabular-nums text-brown-dark">
+              {member.me.points.toLocaleString('en-MY')} <span className="text-lg font-semibold text-brown-muted">{member.me.points === 1 ? 'point' : 'points'}</span>
+            </p>
+            {(() => {
+              const p = progress(rw.rewards.points, rw.rewards.next)
+              const pct = Math.round(p.fraction * 100)
+              return (
+                <>
+                  <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-labelledby={progressId}
+                    className="mt-4 h-2.5 overflow-hidden rounded-full bg-brown-track">
+                    <div className="h-full rounded-full bg-brown-btn" style={{ width: `${pct}%` }} />
+                  </div>
+                  <p id={progressId} className="mt-1.5 text-sm text-brown-dark">{p.text}</p>
+                </>
+              )
+            })()}
+            <button type="button" onClick={rw.openList}
+              className="mt-4 w-full rounded-xl border-2 border-brown-btn py-3 font-semibold text-brown-btn">Use a reward</button>
+            {member.me.entries.length > 0 && (
+              <ul aria-label="Last entries" className="mt-3 divide-y divide-border text-sm text-brown-dark">
+                {member.me.entries.slice(0, 5).map((e, i) => <li key={i} className="py-2">{entryText(e)}</li>)}
+              </ul>
+            )}
+            <p className="mt-3 text-sm text-brown-muted">How points work: {rateText(member.rate)} for every RM 1 you pay.</p>
+            {member.me.expiryMonths > 0 && (
+              <p className="mt-1 text-sm text-brown-muted">Points stay as long as you earn once every {member.me.expiryMonths} months.</p>
+            )}
+            <div className="mt-4 flex gap-2">
+              <button type="button" onClick={() => { void member.signOut(); onClose() }} className="flex-1 rounded-xl border border-border py-3">Sign out</button>
+              <button type="button" onClick={onClose} className="flex-[2] rounded-xl bg-brown-btn py-3 text-white hover:bg-brown-btn-hover">Done</button>
+            </div>
           </>
         ) : signedIn && member.me ? (
           <>
@@ -172,20 +236,7 @@ export default function MemberSheet({ member, api, tableToken, onClose, now = sy
           <>
             <h2 id={titleId} className="pr-10 text-lg font-semibold text-brown-dark">Enter the code we sent to your WhatsApp</h2>
             <p className="mt-1 whitespace-nowrap text-sm text-brown-muted">{formatPhone(step.phone)}</p>
-            <label className="relative mt-4 block">
-              <input ref={codeRef} value={code} onChange={(e) => typeCode(e.target.value)} readOnly={busy}
-                inputMode="numeric" autoComplete="one-time-code" autoFocus pattern="[0-9]*"
-                aria-label="6-digit code"
-                className="absolute inset-0 h-full w-full bg-transparent text-transparent caret-transparent outline-none selection:bg-transparent" />
-              <span aria-hidden="true" className="pointer-events-none grid grid-cols-6 gap-2">
-                {Array.from({ length: CODE_LENGTH }, (_, i) => (
-                  <span key={i} data-testid="code-box"
-                    className={`flex h-12 items-center justify-center rounded-lg border-2 text-xl font-semibold text-brown-dark ${i === code.length ? 'border-brown-btn' : 'border-border'}`}>
-                    {code[i] ?? ''}
-                  </span>
-                ))}
-              </span>
-            </label>
+            <CodeBoxes className="mt-4" inputRef={codeRef} value={code} onChange={typeCode} readOnly={busy} />
             {/* a 200 from Meta only means accepted: whether the number has WhatsApp is not known */}
             <p className="mt-2 text-xs text-brown-muted">Nothing in WhatsApp? Check the number, or ask our staff to add it for you.</p>
             {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}

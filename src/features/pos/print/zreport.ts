@@ -60,14 +60,17 @@ export interface ZReportDiscounts {
   itemCount: number
   billSen: number
   billCount: number
+  rewardsSen?: number // Craft Rewards, apart from itemSen; absent on reports frozen before rewards
+  rewardsCount?: number
 }
 
 function discountLines(d: ZReportDiscounts, cols: number): string[] {
-  if (d.catalogSen + d.itemSen + d.billSen === 0) return ['No discounts']
+  if (d.catalogSen + d.itemSen + d.billSen + (d.rewardsSen ?? 0) === 0) return ['No discounts']
   const bills = (n: number) => `${n} bill${n === 1 ? '' : 's'}`
   return [
     ...lr(`Staff Meal (${bills(d.catalogBills)})`, money(-d.catalogSen), cols),
     ...lr(`Item discounts (${d.itemCount})`, money(-d.itemSen), cols),
+    ...((d.rewardsCount ?? 0) > 0 ? lr(`Rewards (${d.rewardsCount})`, money(-(d.rewardsSen ?? 0)), cols) : []),
     ...lr(`Bill discounts (${bills(d.billCount)})`, money(-d.billSen), cols),
   ]
 }

@@ -32,7 +32,7 @@ const h = vi.hoisted(() => {
     memberMe: async () => ({ phoneMasked: '+60 ••• ••0101', points: 0, rate: 1, entries: [] }),
     memberSignOut: async () => {},
     memberLinkTable: async (..._a: unknown[]): Promise<unknown> => ({ linked: true, phoneMasked: '+60 ••• ••0101' }),
-    memberPublicSettings: async () => ({ qrEnabled: true, rate: 1 }),
+    memberPublicSettings: async () => ({ qrEnabled: true, rate: 1, welcomePoints: 0, rewardsEnabled: false }),
   }
   return { server, line, rpc, channel, memberApi }
 })
@@ -65,6 +65,41 @@ async function sendOrder() {
   fireEvent.click(await screen.findByRole('button', { name: 'Send order for the table' }))
   await screen.findByRole('heading', { name: 'Order sent' })
 }
+
+async function openCart() {
+  render(<QrApp />)
+  fireEvent.click(await screen.findByRole('button', { name: /^Cart · / }))
+  await screen.findByRole('button', { name: 'Place order' })
+}
+
+describe('QrApp — earn card in the cart', () => {
+  const settings = (over: object) => vi.spyOn(h.memberApi, 'memberPublicSettings').mockResolvedValue({ qrEnabled: true, rate: 1, welcomePoints: 30, rewardsEnabled: true, ...over })
+  it('a signed-in phone is told what the RM 9 order earns', async () => {
+    settings({})
+    await openCart()
+    expect(await screen.findByText('You earn about 9 pts on this order.')).toBeTruthy()
+  })
+  it('a signed-out phone is invited, and Sign in or join opens the sheet', async () => {
+    settings({})
+    localStorage.removeItem('craft-member-token')
+    await openCart()
+    expect(await screen.findByText('Earn about 9 pts on this order')).toBeTruthy()
+    expect(screen.getByText('Plus 30 welcome pts. Sign in with your phone number.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in or join' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+  })
+  it('no card with rewards off or when the settings cannot be read', async () => {
+    settings({ rewardsEnabled: false })
+    await openCart()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText(/pts on this order/)).toBeNull()
+    cleanup()
+    vi.spyOn(h.memberApi, 'memberPublicSettings').mockRejectedValue(new Error('PGRST202'))
+    await openCart()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText(/pts on this order/)).toBeNull()
+  })
+})
 
 describe('QrApp — members', () => {
   it('shows ★ pts for a signed-in phone, and links the bill after a send with the guest id', async () => {

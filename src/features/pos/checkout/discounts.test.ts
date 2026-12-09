@@ -39,6 +39,12 @@ describe('labels and rows', () => {
     expect(lineDiscountRows(item, { catalogDiscountSen: 0, itemDiscountSen: 0 })).toEqual([])
     expect(lineDiscountRows(item, undefined)).toEqual([])
   })
+  it('a rewarded line reads its reward\'s name, not "Discount"', () => {
+    const rewarded = { ...item, catalog_discount_bp: 0, discount_kind: 'amount' as const, discount_value: 1400, reward_redemption_id: 'x', discount_reason: 'Reward: Any drink' }
+    expect(lineDiscountRows(rewarded, { catalogDiscountSen: 0, itemDiscountSen: 1400 })).toEqual([{ label: 'Reward: Any drink', amountSen: 1400 }])
+    expect(lineDiscountRows({ ...rewarded, discount_reason: null }, { catalogDiscountSen: 0, itemDiscountSen: 1400 })).toEqual([{ label: 'Reward', amountSen: 1400 }])
+    expect(lineDiscountRows({ ...rewarded, reward_redemption_id: null }, { catalogDiscountSen: 0, itemDiscountSen: 1400 })).toEqual([{ label: 'Discount (Reward: Any drink)', amountSen: 1400 }])
+  })
   it('linesById skips drafts and old totals without lines', () => {
     const t = { lines: [{ id: 'a', catalogDiscountSen: 0, itemDiscountSen: 0, billShareSen: 0, netSen: 1 }, { id: null, catalogDiscountSen: 0, itemDiscountSen: 0, billShareSen: 0, netSen: 2 }] }
     expect([...linesById(t as never).keys()]).toEqual(['a'])

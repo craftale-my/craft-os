@@ -277,6 +277,27 @@ describe('member lines (members spec §3)', () => {
     expect(renderReceiptLines({ ...r87846, member: { last4: '6789', pointsEarned: 0 } }, 48)).toEqual(plain)
     expect(plain.some((l) => l.startsWith('Member') || l.startsWith('Points earned'))).toBe(false)
   })
+  it('prints points used above points earned', () => {
+    const lines = memberLines({ last4: '6789', pointsEarned: 30, pointsUsed: 50 }, 48)
+    expect(lines.map((l) => l.split(/\s{2,}/)[0])).toEqual(['Member', 'Points used', 'Points earned'])
+    expect(lines[1]).toBe('Points used' + ' '.repeat(48 - 11 - 2) + '50')
+  })
+  it('prints the member and points used on a bill that earned nothing', () => {
+    const lines = memberLines({ last4: '6789', pointsEarned: 0, pointsUsed: 150 }, 48)
+    expect(lines.map((l) => l.split(/\s{2,}/)[0])).toEqual(['Member', 'Points used'])
+    expect(lines[1]).toBe('Points used' + ' '.repeat(48 - 11 - 3) + '150')
+  })
+  it('prints nothing new without points used, and nothing at all when both are 0', () => {
+    expect(memberLines({ last4: '6789', pointsEarned: 30 }, 48).map((l) => l.split(/\s{2,}/)[0])).toEqual(['Member', 'Points earned'])
+    expect(memberLines({ last4: '6789', pointsEarned: 0, pointsUsed: 0 }, 48)).toEqual([])
+  })
+  it('a long Reward label wraps without breaking the layout', () => {
+    const item = { qty: 1, name: 'Latte', unitSen: 1400, amountSen: 1400, mods: [], discounts: [{ label: 'Reward: Free Signature Iced Hazelnut Latte', amountSen: 1400 }] }
+    const lines = renderReceiptLines({ ...r87846, items: [item] } as ReceiptPayload, 32)
+    expect(lines.every((l) => l.length <= 32)).toBe(true)
+    expect(lines.some((l) => l.includes('Reward: Free'))).toBe(true)
+    expect(lines.some((l) => l.endsWith('-14.00'))).toBe(true)
+  })
   it('fits a 32-column printer', () => {
     expect(memberLines({ last4: '0291', pointsEarned: 1 }, 32)).toEqual([
       'Member                    **0291',

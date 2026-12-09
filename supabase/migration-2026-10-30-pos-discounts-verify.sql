@@ -298,7 +298,8 @@ begin
   end if;
   v_res := pos_shift_report(v_shift);
   if v_res->'discounts' is distinct from
-       '{"catalogSen": 2150, "catalogBills": 1, "itemSen": 500, "itemCount": 1, "billSen": 1000, "billCount": 1}'::jsonb
+       '{"catalogSen": 2150, "catalogBills": 1, "itemSen": 500, "itemCount": 1, "billSen": 1000, "billCount": 1,
+         "rewardsSen": 0, "rewardsCount": 0}'::jsonb   -- rewardsSen / rewardsCount: migration-2026-12-09-loyalty-rewards-print.sql
      or (v_res->'sales'->>'beforeDiscountsSen')::int is distinct from 12900
      or (v_res->'sales'->>'discountSen')::int is distinct from 3650
      or (v_res->'sales'->>'grossSen')::int is distinct from 9250 then

@@ -6,10 +6,16 @@ import { formatPhone } from '../../../shared/lib/memberPhone'
 import { readableError } from '../checkout/rpcResult'
 import ConfirmDialog, { type ConfirmRequest } from '../shell/ConfirmDialog'
 import {
-  PAGE_SIZE, adjustPoints, deleteMember, fetchEarnFailures, fetchLedger, fetchMemberSettings, resolveEarnFailure, saveMemberSettings, searchMembers,
-  type EarnFailure, type MemberLedger, type MemberPage, type MemberRow,
+  PAGE_SIZE, adjustPoints, deleteMember, fetchEarnFailures, fetchLedger, fetchMemberSettings, resolveEarnFailure, searchMembers,
+  setMemberBirthday, type EarnFailure, type MemberLedger, type MemberPage, type MemberRow, type MemberSettings,
 } from './membersApi'
-import { KIND_LABEL, REASON_MAX, billOrReason, checkAdjust, checkSettings, dateMy, dateTimeMy, searchDigits, signedPoints } from './membersView'
+import {
+  MONTHS, REASON_MAX, billOrReason, birthdayProblem, birthdayText, checkAdjust, dateMy, dateTimeMy, kindLabel, rewardsInstalled, searchDigits,
+  signedPoints,
+} from './membersView'
+import RewardsSection from './RewardsSection'
+import SettingsSection from './SettingsSection'
+import ReturningMembers from './ReturningMembers'
 
 export const SEARCH_DEBOUNCE_MS = 300
 export const DELETE_CONFIRM = 'Delete this member? Their number is removed; past bills keep their totals.'
@@ -21,9 +27,13 @@ const btn = 'min-h-10 rounded-lg px-4 text-sm font-medium disabled:opacity-40'
 
 /** POS → Members (members spec §3 "Owner (back office)"): search by number, the list 50 at a time, a member's
  *  ledger in a side panel. The owner also adjusts points, deletes a member, sees earn problems and the settings;
- *  a manager sees none of those controls (the server refuses them too). */
+ *  a manager sees none of those controls (the server refuses them too). The page reads the settings once: on a
+ *  database without the Craft Rewards SQL (or until the settings are known) the rewards list, the returning
+ *  members and the member's birthday stay hidden, so the page looks as it did before Craft Rewards. */
 export default function MembersPage() {
   const { isOwner } = useCan()
+  const [settings, setSettings] = useState<MemberSettings | null>(null)
+  const [settingsError, setSettingsError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
   const [page, setPage] = useState(0)
@@ -43,6 +53,12 @@ export default function MembersPage() {
     return () => { live = false }
   }, [debounced, page, reloadKey])
   const reload = useCallback(() => setReloadKey((k) => k + 1), [])
+  useEffect(() => {
+    let live = true
+    fetchMemberSettings().then((s) => { if (live) setSettings(s) }, (e: unknown) => { if (live) setSettingsError(readableError(e)) })
+    return () => { live = false }
+  }, [])
+  const hasRewards = rewardsInstalled(settings)
   // a page that came back empty (the last members on it were deleted): one page back
   useEffect(() => {
     if (result && result.rows.length === 0 && page > 0) setPage((p) => Math.max(0, p - 1))
@@ -104,21 +120,24 @@ export default function MembersPage() {
         )}
       </section>
 
-      {isOwner && <SettingsSection />}
+      {isOwner && <SettingsSection initial={settings} loadError={settingsError} />}
+      {hasRewards && <RewardsSection isOwner={isOwner} />}
+      {isOwner && hasRewards && <ReturningMembers />}
       {isOwner && <EarnProblems />}
     </div>
     {/* outside the space-y list: its margin-top would push the fixed panel 16 px down (seen in the browser) */}
     {selected && (
-      <MemberPanel member={selected} isOwner={isOwner} onClose={() => setSelected(null)}
+      <MemberPanel member={selected} isOwner={isOwner} hasRewards={hasRewards} onClose={() => setSelected(null)}
         onChanged={reload} onDeleted={() => { setSelected(null); reload() }} />
     )}
     </>
   )
 }
 
-function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
+function MemberPanel({ member, isOwner, hasRewards, onClose, onChanged, onDeleted }: {
   member: MemberRow
   isOwner: boolean
+  hasRewards: boolean   // the birthday row only with Craft Rewards installed
   onClose: () => void
   onChanged: () => void
   onDeleted: () => void
@@ -131,6 +150,8 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
   const [formError, setFormError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [busy, setBusy] = useState(false)
+  const [bday, setBday] = useState<{ day: string; month: string } | null>(null)   // the owner's Change form while open
+  const [bdayError, setBdayError] = useState<string | null>(null)                 // shown by the selects, not under Adjust
   useEffect(() => {
     let live = true
     setError(null)
@@ -158,6 +179,17 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
       }),
     })
   }
+  const saveBirthday = () => {
+    if (!bday || busy) return
+    const day = Number(bday.day), month = Number(bday.month)
+    const problem = birthdayProblem(day, month)
+    if (problem) { setBdayError(problem); return }
+    setBusy(true); setBdayError(null)
+    setMemberBirthday(member.id, day, month).then(
+      () => { setBday(null); setKey((k) => k + 1) },
+      (e: unknown) => setBdayError(readableError(e)),
+    ).finally(() => setBusy(false))
+  }
   const remove = () => setConfirm({
     title: DELETE_CONFIRM, confirmLabel: 'Delete member', danger: true,
     onConfirm: () => void runAction(async () => { await deleteMember(member.id); onDeleted() }),
@@ -171,6 +203,37 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
           <div>
             <h2 className="text-lg font-semibold text-brown-dark">{phone}</h2>
             <p className="text-sm text-brown-muted">{points} {points === 1 ? 'point' : 'points'} · joined {dateMy(member.joinedAt)}</p>
+            {hasRewards && ledger && !bday && (
+              <p className="mt-1 flex items-center gap-2 text-sm text-brown-muted">
+                {birthdayText(ledger.member.birthdayDay, ledger.member.birthdayMonth)
+                  ? `Birthday ${birthdayText(ledger.member.birthdayDay, ledger.member.birthdayMonth)}` : 'Birthday not set'}
+                {isOwner && (
+                  <button type="button" disabled={busy} className="underline disabled:opacity-40"
+                    onClick={() => { setBdayError(null); setBday({ day: String(ledger.member.birthdayDay ?? ''), month: String(ledger.member.birthdayMonth ?? '') }) }}>
+                    Change
+                  </button>
+                )}
+              </p>
+            )}
+            {hasRewards && isOwner && bday && (
+              <div role="group" aria-label="Birthday" className="mt-2 flex flex-wrap items-center gap-2">
+                <select aria-label="Day" value={bday.day} disabled={busy} className={input}
+                  onChange={(e) => { setBday({ ...bday, day: e.target.value }); setBdayError(null) }}>
+                  <option value="">Day</option>
+                  {Array.from({ length: 31 }, (_, i) => <option key={i} value={String(i + 1)}>{i + 1}</option>)}
+                </select>
+                <select aria-label="Month" value={bday.month} disabled={busy} className={input}
+                  onChange={(e) => { setBday({ ...bday, month: e.target.value }); setBdayError(null) }}>
+                  <option value="">Month</option>
+                  {MONTHS.map((m, i) => <option key={m} value={String(i + 1)}>{m}</option>)}
+                </select>
+                <button type="button" aria-label="Save birthday" disabled={busy || !bday.day || !bday.month} onClick={saveBirthday}
+                  className={`${btn} bg-brown-btn text-white hover:bg-brown-btn-hover`}>Save</button>
+                <button type="button" disabled={busy} onClick={() => { setBday(null); setBdayError(null) }}
+                  className={`${btn} border border-border-mid`}>Cancel</button>
+                {bdayError && <p role="alert" className="basis-full rounded bg-red-50 p-2 text-sm text-red-700">{bdayError}</p>}
+              </div>
+            )}
           </div>
           <button type="button" aria-label="Close" onClick={onClose} className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-mid"><X size={18} /></button>
         </div>
@@ -193,7 +256,7 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
                     <tr key={x.id} className="border-t border-border">
                       <td className="whitespace-nowrap px-2 py-1">{dateTimeMy(x.at)}</td>
                       <td className="px-2 py-1">{x.branchName ?? '—'}</td>
-                      <td className="px-2 py-1">{KIND_LABEL[x.kind] ?? x.kind}</td>
+                      <td className="px-2 py-1">{kindLabel(x.kind)}</td>
                       <td className="px-2 py-1 text-right tabular-nums">{signedPoints(x.points)}</td>
                       <td className="px-2 py-1">{billOrReason(x)}</td>
                       <td className="px-2 py-1">{x.staffName ?? '—'}</td>
@@ -231,59 +294,6 @@ function MemberPanel({ member, isOwner, onClose, onChanged, onDeleted }: {
         </div>
       )}
     </div>
-  )
-}
-
-function SettingsSection() {
-  const [rate, setRate] = useState('')
-  const [qrEnabled, setQrEnabled] = useState(true)
-  const [cap, setCap] = useState('')
-  const [sentToday, setSentToday] = useState<number | null>(null)
-  const [loaded, setLoaded] = useState(false)
-  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const apply = (s: { rate: number; qrEnabled: boolean; smsDailyCap: number; smsSentToday: number }) => {
-    setRate(String(s.rate)); setQrEnabled(s.qrEnabled); setCap(String(s.smsDailyCap)); setSentToday(s.smsSentToday); setLoaded(true)
-  }
-  useEffect(() => {
-    let live = true
-    fetchMemberSettings().then((s) => { if (live) apply(s) }, (e: unknown) => { if (live) setStatus({ ok: false, text: `Could not load the settings: ${readableError(e)}` }) })
-    return () => { live = false }
-  }, [])
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
-    const c = checkSettings(rate, cap)
-    if ('error' in c) { setStatus({ ok: false, text: c.error }); return }
-    setBusy(true); setStatus(null)
-    try {
-      apply(await saveMemberSettings({ rate: c.rate, qrEnabled, smsDailyCap: c.smsDailyCap }))
-      setStatus({ ok: true, text: 'Saved' })
-    } catch (err) { setStatus({ ok: false, text: readableError(err) }) } finally { setBusy(false) }
-  }
-  return (
-    <section className="rounded-xl border border-border bg-card p-4" aria-label="Member settings">
-      <h2 className="font-semibold">Settings</h2>
-      <form noValidate onSubmit={(e) => void save(e)} className="mt-3 flex flex-wrap items-end gap-4">
-        <label className="text-sm">
-          <span className="block text-xs text-brown-muted">Points per RM 1</span>
-          <input type="number" min={0} max={100} step="0.01" value={rate} disabled={!loaded}
-            onChange={(e) => { setRate(e.target.value); setStatus(null) }} className={`${input} w-28`} />
-        </label>
-        <label className="flex h-10 items-center gap-2 text-sm">
-          <input type="checkbox" role="switch" checked={qrEnabled} disabled={!loaded}
-            onChange={(e) => { setQrEnabled(e.target.checked); setStatus(null) }} />
-          Members on QR page
-        </label>
-        <label className="text-sm">
-          <span className="block text-xs text-brown-muted">Sign-in codes per day</span>
-          <input type="number" min={0} max={100000} step="1" value={cap} disabled={!loaded}
-            onChange={(e) => { setCap(e.target.value); setStatus(null) }} className={`${input} w-28`} />
-        </label>
-        <button type="submit" disabled={!loaded || busy} className={`${btn} bg-brown-btn text-white hover:bg-brown-btn-hover`}>{busy ? 'Saving…' : 'Save'}</button>
-      </form>
-      {sentToday !== null && <p className="mt-2 text-xs text-brown-muted">Sign-in codes sent today: {sentToday}</p>}
-      {status && <p role={status.ok ? 'status' : 'alert'} className={`mt-2 text-sm ${status.ok ? 'text-green-800' : 'text-red-700'}`}>{status.text}</p>}
-    </section>
   )
 }
 

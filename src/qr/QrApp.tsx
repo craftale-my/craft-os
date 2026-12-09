@@ -23,6 +23,7 @@ import { aiPick, kindsOf } from './aiPick'
 import { useMinuteClock } from '../features/pos/order/useMinuteClock'
 import { qrClosedMessage } from '../features/pos/order/orderWindow'
 import { memberApi } from './member/memberApi'
+import { earnEstimate } from './member/rewards'
 import { useQrMember } from './member/useQrMember'
 import MemberSheet from './member/MemberSheet'
 
@@ -210,6 +211,10 @@ export default function QrApp() {
   const { mine, others } = groupCart(cartLines, guest.id)
   const sendable = sendGroups(menu, cartLines, guest.id)
   const subtotal = cartTotalSen(menu, cartLines)
+  // Craft Rewards earn card: only with the QR page's members on and Rewards on; unreadable settings = no card
+  const earnPts = earnEstimate(subtotal, qm.member.rate)
+  const earn = qm.member.rewardsEnabled && qm.member.status !== 'off' && earnPts > 0
+    ? { points: earnPts, signedIn: qm.member.status === 'in', welcomePoints: qm.member.welcomePoints } : null
   const needsPax = info.needsPax && !state?.pax
   // picks, filtered to what this menu offers now; "in the cart" = anywhere in the table's cart
   const popular = visiblePopular(menu, picks)
@@ -351,7 +356,7 @@ export default function QrApp() {
         <CartPage menu={menu} me={guest} mine={mine} others={others} pairs={cartPairs(menu, picks, mine, cartLines)} subtotalSen={subtotal}
           sendable={sendable.length > 0} status={table.status} error={error} closed={closedMsg} onBack={goMenu}
           onEdit={(p, lineId) => openItem(p, lineId)} onRemove={(id) => void remove(id)} onQty={changeQty}
-          onOpenProduct={(p) => openItem(p, null)}
+          onOpenProduct={(p) => openItem(p, null)} earn={earn} onJoin={qm.openSheet}
           aiPick={pickShown} aiBusy={aiBusy} onAiAdd={(p) => void addPick(p)} onAiHide={() => setAiHidden(true)}
           onPlace={() => {
             seen.current = table.cart ? sentKey(table.cart, skipIds(menu, cartLines)) : null

@@ -6,6 +6,7 @@ import type { MemberLedger, MemberPage } from './membersApi'
 const h = vi.hoisted(() => ({
   owner: false,
   search: vi.fn(), ledger: vi.fn(), adjust: vi.fn(), del: vi.fn(), settings: vi.fn(), saveSettings: vi.fn(), failures: vi.fn(), resolve: vi.fn(),
+  saveRewardSettings: vi.fn(), birthday: vi.fn(), rewards: vi.fn(), stats: vi.fn(),
 }))
 vi.mock('../../../shared/lib/permissions', () => ({ useCan: () => ({ can: () => true, isOwner: h.owner }) }))
 vi.mock('./membersApi', () => ({
@@ -18,7 +19,14 @@ vi.mock('./membersApi', () => ({
   saveMemberSettings: (s: unknown) => h.saveSettings(s),
   fetchEarnFailures: () => h.failures(),
   resolveEarnFailure: (id: string) => h.resolve(id),
+  saveRewardSettings: (s: unknown) => h.saveRewardSettings(s),
+  setMemberBirthday: (id: string, d: number | null, m: number | null) => h.birthday(id, d, m),
+  fetchRewards: () => h.rewards(),
+  saveReward: vi.fn(),
+  fetchReturningStats: () => h.stats(),
+  importReturning: vi.fn(),
 }))
+vi.mock('../menu/menuEditorApi', () => ({ fetchLookups: async () => ({ categories: [], catalogs: [], groups: [], addOns: [] }) }))
 
 import MembersPage, { SEARCH_DEBOUNCE_MS } from './MembersPage'
 
@@ -30,13 +38,13 @@ const PAGE: MemberPage = {
   ],
 }
 const LEDGER: MemberLedger = {
-  member: { ...PAGE.rows[0], deletedAt: null },
+  member: { ...PAGE.rows[0], deletedAt: null, birthdayDay: 14, birthdayMonth: 3 },
   entries: [
     { id: 'e2', at: '2026-11-22T10:00:00Z', kind: 'refund', points: -5, billId: 'b1', billNo: '261122-004', branchName: 'Craft Cafe Cheras', reason: null, staffName: null },
     { id: 'e1', at: '2026-11-22T09:00:00Z', kind: 'earn', points: 125, billId: 'b1', billNo: '261122-004', branchName: 'Craft Cafe Cheras', reason: null, staffName: null },
   ],
 }
-const SETTINGS = { rate: 1, qrEnabled: true, smsDailyCap: 300, smsSentToday: 4 }
+const SETTINGS = { rate: 1, qrEnabled: true, smsDailyCap: 300, smsSentToday: 4, rewardsEnabled: false, welcomePoints: 30, returningPoints: 50, expiryMonths: 12 }
 
 const settle = async () => {
   for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); await Promise.resolve() })
@@ -61,6 +69,10 @@ beforeEach(() => {
   h.saveSettings.mockReset().mockImplementation(async (s: object) => ({ ...SETTINGS, ...s }))
   h.failures.mockReset().mockResolvedValue([])
   h.resolve.mockReset().mockResolvedValue(undefined)
+  h.saveRewardSettings.mockReset().mockImplementation(async (s: object) => ({ ...SETTINGS, ...s }))
+  h.birthday.mockReset().mockResolvedValue(undefined)
+  h.rewards.mockReset().mockResolvedValue([])
+  h.stats.mockReset().mockResolvedValue({ total: 0, joined: 0 })
 })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
@@ -68,8 +80,11 @@ describe('MembersPage', () => {
   it('loading, then the list: full number, joined, points, last visit', async () => {
     let resolve: (p: MemberPage) => void = () => {}
     h.search.mockReturnValue(new Promise<MemberPage>((r) => { resolve = r }))
+    h.rewards.mockReturnValue(new Promise(() => {}))        // the rewards list below loads too
     render(<MembersPage />)
-    expect(screen.getByText('Loading…')).toBeTruthy()
+    expect(screen.getAllByText('Loading…')).toHaveLength(1)     // the rewards list waits for the settings
+    await settle()
+    expect(screen.getAllByText('Loading…')).toHaveLength(2)
     await act(async () => { resolve(PAGE) })
     await settle()
     expect(h.search).toHaveBeenCalledWith('', 0)
@@ -149,7 +164,7 @@ describe('MembersPage', () => {
     expect(screen.queryByText('Earn problems')).toBeNull()
     expect(screen.queryByText('Points per RM 1')).toBeNull()
     expect(h.failures).not.toHaveBeenCalled()
-    expect(h.settings).not.toHaveBeenCalled()
+    expect(h.settings).toHaveBeenCalledTimes(1)     // read (back office may) only to know whether Craft Rewards is installed
   })
 
   it('the owner: adjust is checked first, then confirmed, then sent', async () => {
@@ -334,6 +349,217 @@ describe('MembersPage', () => {
     fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
     await settle()
     expect(h.saveSettings).toHaveBeenCalledWith({ rate: 2, qrEnabled: false, smsDailyCap: 300 })
+    expect(h.saveRewardSettings).not.toHaveBeenCalled()
     expect(within(section).getByRole('status').textContent).toBe('Saved')
+  })
+
+  it('the owner: the reward settings load, are checked, and save with member_reward_settings_set', async () => {
+    h.owner = true
+    await openPage()
+    const section = screen.getByRole('region', { name: 'Member settings' })
+    const sw = within(section).getByRole('switch', { name: 'Rewards' }) as HTMLInputElement
+    expect(sw.checked).toBe(false)
+    expect((within(section).getByLabelText('Welcome points') as HTMLInputElement).value).toBe('30')
+    expect((within(section).getByLabelText('Returning member points') as HTMLInputElement).value).toBe('50')
+    const months = within(section).getByLabelText('Points expire after (months)') as HTMLInputElement
+    expect(months.value).toBe('12')
+    expect(within(section).getByText('0 = never')).toBeTruthy()
+    fireEvent.change(months, { target: { value: '121' } })
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    expect(within(section).getByRole('alert').textContent).toBe('Points expire after 0 to 120 months.')
+    expect(h.saveRewardSettings).not.toHaveBeenCalled()
+    fireEvent.change(months, { target: { value: '0' } })
+    fireEvent.click(sw)
+    fireEvent.change(within(section).getByLabelText('Welcome points'), { target: { value: '40' } })
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    let dialog = screen.getByRole('dialog', { name: 'Switch Rewards on?' })
+    expect(dialog.textContent).toContain('Members will see rewards on the QR page, and members already signed in get their welcome points the next time they open their points. Points given cannot be taken back in bulk.')
+    expect(dialog.textContent).not.toContain('Points expire')      // expiry 0 = never
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(h.saveRewardSettings).not.toHaveBeenCalled()
+    expect((within(section).getByRole('switch', { name: 'Rewards' }) as HTMLInputElement).checked).toBe(true)
+    expect((within(section).getByLabelText('Welcome points') as HTMLInputElement).value).toBe('40')
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    dialog = screen.getByRole('dialog', { name: 'Switch Rewards on?' })
+    expect(screen.queryByRole('dialog', { name: 'Start points expiry?' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Switch on' }))
+    await settle()
+    expect(h.saveRewardSettings).toHaveBeenCalledWith({ rewardsEnabled: true, welcomePoints: 40, returningPoints: 50, expiryMonths: 0 })
+    expect(h.saveSettings).not.toHaveBeenCalled()
+    expect(within(section).getByRole('status').textContent).toBe('Saved')
+    expect((within(section).getByRole('switch', { name: 'Rewards' }) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('the owner: expiry from never to a number of months while Rewards is on asks first', async () => {
+    h.owner = true
+    h.settings.mockResolvedValue({ ...SETTINGS, rewardsEnabled: true, expiryMonths: 0 })
+    await openPage()
+    const section = screen.getByRole('region', { name: 'Member settings' })
+    fireEvent.change(within(section).getByLabelText('Points expire after (months)'), { target: { value: '6' } })
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    let dialog = screen.getByRole('dialog', { name: 'Start points expiry?' })
+    expect(dialog.textContent).toBe('Start points expiry?Members who have not received points for more than 6 months lose their points at 4:00 am.CancelStart expiry')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(h.saveRewardSettings).not.toHaveBeenCalled()
+    expect((within(section).getByLabelText('Points expire after (months)') as HTMLInputElement).value).toBe('6')
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    dialog = screen.getByRole('dialog', { name: 'Start points expiry?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start expiry' }))
+    await settle()
+    expect(h.saveRewardSettings).toHaveBeenCalledWith({ rewardsEnabled: true, welcomePoints: 30, returningPoints: 50, expiryMonths: 6 })
+    expect(within(section).getByRole('status').textContent).toBe('Saved')
+  })
+
+  it('the owner: switching Rewards on with expiry set says when points expire', async () => {
+    h.owner = true
+    await openPage()
+    const section = screen.getByRole('region', { name: 'Member settings' })
+    fireEvent.click(within(section).getByRole('switch', { name: 'Rewards' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    const dialog = screen.getByRole('dialog', { name: 'Switch Rewards on?' })
+    expect(dialog.textContent).toContain('Points given cannot be taken back in bulk. Points expire after 12 months without new points.')
+  })
+
+  it('the owner: the figure under the settings counts every code sent today', async () => {
+    h.owner = true
+    await openPage()
+    expect(screen.getByRole('region', { name: 'Member settings' }).textContent).toContain('Codes sent today: 4')
+    expect(screen.queryByText(/Sign-in codes sent today/)).toBeNull()
+  })
+
+  it('the owner: other reward setting changes save without a dialog', async () => {
+    h.owner = true
+    h.settings.mockResolvedValue({ ...SETTINGS, rewardsEnabled: true })
+    await openPage()
+    const section = screen.getByRole('region', { name: 'Member settings' })
+    fireEvent.change(within(section).getByLabelText('Returning member points'), { target: { value: '80' } })
+    fireEvent.click(within(section).getByRole('switch', { name: 'Rewards' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Save' }))
+    await settle()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(h.saveRewardSettings).toHaveBeenCalledWith({ rewardsEnabled: false, welcomePoints: 30, returningPoints: 80, expiryMonths: 12 })
+  })
+
+  it('the rewards list shows for everyone; returning members for the owner only', async () => {
+    await openPage()
+    expect(screen.getByRole('region', { name: 'Rewards' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Returning members' })).toBeNull()
+    expect(h.stats).not.toHaveBeenCalled()
+    cleanup()
+    h.owner = true
+    await openPage()
+    expect(screen.getByRole('region', { name: 'Returning members' })).toBeTruthy()
+  })
+
+  it('the member panel: the new ledger kinds and the birthday, with Change for the owner only', async () => {
+    h.ledger.mockResolvedValue({ ...LEDGER, entries: [
+      { id: 'e4', at: '2026-12-09T10:00:00Z', kind: 'redeem', points: -150, billId: 'b2', billNo: '261209-001', branchName: 'Craft Cafe Cheras', reason: 'Any drink', staffName: 'Ana' },
+      { id: 'e3', at: '2026-12-09T09:00:00Z', kind: 'bonus', points: 30, billId: null, billNo: null, branchName: null, reason: 'welcome', staffName: null },
+    ] })
+    await openPage()
+    let panel = await openMember()
+    const rows = within(within(panel).getByRole('table', { name: 'Ledger' })).getAllByRole('row')
+    expect(rows[1].textContent).toContain('Reward')
+    expect(rows[1].textContent).toContain('261209-001 · Any drink')
+    expect(rows[2].textContent).toContain('Bonus')
+    expect(rows[2].textContent).toContain('Welcome')
+    expect(rows[2].textContent).not.toContain('welcome')
+    expect(panel.textContent).toContain('Birthday 14 March')
+    expect(within(panel).queryByRole('button', { name: 'Change' })).toBeNull()
+    cleanup()
+    h.owner = true
+    await openPage()
+    panel = await openMember()
+    expect(within(panel).getByRole('button', { name: 'Change' })).toBeTruthy()
+  })
+
+  it('the owner changes a birthday: a real date is checked, then sent, then the ledger reloads', async () => {
+    h.owner = true
+    await openPage()
+    const panel = await openMember()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Change' }))
+    const day = within(panel).getByLabelText('Day') as HTMLSelectElement
+    const month = within(panel).getByLabelText('Month') as HTMLSelectElement
+    expect(day.value).toBe('14')
+    expect(month.value).toBe('3')
+    fireEvent.change(day, { target: { value: '31' } })
+    fireEvent.change(month, { target: { value: '4' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save birthday' }))
+    const group = within(panel).getByRole('group', { name: 'Birthday' })
+    expect(within(group).getByRole('alert').textContent).toBe('That birthday is not a real date.')
+    expect(within(within(panel).getByRole('form', { name: 'Adjust points' })).queryByRole('alert')).toBeNull()
+    expect(panel.querySelectorAll('[role="alert"]')).toHaveLength(1)
+    expect(h.birthday).not.toHaveBeenCalled()
+    fireEvent.change(day, { target: { value: '30' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save birthday' }))
+    await settle()
+    expect(h.birthday).toHaveBeenCalledWith('m1', 30, 4)
+    expect(within(panel).queryByRole('alert')).toBeNull()
+    expect(h.ledger).toHaveBeenCalledTimes(2)
+    expect(within(panel).queryByLabelText('Day')).toBeNull()
+  })
+
+  it('a refused birthday save shows the server\'s words next to the selects', async () => {
+    h.owner = true
+    h.birthday.mockRejectedValue(new Error('Only the owner can do this.'))
+    await openPage()
+    const panel = await openMember()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Change' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save birthday' }))
+    await settle()
+    expect(within(within(panel).getByRole('group', { name: 'Birthday' })).getByRole('alert').textContent).toBe('Only the owner can do this.')
+  })
+
+  it('Craft Rewards installed: the rewards list, returning members and the birthday show', async () => {
+    h.owner = true
+    await openPage()
+    expect(h.settings).toHaveBeenCalledTimes(1)                    // read once, by the page
+    expect(screen.getByRole('region', { name: 'Rewards' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Returning members' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: 'Member settings' })).getByRole('switch', { name: 'Rewards' })).toBeTruthy()
+    const panel = await openMember()
+    expect(panel.textContent).toContain('Birthday 14 March')
+  })
+
+  it('Craft Rewards not installed: the page looks as before (no rewards, returning members, reward settings or birthday)', async () => {
+    const { rewardsEnabled: _r, welcomePoints: _w, returningPoints: _p, expiryMonths: _e, ...before } = SETTINGS
+    h.settings.mockResolvedValue(before)
+    const { birthdayDay: _d, birthdayMonth: _m, ...member } = LEDGER.member
+    h.ledger.mockResolvedValue({ ...LEDGER, member })
+    for (const owner of [false, true]) {
+      h.owner = owner
+      await openPage()
+      expect(screen.queryByRole('region', { name: 'Rewards' })).toBeNull()
+      expect(screen.queryByRole('region', { name: 'Returning members' })).toBeNull()
+      expect(screen.queryByRole('switch', { name: 'Rewards' })).toBeNull()
+      expect(h.rewards).not.toHaveBeenCalled()
+      expect(h.stats).not.toHaveBeenCalled()
+      const panel = await openMember()
+      expect(panel.textContent).not.toContain('Birthday')
+      expect(within(panel).queryByRole('button', { name: 'Change' })).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('while the settings are not known, or could not be read, the rewards parts stay hidden', async () => {
+    h.settings.mockReturnValue(new Promise(() => {}))
+    await openPage()
+    expect(screen.queryByRole('region', { name: 'Rewards' })).toBeNull()
+    expect((await openMember()).textContent).not.toContain('Birthday')
+    cleanup()
+    h.owner = true
+    h.settings.mockRejectedValue(new Error('boom'))
+    await openPage()
+    expect(screen.queryByRole('region', { name: 'Rewards' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Returning members' })).toBeNull()
+    expect(within(screen.getByRole('region', { name: 'Member settings' })).getByRole('alert').textContent).toBe('Could not load the settings: boom')
+  })
+
+  it('a member without a birthday says so', async () => {
+    h.ledger.mockResolvedValue({ ...LEDGER, member: { ...LEDGER.member, birthdayDay: null, birthdayMonth: null } })
+    await openPage()
+    const panel = await openMember()
+    expect(panel.textContent).toContain('Birthday not set')
   })
 })

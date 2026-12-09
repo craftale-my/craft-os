@@ -182,6 +182,40 @@ then testing and cut-over. Check items off as they land.
          need the SQL above). For a week watch `bill_depletions` for `status = 'error'` and checkout speed.
       Rehearsed on dev 2026-11-24: a POS-app bill (Carbonara + Fried Chicken, Coffee Latte COLD, cheesecake slice)
       deducted all 26 recipe ingredients exactly; a weekly count then showed it under "Since last count".
+- [ ] Craft Rewards (branch `feature/loyalty-rewards`), only after Members is live on prod. Dev rehearsal and browser
+      walk 2026-12-10: `.superpowers/sdd/task-10-report.md`, screenshots in `docs/pos/craft-rewards-dev-walk/`.
+      Before the SQL:
+      - [ ] `migration-2026-11-23-menu-category-kind.sql` is on prod and every drink category has `kind = 'drink'`
+            (the reward slots and "No drink on this bill yet." read it).
+      - [ ] Categories `DESSERT` and `French Tart` exist and are active on prod under exactly those names: the rewards seed matches
+            category names and prints a NOTICE for anything it skips — read the notices.
+      - [ ] Diff prod `pg_get_functiondef` of every function the migration re-creates against the dev text first
+            (`pos_receipt_payload`, `pos_shift_report`, `print_jobs_member_line`, `refunds_member_points`,
+            `member_me`, `member_ledger`, `member_settings_json`, `member_public_settings`, `member_otp_request`,
+            `member_delete`). A prod-only change in any of them would be silently overwritten.
+      SQL, in one sitting, outside service hours (the discount check re-creation scans `order_items`):
+      - [ ] `migration-2026-12-09-loyalty-rewards.sql` → `migration-2026-12-09-loyalty-rewards-cron.sql` →
+            `migration-2026-12-09-loyalty-rewards-print.sql` → `migration-2026-12-09-loyalty-rewards-verify.sql`
+            (VERIFY OK). `-print.sql` holds the final `print_jobs_member_line`: re-run it after any re-run of the main
+            file.
+      - [ ] Check after: four rewards exist (`RM 3 off a drink`, `Any drink`, `Drink + cake`, `Birthday dessert`),
+            `member_settings.rewards_enabled = false`, `member_settings.dev_codes_allowed = false`.
+      Function and front ends:
+      - [ ] Deploy `member-auth` (keep `--no-verify-jwt`) and set the secret
+            `MEMBER_AUTH_POS_ORIGINS=https://craft-pos.vercel.app` (the till's "Send code to WhatsApp" is refused
+            without it). `MEMBER_AUTH_ALLOW_LOG` stays unset on prod.
+      - [ ] Front ends in this order: back office (Craft OS) → POS → QR. Each works before the SQL, but the till makes
+            extra failing reads until the SQL is in.
+      Before the owner switches Rewards on:
+      - [ ] Owner checks the rewards list and the caps (seeded from category names) in the back office.
+      - [ ] Owner imports the Feedme member list into `Returning members` (a number that has already been welcomed
+            keeps its 30; only new joins get the returning 50).
+      - [ ] Owner knows: signed-in members get the welcome bonus the next time they open their sheet, and that cannot
+            be undone in bulk.
+      First days after switching on:
+      - [ ] Watch the Postgres log for `member_me:` and `member_tokens_welcome:` warnings.
+      - [ ] Check the first 04:00 (20:00 UTC) expiry run, job `member-expire-daily`, in `cron.job_run_details`.
+      - [ ] Never set `dev_codes_allowed` on prod.
 - [ ] Revoke the access tokens that were pasted in chat (Supabase dashboard → Account → Access tokens).
 
 ## 5. Testing

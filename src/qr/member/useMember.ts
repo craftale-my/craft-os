@@ -44,6 +44,9 @@ export interface Member {
   status: MemberStatus
   me: MemberMe | null
   token: string | null
+  /** Craft Rewards from the public settings: 0 / false when rewards are off or the settings are unreadable */
+  welcomePoints: number
+  rewardsEnabled: boolean
   /** the earn rate from the settings (points per RM 1) */
   rate: number
   /** read the balance again; a dead token signs out quietly */
@@ -60,6 +63,7 @@ export function useMember(api: MemberApi, storage?: TokenStorage | null): Member
   const store = useRef(storage === undefined ? browserStorage() : storage)
   const [enabled, setEnabled] = useState<boolean | null>(null)   // null: not read yet
   const [rate, setRate] = useState(1)
+  const [rewards, setRewards] = useState({ welcomePoints: 0, rewardsEnabled: false })
   const [token, setToken] = useState<string | null>(() => loadToken(store.current))
   const [me, setMe] = useState<MemberMe | null>(null)
   const tokenRef = useRef(token)
@@ -111,7 +115,7 @@ export function useMember(api: MemberApi, storage?: TokenStorage | null): Member
 
   useEffect(() => {
     let live = true
-    api.memberPublicSettings().then((s) => { if (live) { setEnabled(s.qrEnabled); setRate(s.rate) } }, () => { if (live) setEnabled(false) })
+    api.memberPublicSettings().then((s) => { if (live) { setEnabled(s.qrEnabled); setRate(s.rate); setRewards({ welcomePoints: s.welcomePoints, rewardsEnabled: s.rewardsEnabled }) } }, () => { if (live) setEnabled(false) })
     return () => { live = false }
   }, [api])
   // on entry, and whenever the page comes back into view
@@ -145,5 +149,5 @@ export function useMember(api: MemberApi, storage?: TokenStorage | null): Member
   }, [api, adopt])
 
   const status: MemberStatus = enabled !== true ? 'off' : !token ? 'out' : 'in'
-  return { status, me, token, rate: me?.rate ?? rate, refresh, signIn, signOut, forget }
+  return { status, me, token, rate: me?.rate ?? rate, welcomePoints: rewards.welcomePoints, rewardsEnabled: rewards.rewardsEnabled, refresh, signIn, signOut, forget }
 }
