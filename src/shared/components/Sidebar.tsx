@@ -6,7 +6,7 @@ import {
   CalendarCheck, Wallet, Palmtree, Receipt, CalendarDays, Network,
   ShoppingBasket, Truck, Package, ShoppingCart, PackageCheck, Boxes, Trash2, ArrowLeftRight,
   ChefHat, Headset, ExternalLink, MessageSquare,
-  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck, BookOpen, BookText,
+  UtensilsCrossed, Store, MonitorSmartphone, Printer, ChartColumn, Star, FileCheck, BadgeCheck, BookOpen, BookText, CalendarRange,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useAuth } from '../../features/auth/AuthContext'
@@ -35,6 +35,7 @@ const ICONS: Record<string, LucideIcon> = {
   'team-reviews': ClipboardList,
   'team-tasks': CheckSquare,
   'team-projects': FolderKanban,
+  calendar: CalendarRange,
   schedule: CalendarDays,
   attendance: CalendarCheck,
   leave: Palmtree,
