@@ -31,6 +31,7 @@ function PartyForm({ side }: { side: PartySide }) {
   const [draft, setDraft] = useState<AcDraft | null>(null)
   const [mode, setMode] = useState<'create' | 'edit'>(changeCode ? 'edit' : 'create')
   const [form, setForm] = useState<PartyFormState>(emptyParty)
+  const [original, setOriginal] = useState<PartyFormState | null>(null)
   const [terms, setTerms] = useState<MasterRow[]>([])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
@@ -54,9 +55,9 @@ function PartyForm({ side }: { side: PartySide }) {
           if (!existing || existing.doc_type !== w.docType) { setFailed(true); setError('This draft does not exist.') }
           else {
             const loaded = fromPartyPayload(existing.payload)
-            setDraft(existing); setMode(loaded.mode); setForm(loaded.form)
+            setDraft(existing); setMode(loaded.mode); setForm(loaded.form); setOriginal(loaded.original)
           }
-        } else if (live) setForm(partyFromRecord(live))
+        } else if (live) { setForm(partyFromRecord(live)); setOriginal(partyFromRecord(live)) }
       } catch (e) {
         if (alive) { setFailed(true); setError(e instanceof Error ? e.message : String(e)) }
       } finally {
@@ -77,7 +78,7 @@ function PartyForm({ side }: { side: PartySide }) {
     if (found.length) return
     setBusy(true)
     try {
-      const payload = toPartyPayload(mode, form)
+      const payload = toPartyPayload(mode, form, original)
       await saveDraft({
         id: draftId, docType: w.docType, payload, docDate: today, partyCode: (payload.record as { accNo: string }).accNo || null,
         total: 0, description: form.companyName.trim(),

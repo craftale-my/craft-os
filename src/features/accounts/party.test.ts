@@ -48,10 +48,10 @@ describe('toPartyPayload', () => {
 describe('fromPartyPayload / partyFromRecord', () => {
   it('round-trips a stored payload', () => {
     const f = ok({ address: 'Lot 1', isActive: false })
-    expect(fromPartyPayload(toPartyPayload('edit', f))).toEqual({ mode: 'edit', form: { ...f, accNo: '300-T9' } })
+    expect(fromPartyPayload(toPartyPayload('edit', f))).toEqual({ mode: 'edit', form: { ...f, accNo: '300-T9' }, original: null })
   })
   it('falls back to an empty create form for a payload it cannot read', () => {
-    expect(fromPartyPayload(null)).toEqual({ mode: 'create', form: emptyParty() })
+    expect(fromPartyPayload(null)).toEqual({ mode: 'create', form: emptyParty(), original: null })
   })
   it('reads the live record, tolerating nulls and missing fields', () => {
     const f = partyFromRecord({ accNo: '300-T1', companyName: 'One', address: null, creditTerm: 'C.O.D.', isActive: false, phone1: '03' })
@@ -88,5 +88,17 @@ describe('openSummary', () => {
   })
   it('is zero for no documents', () => {
     expect(openSummary('customer', [], today).owed).toBe(0)
+  })
+})
+
+describe('a change carries what it started from', () => {
+  it('adds original on edit only and reads it back', () => {
+    const start = { ...emptyParty(), accNo: '300-A', companyName: 'Old', creditTerm: 'C.O.D.' }
+    const now = { ...start, companyName: 'New' }
+    const p = toPartyPayload('edit', now, start)
+    expect((p.original as Record<string, unknown>).companyName).toBe('Old')
+    expect((p.record as Record<string, unknown>).companyName).toBe('New')
+    expect(fromPartyPayload(p).original?.companyName).toBe('Old')
+    expect('original' in toPartyPayload('create', now, start)).toBe(false)
   })
 })

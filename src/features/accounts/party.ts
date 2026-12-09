@@ -56,16 +56,19 @@ export function partyProblems(f: PartyFormState): string[] {
   return out
 }
 
-/** The server upper-cases the code, so the form does too, and a draft shows what will be sent. */
-export function toPartyPayload(mode: 'create' | 'edit', f: PartyFormState): Record<string, unknown> {
-  return {
-    mode,
-    record: {
-      accNo: f.accNo.trim().toUpperCase(), companyName: f.companyName.trim(), registerNo: f.registerNo.trim(), address: f.address.trim(),
-      postCode: f.postCode.trim(), phone1: f.phone1.trim(), emailAddress: f.emailAddress.trim(), attention: f.attention.trim(),
-      creditTerm: f.creditTerm.trim(), currencyCode: 'MYR', isActive: f.isActive,
-    },
-  }
+const recordOf = (f: PartyFormState) => ({
+  accNo: f.accNo.trim().toUpperCase(), companyName: f.companyName.trim(), registerNo: f.registerNo.trim(), address: f.address.trim(),
+  postCode: f.postCode.trim(), phone1: f.phone1.trim(), emailAddress: f.emailAddress.trim(), attention: f.attention.trim(),
+  creditTerm: f.creditTerm.trim(), currencyCode: 'MYR', isActive: f.isActive,
+})
+
+/**
+ * The server upper-cases the code, so the form does too, and a draft shows what will be sent.
+ * A change also carries what the form started from: the server sends only what differs, and refuses when
+ * AutoCount's value moved in the meantime.
+ */
+export function toPartyPayload(mode: 'create' | 'edit', f: PartyFormState, original?: PartyFormState | null): Record<string, unknown> {
+  return { mode, record: recordOf(f), ...(mode === 'edit' && original ? { original: recordOf(original) } : {}) }
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '')
@@ -77,11 +80,12 @@ export function partyFromRecord(r: Record<string, unknown>): PartyFormState {
   }
 }
 
-export function fromPartyPayload(p: unknown): { mode: 'create' | 'edit'; form: PartyFormState } {
-  if (p === null || typeof p !== 'object') return { mode: 'create', form: emptyParty() }
-  const o = p as { mode?: unknown; record?: unknown }
-  const record = o.record !== null && typeof o.record === 'object' ? o.record as Record<string, unknown> : {}
-  return { mode: o.mode === 'edit' ? 'edit' : 'create', form: partyFromRecord(record) }
+export function fromPartyPayload(p: unknown): { mode: 'create' | 'edit'; form: PartyFormState; original: PartyFormState | null } {
+  if (p === null || typeof p !== 'object') return { mode: 'create', form: emptyParty(), original: null }
+  const o = p as { mode?: unknown; record?: unknown; original?: unknown }
+  const obj = (v: unknown) => (v !== null && typeof v === 'object' ? v as Record<string, unknown> : null)
+  const original = obj(o.original)
+  return { mode: o.mode === 'edit' ? 'edit' : 'create', form: partyFromRecord(obj(o.record) ?? {}), original: original ? partyFromRecord(original) : null }
 }
 
 /** Which open-item side is money owed to us (customer) or by us (supplier). */
