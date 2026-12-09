@@ -191,7 +191,8 @@ begin
     perform pg_temp.check(r.prosecdef, 'M1 security definer: ' || r.f);
     perform pg_temp.check(r.has_path, 'M1 search_path set: ' || r.f);
   end loop;
-  perform pg_temp.check(v_n = 27, 'M1 the member functions counted: ' || v_n);
+  -- 27 from the members migrations; later migrations (Craft Rewards) add more member_* functions, each checked above
+  perform pg_temp.check(v_n >= 27, 'M1 the member functions counted: ' || v_n);
   perform pg_temp.check(exists (select 1 from information_schema.columns where table_name = 'member_earn_failures' and column_name = 'resolved_at')
                         and exists (select 1 from information_schema.columns where table_name = 'member_earn_failures' and column_name = 'resolved_by'),
                         'M1 member_earn_failures.resolved_at / resolved_by');
