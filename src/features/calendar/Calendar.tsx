@@ -5,7 +5,7 @@ import { AgendaList, ItemRow } from './AgendaList'
 import { EventFormModal } from './EventFormModal'
 import { ItemDetailModal } from './ItemDetailModal'
 import { MonthGrid } from './MonthGrid'
-import { fmtDay, monthTitle, todayMY } from './dates'
+import { fmtDay, monthRange, monthTitle, todayMY, ymd } from './dates'
 import { LAYERS } from './layers'
 import { useCalendarMonth } from './useCalendarMonth'
 import type { CalendarEvent, CalendarItem, Layer } from './types'
@@ -51,6 +51,12 @@ export default function CalendarPage() {
       return n < 1 ? { y: y - 1, m: 12 } : n > 12 ? { y: y + 1, m: 1 } : { y, m: n }
     })
   }
+  /** The selected day; else today if it is in the month on screen; else that month's 1st. */
+  function addDefaultDate(): string {
+    if (selectedDay) return selectedDay
+    const { from, to } = monthRange(ym.y, ym.m)
+    return today >= from && today <= to ? today : ymd(ym.y, ym.m, 1)
+  }
   function goToday() {
     setSelectedDay(null)
     setYm({ y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) })
@@ -70,7 +76,7 @@ export default function CalendarPage() {
         subtitle="Meetings, outlet events and the dates that matter"
         actions={canManage && (
           <button
-            onClick={() => setForm({ event: null, date: selectedDay ?? today })}
+            onClick={() => setForm({ event: null, date: addDefaultDate() })}
             className="px-3 py-2 rounded-xl bg-[#C4813A] text-white text-sm font-semibold hover:bg-[#A86C2C] whitespace-nowrap"
           >
             Add event

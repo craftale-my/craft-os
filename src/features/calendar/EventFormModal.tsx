@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { WriteOutcome } from '../../shared/lib/db-write'
 import type { BranchRow } from '../../shared/lib/branches'
 import { restoreOccurrence, saveEvent } from './api'
 import { fmtDay } from './dates'
@@ -49,8 +50,14 @@ export function EventFormModal({ event, defaultDate, branches, exceptions, onClo
     if (problem) { setError(problem); return }
     setSaving(true)
     setError('')
-    const outcome = await saveEvent(event?.id ?? null, toPayload(input))
-    setSaving(false)
+    let outcome: WriteOutcome
+    try {
+      outcome = await saveEvent(event?.id ?? null, toPayload(input))
+    } catch {
+      outcome = { ok: false, reason: 'please check your connection and try again.' }
+    } finally {
+      setSaving(false)
+    }
     if (!outcome.ok) { setError(`Couldn't save: ${outcome.reason}`); return }
     onSaved()
   }
@@ -59,8 +66,14 @@ export function EventFormModal({ event, defaultDate, branches, exceptions, onClo
     if (saving) return
     setSaving(true)
     setError('')
-    const outcome = await restoreOccurrence(x.event_id, x.occurrence_date)
-    setSaving(false)
+    let outcome: WriteOutcome
+    try {
+      outcome = await restoreOccurrence(x.event_id, x.occurrence_date)
+    } catch {
+      outcome = { ok: false, reason: 'please check your connection and try again.' }
+    } finally {
+      setSaving(false)
+    }
     if (!outcome.ok) { setError(`Couldn't restore: ${outcome.reason}`); return }
     onSaved()
   }

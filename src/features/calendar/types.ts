@@ -69,4 +69,6 @@ export interface CalendarItem {
   /** The date the repeat rule produced (differs from `date` when moved). */
   occurrenceDate?: string
   moved?: boolean
+  /** A moved occurrence that has its own times. */
+  ownTimes?: boolean
 }

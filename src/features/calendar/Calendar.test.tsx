@@ -182,6 +182,15 @@ describe('CalendarPage', () => {
     for (const x of ['A', 'B', 'C', 'D', 'E']) expect(within(panel).getByText(`Task ${x}`)).toBeTruthy()
   })
 
+  it('Add event defaults to the 1st of another month on screen', async () => {
+    h.caps.add('manage_calendar')
+    renderPage()
+    await screen.findByTestId('agenda-list')
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add event' }))
+    expect((screen.getByLabelText('Date') as HTMLInputElement).value).toBe('2027-02-01')
+  })
+
   it('Add event opens the form, and a save reloads the month', async () => {
     h.caps.add('manage_calendar')
     h.api.saveEvent.mockResolvedValue({ ok: true })

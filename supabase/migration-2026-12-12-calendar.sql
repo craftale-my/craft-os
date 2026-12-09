@@ -83,10 +83,16 @@ create table if not exists calendar_event_exceptions (
 -- created_by / updated_at are the server's to set, never the browser's.
 -- ---------------------------------------------------------------------------
 create or replace function calendar_stamp() returns trigger
-language plpgsql as $$
+language plpgsql
+set search_path = public, pg_temp
+as $$
 begin
   if tg_op = 'INSERT' then
     new.created_by := coalesce(auth.uid(), new.created_by);
+    new.created_at := now();
+    if tg_table_name = 'calendar_events' then
+      new.updated_at := now();
+    end if;
   else
     new.created_by := old.created_by;
     new.created_at := old.created_at;

@@ -44,6 +44,16 @@ describe('EventFormModal', () => {
     }))
   })
 
+  it('a save that throws shows a connection message and re-enables Save', async () => {
+    h.api.saveEvent.mockRejectedValue(new Error('offline'))
+    const { onSaved } = renderForm()
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Buffet night' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText("Couldn't save: please check your connection and try again.")).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
   it('does not send an invalid form', () => {
     renderForm()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))

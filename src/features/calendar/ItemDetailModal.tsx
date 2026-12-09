@@ -36,7 +36,7 @@ export function ItemDetailModal({ item, canManage, onClose, onEdit, onChanged }:
   const [moveTo, setMoveTo] = useState(item.date)
   // Pre-fill the times only when this occurrence already has its own; otherwise
   // empty means "keep the usual ones" and no override is stored.
-  const hasOwnTimes = !!item.moved && item.time !== (ev?.start_time?.slice(0, 5) ?? null)
+  const hasOwnTimes = !!item.ownTimes
   const [moveStart, setMoveStart] = useState(hasOwnTimes ? item.time ?? '' : '')
   const [moveEnd, setMoveEnd] = useState(hasOwnTimes ? item.endTime ?? '' : '')
 
@@ -72,6 +72,7 @@ export function ItemDetailModal({ item, canManage, onClose, onEdit, onChanged }:
     if (!moveTo) { setError('New date is required.'); return }
     if (moveEnd && !moveStart) { setError('Start time is required when there is an end time.'); return }
     if (moveStart && moveEnd && moveEnd <= moveStart) { setError('End time must be after the start time.'); return }
+    if (moveTo === occurrenceDate && !moveStart) { setError('Pick a different date or time.'); return }
     void run(() => moveOccurrence(ev.id, occurrenceDate, moveTo, moveStart || null, moveStart ? moveEnd || null : null))
   }
 

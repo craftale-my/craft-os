@@ -5,7 +5,7 @@ begin;
 
 do $$
 declare
-  v_mgr uuid; v_staff uuid; v_ev uuid; v_n int; v_by uuid; v_sig text;
+  v_mgr uuid; v_staff uuid; v_ev uuid; v_n int; v_by uuid; v_sig text; v_created timestamptz;
 begin
   select id into v_mgr   from staff where name = 'Test Manager Cheras';
   select id into v_staff from staff where name = 'Test Staff Cheras';
@@ -24,10 +24,11 @@ begin
   -- A. manager writes; created_by is stamped by the server
   perform set_config('request.jwt.claims', json_build_object('sub', v_mgr, 'role', 'authenticated')::text, true);
   if not has_calendar_cap('manage_calendar') then raise exception 'FAIL A: manager lacks manage_calendar'; end if;
-  insert into calendar_events (kind, title, starts_on, repeat_rule, created_by)
-    values ('meeting', '[VERIFY] Ops', '2027-01-04', 'biweekly', v_staff) returning id into v_ev;
-  select created_by into v_by from calendar_events where id = v_ev;
+  insert into calendar_events (kind, title, starts_on, repeat_rule, created_by, created_at)
+    values ('meeting', '[VERIFY] Ops', '2027-01-04', 'biweekly', v_staff, '2000-01-01') returning id into v_ev;
+  select created_by, created_at into v_by, v_created from calendar_events where id = v_ev;
   if v_by is distinct from v_mgr then raise exception 'FAIL A: created_by not stamped by the server'; end if;
+  if v_created < now() - interval '1 hour' then raise exception 'FAIL A: created_at was chosen by the client'; end if;
   insert into calendar_event_exceptions (event_id, occurrence_date, is_cancelled) values (v_ev, '2027-01-18', true);
 
   -- B. check constraints
@@ -64,6 +65,13 @@ begin
   update calendar_events set title = '[VERIFY] hacked' where id = v_ev;
   get diagnostics v_n = row_count;
   if v_n <> 0 then raise exception 'FAIL C: staff updated an event'; end if;
+  begin
+    insert into calendar_event_exceptions (event_id, occurrence_date, is_cancelled) values (v_ev, '2027-02-01', true);
+    raise exception 'FAIL C: staff inserted an exception';
+  exception when insufficient_privilege then null; end;
+  update calendar_event_exceptions set is_cancelled = false where event_id = v_ev;
+  get diagnostics v_n = row_count;
+  if v_n <> 0 then raise exception 'FAIL C: staff updated an exception'; end if;
   delete from calendar_events where id = v_ev;
   get diagnostics v_n = row_count;
   if v_n <> 0 then raise exception 'FAIL C: staff deleted an event'; end if;
@@ -81,6 +89,38 @@ begin
   if v_n <> 0 then raise exception 'FAIL E: calendar_staff_dates answered a non-staff caller'; end if;
   select count(*) into v_n from calendar_events;
   if v_n <> 0 then raise exception 'FAIL E: a non-staff caller read events'; end if;
+
+  -- E2. a deactivated or resigned staff member gets nothing
+  perform set_config('role', 'postgres', true);
+  update staff set is_active = false where id = v_staff;
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_staff, 'role', 'authenticated')::text, true);
+  select count(*) into v_n from calendar_staff_dates();
+  if v_n <> 0 then raise exception 'FAIL E2: calendar_staff_dates answered a deactivated staff member'; end if;
+  select count(*) into v_n from calendar_events;
+  if v_n <> 0 then raise exception 'FAIL E2: a deactivated staff member read events'; end if;
+  if has_calendar_cap('manage_calendar') then raise exception 'FAIL E2: a deactivated staff member has manage_calendar'; end if;
+
+  perform set_config('role', 'postgres', true);
+  update staff set is_active = true, status = 'resigned' where id = v_staff;
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_staff, 'role', 'authenticated')::text, true);
+  select count(*) into v_n from calendar_staff_dates();
+  if v_n <> 0 then raise exception 'FAIL E2: calendar_staff_dates answered a resigned staff member'; end if;
+  select count(*) into v_n from calendar_events;
+  if v_n <> 0 then raise exception 'FAIL E2: a resigned staff member read events'; end if;
+  if has_calendar_cap('manage_calendar') then raise exception 'FAIL E2: a resigned staff member has manage_calendar'; end if;
+
+  -- E3. a deactivated manager cannot write
+  perform set_config('role', 'postgres', true);
+  update staff set is_active = false where id = v_mgr;
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_mgr, 'role', 'authenticated')::text, true);
+  if has_calendar_cap('manage_calendar') then raise exception 'FAIL E3: a deactivated manager has manage_calendar'; end if;
+  begin
+    insert into calendar_events (kind, title, starts_on) values ('meeting', '[VERIFY] by deactivated manager', '2027-01-05');
+    raise exception 'FAIL E3: a deactivated manager inserted an event';
+  exception when insufficient_privilege then null; end;
 
   -- F. anon reads nothing
   perform set_config('role', 'anon', true);

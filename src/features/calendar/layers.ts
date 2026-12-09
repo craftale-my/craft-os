@@ -38,6 +38,7 @@ export function eventItems(
       event: ev,
       occurrenceDate: o.occurrenceDate,
       moved: o.moved,
+      ownTimes: o.ownTimes,
     }))
   })
 }

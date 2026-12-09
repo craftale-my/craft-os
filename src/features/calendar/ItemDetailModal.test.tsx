@@ -21,7 +21,7 @@ const OCCURRENCE: CalendarItem = {
 }
 const MOVED: CalendarItem = {
   ...OCCURRENCE, key: 'meeting:e1:2027-01-18:2027-01-20', date: '2027-01-20', occurrenceDate: '2027-01-18',
-  moved: true, time: '15:00', endTime: '16:00',
+  moved: true, ownTimes: true, time: '15:00', endTime: '16:00',
 }
 const BUFFET: CalendarItem = {
   key: 'outlet_event:e2:2027-01-09', layer: 'outlet_event', date: '2027-01-09', title: 'Buffet',
@@ -136,6 +136,28 @@ describe('ItemDetailModal', () => {
     fireEvent.change(screen.getByLabelText('New date'), { target: { value: '2027-01-21' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save move' }))
     await waitFor(() => expect(h.api.moveOccurrence).toHaveBeenCalledWith('e1', '2027-01-18', '2027-01-21', '15:00', '16:00'))
+  })
+
+  it('a move that kept the start time but has its own end pre-fills both', () => {
+    renderModal({ ...MOVED, ownTimes: true, time: '10:00', endTime: '12:00' }, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move this one' }))
+    expect((screen.getByLabelText('Start time') as HTMLInputElement).value).toBe('10:00')
+    expect((screen.getByLabelText('End time (optional)') as HTMLInputElement).value).toBe('12:00')
+  })
+
+  it('a moved occurrence without its own times shows empty time inputs', () => {
+    renderModal({ ...MOVED, ownTimes: false, time: '10:00', endTime: '11:00' }, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move this one' }))
+    expect((screen.getByLabelText('Start time') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('End time (optional)') as HTMLInputElement).value).toBe('')
+  })
+
+  it('moving onto its own date with no times is refused', () => {
+    renderModal(OCCURRENCE, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Move this one' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save move' }))
+    expect(screen.getByRole('alert').textContent).toBe('Pick a different date or time.')
+    expect(h.api.moveOccurrence).not.toHaveBeenCalled()
   })
 
   it('moving a normal occurrence to another date does not store times', async () => {

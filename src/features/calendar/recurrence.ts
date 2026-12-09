@@ -15,6 +15,11 @@ export function isRuleDate(ev: RuleFields, date: string): boolean {
   return daysBetween(ev.starts_on, date) % STEP[ev.repeat_rule] === 0
 }
 
+/** The dates among `dates` that the rule no longer produces. */
+export function staleExceptionDates(ev: RuleFields, dates: string[]): string[] {
+  return dates.filter(d => ev.repeat_rule === 'none' || !isRuleDate(ev, d))
+}
+
 /** Every date the rule produces from `from` to `to`, both inclusive. */
 export function ruleDates(ev: RuleFields, from: string, to: string): string[] {
   const first = from > ev.starts_on ? from : ev.starts_on
@@ -54,6 +59,8 @@ export interface Occurrence {
   startTime: string | null
   endTime: string | null
   moved: boolean
+  /** A moved occurrence whose exception carries its own start time. */
+  ownTimes: boolean
 }
 
 /** What an event puts on the calendar from `from` to `to`, exceptions applied. */
@@ -64,7 +71,7 @@ export function occurrences(ev: CalendarEvent, exceptions: EventException[], fro
     const first = from > ev.starts_on ? from : ev.starts_on
     const last = to < end ? to : end
     for (let d = first; d <= last; d = addDays(d, 1)) {
-      out.push({ date: d, occurrenceDate: ev.starts_on, startTime: ev.start_time, endTime: ev.end_time, moved: false })
+      out.push({ date: d, occurrenceDate: ev.starts_on, startTime: ev.start_time, endTime: ev.end_time, moved: false, ownTimes: false })
     }
     return out
   }
@@ -73,7 +80,7 @@ export function occurrences(ev: CalendarEvent, exceptions: EventException[], fro
   const touched = new Set(mine.map(x => x.occurrence_date))
   const out: Occurrence[] = ruleDates(ev, from, to)
     .filter(d => !touched.has(d))
-    .map(d => ({ date: d, occurrenceDate: d, startTime: ev.start_time, endTime: ev.end_time, moved: false }))
+    .map(d => ({ date: d, occurrenceDate: d, startTime: ev.start_time, endTime: ev.end_time, moved: false, ownTimes: false }))
 
   for (const x of mine) {
     if (x.is_cancelled || !x.moved_to || x.moved_to < from || x.moved_to > to) continue
@@ -83,6 +90,7 @@ export function occurrences(ev: CalendarEvent, exceptions: EventException[], fro
       startTime: x.start_time ?? ev.start_time,
       endTime: x.start_time ? x.end_time : ev.end_time,
       moved: true,
+      ownTimes: x.start_time !== null,
     })
   }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))

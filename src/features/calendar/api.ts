@@ -2,7 +2,7 @@ import { supabase } from '../../shared/lib/supabase'
 import { writeOutcome } from '../../shared/lib/db-write'
 import type { WriteOutcome } from '../../shared/lib/db-write'
 import type { BranchRow } from '../../shared/lib/branches'
-import { isRuleDate } from './recurrence'
+import { staleExceptionDates } from './recurrence'
 import type { DueProject, DueTask } from './layers'
 import type { CalendarEvent, EventException, EventPayload, StaffDate } from './types'
 
@@ -84,9 +84,7 @@ export async function saveEvent(id: string | null, payload: EventPayload): Promi
 
 async function pruneExceptions(id: string, payload: EventPayload): Promise<void> {
   const { data } = await supabase.from('calendar_event_exceptions').select('occurrence_date').eq('event_id', id)
-  const stale = ((data as { occurrence_date: string }[] | null) ?? [])
-    .map(r => r.occurrence_date)
-    .filter(d => payload.repeat_rule === 'none' || !isRuleDate(payload, d))
+  const stale = staleExceptionDates(payload, ((data as { occurrence_date: string }[] | null) ?? []).map(r => r.occurrence_date))
   if (stale.length === 0) return
   await supabase.from('calendar_event_exceptions').delete().eq('event_id', id).in('occurrence_date', stale)
 }

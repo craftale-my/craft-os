@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isRuleDate, ruleDates, occurrences } from './recurrence'
+import { isRuleDate, ruleDates, occurrences, staleExceptionDates } from './recurrence'
 import type { CalendarEvent, EventException } from './types'
 
 function ev(over: Partial<CalendarEvent>): CalendarEvent {
@@ -47,6 +47,11 @@ describe('ruleDates', () => {
       .toEqual(['2027-01-31', '2027-03-31', '2027-05-31'])
   })
 
+  it('monthly from the 15th over a range crossing the year', () => {
+    expect(ruleDates(ev({ repeat_rule: 'monthly', starts_on: '2026-11-15' }), '2026-12-01', '2027-02-28'))
+      .toEqual(['2026-12-15', '2027-01-15', '2027-02-15'])
+  })
+
   it('none: just the start date', () => {
     expect(ruleDates(ev({}), '2027-01-01', '2027-01-31')).toEqual(['2027-01-04'])
     expect(ruleDates(ev({}), '2027-02-01', '2027-02-28')).toEqual([])
@@ -83,8 +88,8 @@ describe('occurrences', () => {
     const e = ev({ repeat_rule: 'biweekly', all_day: false, start_time: '10:00:00', end_time: '11:00:00' })
     const out = occurrences(e, [ex({ moved_to: '2027-01-20', start_time: '15:00:00', end_time: '16:00:00' })], '2027-01-01', '2027-01-31')
     expect(out).toEqual([
-      { date: '2027-01-04', occurrenceDate: '2027-01-04', startTime: '10:00:00', endTime: '11:00:00', moved: false },
-      { date: '2027-01-20', occurrenceDate: '2027-01-18', startTime: '15:00:00', endTime: '16:00:00', moved: true },
+      { date: '2027-01-04', occurrenceDate: '2027-01-04', startTime: '10:00:00', endTime: '11:00:00', moved: false, ownTimes: false },
+      { date: '2027-01-20', occurrenceDate: '2027-01-18', startTime: '15:00:00', endTime: '16:00:00', moved: true, ownTimes: true },
     ])
   })
 
@@ -92,6 +97,15 @@ describe('occurrences', () => {
     const e = ev({ repeat_rule: 'biweekly', all_day: false, start_time: '10:00:00', end_time: '11:00:00' })
     const out = occurrences(e, [ex({ moved_to: '2027-01-20' })], '2027-01-01', '2027-01-31')
     expect(out[1]).toMatchObject({ date: '2027-01-20', startTime: '10:00:00', endTime: '11:00:00' })
+  })
+
+  it('ownTimes is true only for a move that has its own start time', () => {
+    const e = ev({ repeat_rule: 'biweekly', all_day: false, start_time: '10:00:00', end_time: '11:00:00' })
+    const withTimes = occurrences(e, [ex({ moved_to: '2027-01-20', start_time: '10:00:00', end_time: '12:00:00' })], '2027-01-01', '2027-01-31')
+    expect(withTimes.map(o => o.ownTimes)).toEqual([false, true])
+    const without = occurrences(e, [ex({ moved_to: '2027-01-20' })], '2027-01-01', '2027-01-31')
+    expect(without.map(o => o.ownTimes)).toEqual([false, false])
+    expect(occurrences(ev({}), [], '2027-01-01', '2027-01-31')[0].ownTimes).toBe(false)
   })
 
   it('an occurrence moved out of the range leaves it, one moved in arrives', () => {
@@ -109,5 +123,26 @@ describe('occurrences', () => {
       ex({ occurrence_date: '2027-01-11', moved_to: '2027-01-12' }),
     ]
     expect(dates(occurrences(e, stale, '2027-01-01', '2027-01-31'))).toEqual(['2027-01-04', '2027-01-18'])
+  })
+})
+
+describe('staleExceptionDates', () => {
+  const dts = ['2027-01-18', '2027-02-01']
+  const series = (over: Partial<CalendarEvent>) => ev({ repeat_rule: 'biweekly', starts_on: '2027-01-04', ...over })
+
+  it('start moved by 7 days: both dates are stale', () => {
+    expect(staleExceptionDates(series({ starts_on: '2027-01-11' }), dts)).toEqual(dts)
+  })
+  it('start moved by 14 days: none is stale', () => {
+    expect(staleExceptionDates(series({ starts_on: '2027-01-18' }), dts)).toEqual([])
+  })
+  it('a shorter repeat_until makes only the later date stale', () => {
+    expect(staleExceptionDates(series({ repeat_until: '2027-01-25' }), dts)).toEqual(['2027-02-01'])
+  })
+  it('a series turned into a one-off: all stale', () => {
+    expect(staleExceptionDates(series({ repeat_rule: 'none' }), dts)).toEqual(dts)
+  })
+  it('monthly start moved from the 31st to the 30th: a 31 March date is stale', () => {
+    expect(staleExceptionDates(ev({ repeat_rule: 'monthly', starts_on: '2027-01-30' }), ['2027-03-31'])).toEqual(['2027-03-31'])
   })
 })
