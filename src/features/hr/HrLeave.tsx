@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../../shared/lib/supabase'
 import { useAuth } from '../auth/AuthContext'
+import { useCan, canManageHrRecords } from '../../shared/lib/permissions'
 import type { Staff, LeaveRequest, LeaveEntitlement, LeaveType, PhReplacement } from '../../shared/types'
 import { LEAVE_TYPE_LABELS, MONTHS_FULL, isAutoPhCredit } from '../../shared/types'
 import { calcAlBalance, pickPhGrantsFifo } from '../../shared/lib/leave'
@@ -644,7 +645,8 @@ function ManagerLeaveView({ allStaff, managerId, canRemovePh }: {
 export default function HrLeavePage() {
   const { staff } = useAuth()
   const [allStaff, setAllStaff] = useState<Staff[]>([])
-  const isManager = staff?.rank === 'supervisor' || staff?.rank === 'manager'
+  const { can } = useCan()
+  const isManager = canManageHrRecords(staff, can)
   const canRemovePh = !!staff && (staff.rank === 'manager' || ['manager', 'admin', 'owner'].includes(staff.system_role))
 
   useEffect(() => {
