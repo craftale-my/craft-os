@@ -21,6 +21,8 @@ function makeItem(overrides: Partial<Item> & Pick<Item, 'id' | 'name'>): Item {
     category: 'raw',
     department: null,
     departments: [],
+    image_path: null,
+    image_updated_at: null,
     supplier_id: null,
     purchase_unit: 'bag',
     base_unit: 'g',
