@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ChevronRight, Plus, Search } from 'lucide-react'
 import { useCan } from '../../shared/lib/permissions'
 import { Badge, Button, ButtonLink, Card, PageHeader, SegmentedTabs } from '../../shared/components/ui'
 import { listArticles, listCategories } from './api'
-import { groupArticles } from './group'
+import { categoryNav, groupArticles, inCategory } from './group'
+import { publishHandbookNav } from './navStore'
 import { AUDIENCE_LABELS } from './types'
 import type { HandbookArticleSummary, HandbookCategory } from './types'
 import { CategorySheet } from './CategorySheet'
@@ -20,18 +21,34 @@ export default function HandbookPage() {
   const [reloadKey, setReloadKey] = useState(0)
   const [managing, setManaging] = useState(false)
   const [lang, setLang] = useHandbookLang()
+  // The category picked in the sidebar (or the chips on a phone).
+  const [params] = useSearchParams()
+  const categoryId = params.get('cat')
 
   useEffect(() => {
     let live = true
     Promise.all([listCategories(), listArticles()]).then(
-      ([categories, articles]) => { if (live) { setData({ categories, articles }); setError(null) } },
+      ([categories, articles]) => {
+        if (!live) return
+        setData({ categories, articles })
+        setError(null)
+        publishHandbookNav({ categories, articles })   // the sidebar's category menu reads the same list
+      },
       (e: Error) => { if (live) setError(e.message) },
     )
     return () => { live = false }
   }, [reloadKey])
 
-  const groups = data ? groupArticles(data.categories, data.articles, query, canEdit, lang) : []
   const searching = query.trim() !== ''
+  const groups = data
+    ? inCategory(groupArticles(data.categories, data.articles, query, canEdit, lang), categoryId, searching)
+    : []
+  const chips = data ? categoryNav(data.categories, data.articles, canEdit) : []
+  const currentChip = !searching && chips.some(c => c.id === categoryId) ? categoryId : null
+  const chipCls = (active: boolean) =>
+    `flex-shrink-0 h-8 px-3 rounded-full border text-xs font-semibold whitespace-nowrap flex items-center transition-colors ${
+      active ? 'bg-[#4A2E1A] border-[#4A2E1A] text-white' : 'bg-white border-border-mid text-brown-dark'
+    }`
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-6">
@@ -62,6 +79,16 @@ export default function HandbookPage() {
           <SegmentedTabs label="Language" value={lang} onChange={setLang} tabs={LANGS.map(l => ({ id: l, label: LANG_LABELS[l] }))} />
         </div>
       </div>
+
+      {/* Phones have no sidebar on screen, so the categories sit here instead. */}
+      {chips.length > 1 && (
+        <nav aria-label="Categories" className="sm:hidden -mx-4 px-4 mb-5 flex gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <Link to="/handbook" className={chipCls(!currentChip)}>All</Link>
+          {chips.map(c => (
+            <Link key={c.id} to={`/handbook?cat=${c.id}`} className={chipCls(currentChip === c.id)}>{c.name}</Link>
+          ))}
+        </nav>
+      )}
 
       {error && (
         <Card className="text-sm text-bad">
