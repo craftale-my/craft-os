@@ -4,6 +4,7 @@ import { supabase } from '../../shared/lib/supabase'
 import { useCan } from '../../shared/lib/permissions'
 import { money, qty, formatUnitCost, businessDateMYT, currentRecipe, departmentLabels } from '../../shared/lib/procurement'
 import { useBranchPicker } from './useBranchPicker'
+import ItemPhotoBox from './ItemPhotoBox'
 import type { Item, Recipe, RecipeCostEstimate, InventoryValuation } from '../../shared/types'
 
 const selectCls =
@@ -169,14 +170,21 @@ export default function RecipesPage() {
                     onClick={() => navigate(`/procurement/recipes/${item.id}`)}
                     className="cursor-pointer hover:bg-[#FBF6EE] transition-colors"
                   >
-                    <td className="px-4 py-3">
-                      <Link
-                        to={`/procurement/recipes/${item.id}`}
-                        onClick={e => e.stopPropagation()}
-                        className="font-medium text-brown-dark hover:text-[#C4813A] transition-colors"
-                      >
-                        {item.name}
-                      </Link>
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-3">
+                        {/* Adding a photo happens on the recipe page; here it only shows. */}
+                        <ItemPhotoBox
+                          item={item} canEdit={false} onChange={() => {}} onError={() => {}}
+                          className="w-11 h-11 rounded-lg shrink-0"
+                        />
+                        <Link
+                          to={`/procurement/recipes/${item.id}`}
+                          onClick={e => e.stopPropagation()}
+                          className="font-medium text-brown-dark hover:text-[#C4813A] transition-colors"
+                        >
+                          {item.name}
+                        </Link>
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-brown-muted whitespace-nowrap">
                       {departmentLabels(item)}

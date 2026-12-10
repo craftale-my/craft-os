@@ -7,6 +7,7 @@ import {
   estimatedUnitCost, departmentLabels,
 } from '../../shared/lib/procurement'
 import { useBranchPicker } from './useBranchPicker'
+import ItemPhotoEdit from './ItemPhotoEdit'
 import { RecipeStatusBadge, SemiFinishedBadge } from './badges'
 import type { Item, Recipe, ProductionBatch, InventoryValuation } from '../../shared/types'
 
@@ -117,7 +118,13 @@ export default function RecipeDetailPage() {
             ← Recipes
           </Link>
           <div className="flex items-start justify-between gap-4 flex-wrap mt-1">
-            <div>
+            <div className="flex items-start gap-4 min-w-0">
+              <ItemPhotoEdit
+                item={item}
+                canEdit={canManage}
+                onChange={next => setItem(prev => (prev ? { ...prev, ...next } : prev))}
+              />
+              <div className="min-w-0">
               <h1 className="text-2xl font-bold text-brown-dark flex items-center gap-2 flex-wrap">
                 {item.name}
                 {item.category === 'semi_finished' && <SemiFinishedBadge />}
@@ -131,6 +138,7 @@ export default function RecipeDetailPage() {
                   {qty(onHand)} {unit} on hand
                 </Link>
               </p>
+              </div>
             </div>
             <div className="flex gap-2">
               {canManage && (

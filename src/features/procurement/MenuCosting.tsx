@@ -4,6 +4,7 @@ import { supabase } from '../../shared/lib/supabase'
 import { money } from '../../shared/lib/procurement'
 import { costStatus, formatBp } from '../../shared/lib/menuCosting'
 import type { MenuVariantCost, CostStatus } from '../../shared/types'
+import { MenuProductThumb, type MenuProductPhotoFields } from './MenuProductPhoto'
 import { COST_STATUS_LABELS } from '../../shared/types'
 
 const STATUS_CLS: Record<CostStatus, string> = {
@@ -39,6 +40,7 @@ function statusOf(r: MenuVariantCost): CostStatus {
 
 export default function MenuCostingPage() {
   const [rows, setRows] = useState<MenuVariantCost[]>([])
+  const [photos, setPhotos] = useState<Map<string, MenuProductPhotoFields>>(new Map())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
@@ -57,6 +59,10 @@ export default function MenuCostingPage() {
       if (err) { setError(err.message); return }
       setRows(((data as MenuVariantCost[]) ?? []).map(normalise))
       setError('')
+      // Photos are an extra: the list still works when they cannot be read.
+      const { data: ph } = await supabase.from('menu_products').select('id, image_path, image_updated_at').not('image_path', 'is', null)
+      if (id !== reqId.current) return
+      setPhotos(new Map(((ph as (MenuProductPhotoFields & { id: string })[]) ?? []).map(p => [p.id, p])))
     } catch (e) {
       if (id === reqId.current) setError(e instanceof Error ? e.message : 'Could not load menu costs. Check your connection and try again.')
     } finally {
@@ -160,8 +166,9 @@ export default function MenuCostingPage() {
                 return (
                   <li key={r.variant_id}>
                     <Link to={`/procurement/menu-costing/${r.variant_id}`}
-                      className="flex items-center justify-between gap-3 bg-white rounded-xl border border-[#E8DDD0] px-4 py-3">
-                      <div className="min-w-0">
+                      className="flex items-center gap-3 bg-white rounded-xl border border-[#E8DDD0] px-3 py-2.5">
+                      <MenuProductThumb photo={photos.get(r.product_id)} />
+                      <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-brown-dark truncate">{r.product_name}</p>
                         <p className="text-xs text-brown-faint">
                           {r.variant_name} · {money(r.price_sen / 100)} · cost {r.cost_rm == null ? '—' : money(r.cost_rm)}
