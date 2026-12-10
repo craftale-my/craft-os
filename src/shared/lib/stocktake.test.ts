@@ -10,6 +10,7 @@ function item(id: string, over: Partial<Item> = {}): Item {
     id, name: id, name_zh: null, category: 'raw', departments: [], department: null,
     supplier_id: null, purchase_unit: 'pack', base_unit: 'g', conversion_rate: 1000,
     latest_price: null, min_stock_alert: 0, status: 'active', created_at: '', count_weekly: false,
+    image_path: null, image_updated_at: null,
     ...over,
   }
 }

@@ -9,6 +9,9 @@ import {
 import { ITEM_DEPARTMENT_LABELS, ITEM_DEPARTMENTS } from '../../shared/types'
 import type { Item, Supplier, Branch, ItemDepartment } from '../../shared/types'
 import Stepper from './Stepper'
+import ItemPhotoBox from './ItemPhotoBox'
+import { itemPhotoUrl } from './itemPhoto'
+import { useCan } from '../../shared/lib/permissions'
 
 const inputCls =
   'w-full px-3 py-2.5 rounded-xl border border-[#D4C5B0] bg-white text-base text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
@@ -57,6 +60,8 @@ export default function PurchaseOrderNewPage() {
   const { staff } = useAuth()
   // Procurement follows the DB branch rule, not the All Branches capability.
   const allBranches = seesAllBranches(staff)
+  // Whoever may edit items can add a missing photo straight from a tile.
+  const canEditItems = useCan().can('manage_procurement')
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [branches, setBranches] = useState<Branch[]>([])
@@ -308,7 +313,9 @@ export default function PurchaseOrderNewPage() {
 
   // A plain render function, not a component: a component defined in here
   // would remount on every keystroke and drop the stepper's focus.
-  function itemCard(item: Item) {
+  // One square of the grid, after the QR menu's tile: photo on top, name and
+  // price under it. Stock sits on the photo; the quantity is set on the tile.
+  function itemTile(item: Item) {
     const s = stockOf(item)
     const rate = Number(item.conversion_rate)
     const min = Number(item.min_stock_alert)
@@ -317,63 +324,64 @@ export default function PurchaseOrderNewPage() {
     const suggested = suggestedOrderPacks({ onHand: s.onHand, onOrder: s.onOrder, minStockAlert: min, conversionRate: rate })
     const unit = item.purchase_unit
     const shared = !internal && item.departments.length > 1
+    const facts = [
+      // A unit that already spells out its size ("pack (50 pcs)") needs no conversion line.
+      !unit.includes('(') && `1 ${unit} = ${qty(rate)} ${item.base_unit}`,
+      min > 0 && `Min ${packs(min, rate)}`,
+      (s.onOrder > 0 || low) && `On order ${packs(s.onOrder, rate)}`,
+    ].filter(Boolean).join(' · ')
     return (
-      <div
-        key={item.id}
-        className={`bg-white rounded-2xl border p-3.5 ${
-          low ? 'border-[#E9B9A8] shadow-[inset_4px_0_0_#9E4A30]'
-            : quantity > 0 ? 'border-[#CDB89C] shadow-[inset_4px_0_0_#C4813A]' : 'border-[#EDE5D8]'
-        }`}
-      >
-        <p className="font-bold text-[15px] text-brown-dark leading-snug">{item.name}</p>
-        <p className="text-xs text-brown-faint">
-          1 {unit} = {qty(rate)} {item.base_unit}
-          {shared && ` · shared with ${item.departments.filter(d => d !== source).map(d => ITEM_DEPARTMENT_LABELS[d]).join(', ')}`}
-        </p>
-        <div className="flex flex-wrap gap-1.5 mt-2">
-          <span className={`text-xs font-semibold px-2 py-0.5 rounded-md ${
-            low ? 'bg-[#FCF0EC] text-[#9E4A30]' : 'bg-[#EBF5EE] text-[#3D7A50]'
+      <div key={item.id} data-testid="item-tile" className="flex flex-col min-w-0">
+        <div className={`relative w-full rounded-xl ${quantity > 0 ? 'ring-2 ring-[#C4813A] ring-offset-2 ring-offset-cream-light' : ''}`}>
+          <ItemPhotoBox
+            item={item}
+            canEdit={canEditItems}
+            onChange={next => setItems(prev => prev.map(i => (i.id === item.id ? { ...i, ...next } : i)))}
+            onError={setError}
+            className="aspect-square w-full rounded-xl"
+          />
+          <span className={`absolute left-1.5 top-1.5 max-w-[calc(100%-0.75rem)] truncate text-[11px] font-bold px-1.5 py-0.5 rounded-md shadow-sm ${
+            low ? 'bg-[#9E4A30] text-white' : 'bg-white/95 text-[#3D7A50]'
           }`}>
             On hand {packs(s.onHand, rate)} {unit}
           </span>
-          {min > 0 && (
-            <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-[#F5EDE0] text-brown-muted">
-              Min {packs(min, rate)}
-            </span>
-          )}
-          {(s.onOrder > 0 || low) && (
-            <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-[#F5EDE0] text-brown-muted">
-              On order {packs(s.onOrder, rate)}
-            </span>
-          )}
+          <div className="absolute right-1.5 bottom-1.5">
+            {quantity > 0 ? (
+              <div className="rounded-xl shadow-md">
+                <Stepper
+                  value={quantity}
+                  onChange={n => setLine(item.id, { quantity: n })}
+                  label={`${item.name} quantity`}
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-label={`Add ${item.name}`}
+                onClick={() => setLine(item.id, { quantity: suggested > 0 ? suggested : 1 })}
+                className="w-11 h-11 rounded-full bg-white shadow-md border border-[#E8DDD0] text-2xl leading-none font-semibold text-brown-btn active:bg-[#F5EDE0]"
+              >
+                +
+              </button>
+            )}
+          </div>
         </div>
-        {low && (
-          <p className="text-xs font-bold text-[#C4813A] mt-1.5">
-            {suggested > 0
-              ? `Suggested ${qty(suggested)} ${unit} · back up to 2× minimum`
-              : 'Already covered by what is on order'}
+        <p className="mt-2 line-clamp-2 text-[15px] font-semibold leading-snug text-brown-dark">{item.name}</p>
+        <p className="mt-0.5 text-[15px] text-brown-dark">
+          {internal && <span className="text-brown-muted">Est. </span>}
+          {money(priceOf(item))} <span className="text-xs text-brown-muted">/ {unit}</span>
+        </p>
+        {facts && <p className="text-xs text-brown-faint">{facts}</p>}
+        {shared && (
+          <p className="text-xs text-brown-faint">
+            Shared with {item.departments.filter(d => d !== source).map(d => ITEM_DEPARTMENT_LABELS[d]).join(', ')}
           </p>
         )}
-        <div className="flex items-center justify-between gap-3 mt-2.5">
-          <p className="text-[13px] text-brown-muted">
-            {internal && 'Est. '}<span className="font-bold text-brown-dark">{money(priceOf(item))}</span> / {unit}
+        {low && (
+          <p className="text-xs font-bold text-[#C4813A] mt-0.5">
+            {suggested > 0 ? `Suggested ${qty(suggested)} ${unit}` : 'Covered by what is on order'}
           </p>
-          {quantity > 0 ? (
-            <Stepper
-              value={quantity}
-              onChange={n => setLine(item.id, { quantity: n })}
-              label={`${item.name} quantity`}
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => setLine(item.id, { quantity: suggested > 0 ? suggested : 1 })}
-              className="h-11 px-4 rounded-xl border border-[#E8DDD0] bg-[#FDFAF6] text-sm font-bold text-brown-btn active:bg-[#F5EDE0]"
-            >
-              + Add
-            </button>
-          )}
-        </div>
+        )}
       </div>
     )
   }
@@ -414,7 +422,11 @@ export default function PurchaseOrderNewPage() {
               </div>
               <div className="divide-y divide-[#F0E8DC]">
                 {g.lines.map(l => (
-                  <div key={l.item.id} className="px-3.5 py-3">
+                  <div key={l.item.id} className="px-3.5 py-3 flex gap-3">
+                    {itemPhotoUrl(l.item)
+                      ? <img src={itemPhotoUrl(l.item)!} alt="" loading="lazy" className="w-14 h-14 rounded-lg object-cover shrink-0 bg-[#F0E8DC]" />
+                      : <div aria-hidden className="w-14 h-14 rounded-lg shrink-0 bg-[#F0E8DC]" />}
+                    <div className="min-w-0 flex-1">
                     <div className="flex justify-between gap-3">
                       <p className="font-semibold text-[15px] text-brown-dark">{l.item.name}</p>
                       <p className="text-sm text-brown-muted whitespace-nowrap">{money(l.quantity_ordered * l.unit_price)}</p>
@@ -430,6 +442,7 @@ export default function PurchaseOrderNewPage() {
                         onChange={e => setLine(l.item.id, { unit_price: e.target.value })}
                         placeholder={(l.item.latest_price ?? 0).toFixed(2)}
                       />
+                    </div>
                     </div>
                   </div>
                 ))}
@@ -506,7 +519,7 @@ export default function PurchaseOrderNewPage() {
   // ── Pick items ────────────────────────────────────────────────────────────
   return (
     <div className="min-h-screen bg-cream-light">
-      <div className="max-w-xl mx-auto px-3 pt-5 pb-4 sm:px-4">
+      <div className="max-w-4xl mx-auto px-3 pt-5 pb-4 sm:px-4">
         <div className="mb-3">
           <Link to="/procurement/orders" className="text-sm text-brown-faint hover:text-[#C4813A]">
             ← Purchase Orders
@@ -540,7 +553,7 @@ export default function PurchaseOrderNewPage() {
         )}
 
         <p className={`${labelCls} px-1`}>Ordering for</p>
-        <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Ordering for">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="Ordering for">
           {sources.map(s => (
             <button
               key={s.key}
@@ -630,7 +643,7 @@ export default function PurchaseOrderNewPage() {
                       </p>
                     )}
                   </div>
-                  <div className="space-y-2">{s.items.map(itemCard)}</div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3 lg:grid-cols-4">{s.items.map(itemTile)}</div>
                 </div>
               )
             })}
@@ -640,7 +653,7 @@ export default function PurchaseOrderNewPage() {
 
       {branchId && items.length > 0 && (
         <div className="sticky bottom-0 bg-white border-t border-[#EDE5D8] px-3.5 pt-3 pb-4">
-          <div className="max-w-xl mx-auto">
+          <div className="max-w-4xl mx-auto">
             <div className="flex justify-between text-[13px] text-brown-muted mb-2.5">
               <span>
                 {lineCount} item{lineCount === 1 ? '' : 's'}

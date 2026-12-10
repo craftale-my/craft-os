@@ -7,6 +7,9 @@ import {
 } from '../../shared/lib/procurement'
 import type { Item, ItemPriceHistory, InventoryBalance, Branch } from '../../shared/types'
 import { ITEM_CATEGORY_LABELS } from '../../shared/types'
+import { useCan } from '../../shared/lib/permissions'
+import ItemPhotoBox from './ItemPhotoBox'
+import { removeItemPhoto, uploadItemPhoto, type ItemPhoto } from './itemPhoto'
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -36,6 +39,26 @@ export default function ItemDetailPage() {
   const [lastReceiptCost, setLastReceiptCost] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
+  const { can } = useCan()
+  const canEdit = can('manage_procurement')
+  const [photoBusy, setPhotoBusy] = useState(false)
+  const [photoError, setPhotoError] = useState('')
+
+  function setPhoto(next: ItemPhoto) {
+    setPhotoError('')
+    setItem(prev => (prev ? { ...prev, ...next } : prev))
+  }
+
+  async function changePhoto(work: () => Promise<ItemPhoto>) {
+    setPhotoBusy(true)
+    try {
+      setPhoto(await work())
+    } catch (e) {
+      setPhotoError(e instanceof Error ? e.message : 'Could not save the photo')
+    } finally {
+      setPhotoBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!id) return
@@ -111,6 +134,46 @@ export default function ItemDetailPage() {
             </span>
           </div>
         </div>
+
+        <Card title="Photo">
+          <div className="flex items-start gap-4">
+            <ItemPhotoBox
+              item={item}
+              canEdit={canEdit}
+              onChange={setPhoto}
+              onError={setPhotoError}
+              className="w-32 h-32 rounded-xl shrink-0"
+            />
+            <div className="min-w-0 space-y-2">
+              <p className="text-xs text-brown-faint">
+                Shown on the order page so staff can recognise the item. A phone photo of the real product works best.
+              </p>
+              {canEdit && item.image_path && (
+                <div className="flex flex-wrap gap-2">
+                  <label className="px-3 py-1.5 text-xs rounded-lg border border-[#D4C5B0] text-brown-dark font-medium hover:bg-[#F5EDE0] cursor-pointer">
+                    {photoBusy ? 'Saving…' : 'Change photo'}
+                    <input
+                      type="file" accept="image/*" className="sr-only" disabled={photoBusy}
+                      onChange={e => {
+                        const f = e.target.files?.[0]
+                        e.target.value = ''
+                        if (f) changePhoto(() => uploadItemPhoto(item.id, item.image_path, f))
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button" disabled={photoBusy}
+                    onClick={() => changePhoto(() => removeItemPhoto(item.id, item.image_path))}
+                    className="px-3 py-1.5 text-xs rounded-lg border border-[#D4C5B0] text-brown-dark font-medium hover:bg-[#F5EDE0] disabled:opacity-50"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+              {photoError && <p className="text-xs text-red-700">{photoError}</p>}
+            </div>
+          </div>
+        </Card>
 
         <Card title="Details">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">

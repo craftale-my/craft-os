@@ -82,6 +82,10 @@ export interface Item {
   min_stock_alert: number
   /** Key item: counted in the weekly stock count. */
   count_weekly: boolean
+  /** Path inside the public 'item-images' bucket; null = no photo. */
+  image_path: string | null
+  /** When the photo was set (versions its URL). */
+  image_updated_at: string | null
   status: ProcurementStatus
   created_at: string
   supplier?: Supplier | null
