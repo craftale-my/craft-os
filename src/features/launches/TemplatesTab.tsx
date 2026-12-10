@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { deleteTemplate, loadTemplates, saveSettings, saveTemplate } from './api'
 import { ErrorNote, Section, StaffSelect, attempt, inputCls, labelCls, linkBtn, smallBtn } from './ui'
 import { TEAM_LABELS } from './types'
@@ -17,10 +17,17 @@ export function TemplatesTab({ staff, settings, onSettingsChanged }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  // What the database holds, so that leaving a field unchanged writes nothing.
+  const saved = useRef<Record<string, TaskTemplate>>({})
+  const keep = (data: TaskTemplate[]) => {
+    saved.current = Object.fromEntries(data.map(r => [r.id, r]))
+    setRows(data)
+  }
+
   const load = useCallback(async () => {
     const data = await loadTemplates()
     setFailed(!data)
-    if (data) setRows(data)
+    if (data) keep(data)
   }, [])
 
   useEffect(() => {
@@ -28,7 +35,7 @@ export function TemplatesTab({ staff, settings, onSettingsChanged }: {
     void loadTemplates().then(data => {
       if (!live) return
       setFailed(!data)
-      if (data) setRows(data)
+      if (data) keep(data)
     })
     return () => { live = false }
   }, [])
@@ -96,11 +103,12 @@ export function TemplatesTab({ staff, settings, onSettingsChanged }: {
                   <div>
                     <label htmlFor={`tt-title-${r.id}`} className={labelCls}>Task</label>
                     <input
-                      id={`tt-title-${r.id}`} type="text" className={inputCls} value={r.title} disabled={busy}
+                      id={`tt-title-${r.id}`} type="text" className={inputCls} value={r.title}
                       onChange={e => patch(r.id, { title: e.target.value })}
                       onBlur={e => {
                         const title = e.target.value.trim()
                         if (!title) { void load(); return }
+                        if (title === saved.current[r.id]?.title) return
                         void run('save', () => saveTemplate(r.id, { title }))
                       }}
                     />
@@ -108,11 +116,12 @@ export function TemplatesTab({ staff, settings, onSettingsChanged }: {
                   <div>
                     <label htmlFor={`tt-days-${r.id}`} className={labelCls}>Days before</label>
                     <input
-                      id={`tt-days-${r.id}`} type="number" min={0} max={120} className={inputCls} value={r.days_before} disabled={busy}
+                      id={`tt-days-${r.id}`} type="number" min={0} max={120} className={inputCls} value={r.days_before}
                       onChange={e => patch(r.id, { days_before: Number(e.target.value) })}
                       onBlur={e => {
                         const n = Math.round(Number(e.target.value))
                         if (!Number.isFinite(n) || n < 0 || n > 120) { void load(); return }
+                        if (n === saved.current[r.id]?.days_before) return
                         void run('save', () => saveTemplate(r.id, { days_before: n }))
                       }}
                     />

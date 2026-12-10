@@ -80,14 +80,16 @@ export function PipelineTab({ data, ideas, staff, settings, canManage, onChanged
             overdueTasks: counts?.overdue ?? 0,
             reviewDueOn: launch?.review_due_on,
           })
-          const daysLeft = daysBetween(today, slot.launch_date)
+          // Once a product is on sale, the day it actually launched is the date that matters.
+          const shownDate = launch?.launched_on ?? slot.launch_date
+          const daysLeft = daysBetween(today, shownDate)
           const sent = rejected.get(slot.id) ?? []
           return (
             <li key={slot.id} className={`bg-white rounded-2xl shadow-card p-4 sm:p-5 border-l-4 ${behind ? 'border-[#B4532A]' : launch ? 'border-[#C4813A]' : 'border-[#E8DDD0]'}`}>
               <div className="flex items-start justify-between gap-4 flex-wrap">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-brown-muted">
-                    {fmtDay(slot.launch_date)} {slot.launch_date.slice(0, 4)}
+                    {launch?.launched_on ? 'Launched ' : ''}{fmtDay(shownDate)} {shownDate.slice(0, 4)}
                     <span className="font-normal text-brown-faint">
                       {' · '}
                       {daysLeft > 0 ? `in ${daysLeft} day${daysLeft === 1 ? '' : 's'}` : daysLeft === 0 ? 'today' : `${-daysLeft} day${daysLeft === -1 ? '' : 's'} ago`}
