@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { MessageSquare } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
 import { FeedbackSheet } from './FeedbackSheet'
 import { notifyFeedbackSent, useFeedbackRequests } from './feedbackBus'
 import type { FeedbackPrefill } from './feedbackBus'
 
-/** 每页右下角的悬浮按钮,同时是表单的唯一挂载点。在 <Sidebar> 里只挂一次。 */
-export function FeedbackButton() {
+/**
+ * 反馈表单的唯一挂载点,在 <Sidebar> 里只挂一次。自己不画入口:
+ * 入口是侧边栏的 Feedback 页和 ErrorBoundary,它们经 feedbackBus 叫开表单。
+ */
+export function FeedbackHost() {
   const { staff } = useAuth()
   const [session, setSession] = useState<{ n: number; prefill: FeedbackPrefill } | null>(null)
   const [thanks, setThanks] = useState(false)
@@ -29,17 +31,6 @@ export function FeedbackButton() {
 
   return (
     <>
-      <button
-        onClick={() => open()}
-        aria-label="Send feedback"
-        className="fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-30 flex items-center gap-2
-                   rounded-full bg-[#4A2E1A] text-[#F5F0E8] px-4 py-2.5 text-sm font-semibold shadow-lg
-                   hover:bg-[#5A3A22] transition-colors"
-      >
-        <MessageSquare size={16} />
-        Feedback
-      </button>
-
       {session && (
         <FeedbackSheet
           key={session.n}

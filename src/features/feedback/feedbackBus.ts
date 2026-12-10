@@ -11,7 +11,7 @@ const listeners = new Set<Listener>()
 
 /**
  * 从任何地方打开反馈表单(报错页、侧栏以外的按钮)。
- * 表单只由 FeedbackButton 挂一次;它不在页面的 ErrorBoundary 里面,
+ * 表单只由 FeedbackHost 挂一次;它不在页面的 ErrorBoundary 里面,
  * 所以页面崩了也能打开。
  */
 export function openFeedback(prefill: FeedbackPrefill = {}) {

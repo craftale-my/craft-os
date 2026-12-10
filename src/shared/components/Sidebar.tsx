@@ -20,7 +20,7 @@ import { RankBadge } from './RankBadge'
 import { Avatar } from './Avatar'
 import { Wordmark } from './ui'
 import { NotificationBell } from '../../features/notifications/NotificationBell'
-import { FeedbackButton } from '../../features/feedback/FeedbackButton'
+import { FeedbackHost } from '../../features/feedback/FeedbackHost'
 import { useNewFeedbackCount } from '../../features/feedback/useNewFeedbackCount'
 import { openCustomerService } from '../lib/customerService'
 
@@ -423,7 +423,7 @@ export function Sidebar() {
       </div>
 
       {/* 和铃铛同理只挂一次:悬浮按钮 + 反馈表单的唯一挂载点 */}
-      <FeedbackButton />
+      <FeedbackHost />
 
       {/* Desktop fixed sidebar */}
       <aside className="hidden sm:block fixed left-0 top-0 h-full w-60 z-30 bg-[#4A2E1A]">
