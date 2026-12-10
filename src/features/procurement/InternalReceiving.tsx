@@ -10,6 +10,7 @@ import { InternalBadge } from './badges'
 import Stepper from './Stepper'
 import PhotoButton from './PhotoButton'
 import type { PoTransferLine, PurchaseOrder, PurchaseOrderItem } from '../../shared/types'
+import ItemThumb from './ItemThumb'
 
 const inputCls =
   'w-full px-3 py-2.5 rounded-xl border border-[#D4C5B0] bg-white text-base text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
@@ -239,7 +240,8 @@ export default function InternalReceiving({ po }: { po: PurchaseOrder }) {
                 }`}
               >
                 <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
+                  <ItemThumb item={l.line.item} />
+                  <div className="min-w-0 flex-1">
                     <p className="font-bold text-[15px] text-brown-dark leading-snug">{l.line.item?.name ?? 'Unknown item'}</p>
                     <p className="text-xs text-brown-faint">{qty(l.inTransit)} {unit} shipped by HQ</p>
                     {differs && !open && (

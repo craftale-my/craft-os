@@ -10,6 +10,7 @@ import { qty } from '../../shared/lib/procurement'
 import type { Item, StorageLocation, ItemLocation, StockCount, StockCountEntry, Branch } from '../../shared/types'
 import { STOCK_COUNT_KIND_LABELS } from '../../shared/types'
 import StockCountResult from './StockCountResult'
+import ItemThumb from './ItemThumb'
 
 /** Tab key of the "Other entries" group (cannot clash with a location uuid or 'unassigned'). */
 const OTHER = 'other'
@@ -68,8 +69,9 @@ function CountRow({ item, locationId, place, saved, onSave }: {
 
   return (
     <div className={`bg-white rounded-xl border px-4 py-3 ${saved != null ? 'border-[#B9D7B0]' : 'border-[#E8DDD0]'}`}>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-3">
+        <ItemThumb item={item} />
+        <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-brown-dark">{item.name}</p>
           <p className="text-xs text-brown-faint">
             {place && <span className="font-semibold text-brown-muted">{place} · </span>}
