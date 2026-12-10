@@ -11,6 +11,7 @@ import InternalReceiving from './InternalReceiving'
 import Stepper from './Stepper'
 import PhotoButton from './PhotoButton'
 import type { PurchaseOrder, PurchaseOrderItem, ReceivingLineInput } from '../../shared/types'
+import ItemThumb from './ItemThumb'
 
 const inputCls =
   'w-full px-3 py-2.5 rounded-xl border border-[#D4C5B0] bg-white text-base text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
@@ -65,7 +66,8 @@ function LineRow({ line, state, open, onToggle, onChange }: {
       }`}
     >
       <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
+        <ItemThumb item={line.item} />
+        <div className="min-w-0 flex-1">
           <p className="font-bold text-[15px] text-brown-dark leading-snug">{line.item?.name ?? 'Unknown item'}</p>
           <p className="text-xs text-brown-faint">
             {qty(outstanding)} {unit} {line.received_quantity > 0 ? 'still to come' : 'ordered'}
