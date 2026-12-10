@@ -6,7 +6,9 @@ import { recipeCost, foodCostBp, formatBp, sameRecipeLines, costDisplay } from '
 import type { CostDisplay } from '../../shared/lib/menuCosting'
 import type { Item, MenuRecipeLine } from '../../shared/types'
 import { useUnsavedWarning } from '../pos/menu/editorUi'
+import { useCan } from '../../shared/lib/permissions'
 import RecipeLinesEditor from './RecipeLinesEditor'
+import MenuProductPhoto, { type MenuProductPhotoFields } from './MenuProductPhoto'
 import type { RecipeLinesHandle } from './RecipeLinesEditor'
 
 interface Variant { id: string; name: string; price_sen: number; product_id: string }
@@ -22,8 +24,11 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : 'Something went wr
 
 export default function MenuRecipeEditorPage() {
   const { variantId } = useParams<{ variantId: string }>()
+  const { can } = useCan()
+  const canEditMenu = can('manage_menu')
   const [variant, setVariant] = useState<Variant | null>(null)
   const [productName, setProductName] = useState('')
+  const [photo, setPhoto] = useState<MenuProductPhotoFields>({ image_path: null, image_updated_at: null })
   const [siblings, setSiblings] = useState<Variant[]>([])
   const [options, setOptions] = useState<Option[]>([])
   const [items, setItems] = useState<Item[]>([])
@@ -99,7 +104,7 @@ export default function MenuRecipeEditorPage() {
       // (A failed reload keeps the old screen but blocks saving until a reload succeeds.)
       const vv = v as Variant
       const [pRes, sRes, iRes, lRes, gRes] = await Promise.all([
-        supabase.from('menu_products').select('name').eq('id', vv.product_id).maybeSingle(),
+        supabase.from('menu_products').select('name, image_path, image_updated_at').eq('id', vv.product_id).maybeSingle(),
         supabase.from('menu_variants').select('id, name, price_sen, product_id').eq('product_id', vv.product_id).eq('is_active', true).order('sort_order'),
         supabase.from('items').select('*').order('name'),
         supabase.from('menu_variant_recipe_lines').select('item_id, qty_base').eq('variant_id', vv.id).order('sort_order'),
@@ -128,6 +133,8 @@ export default function MenuRecipeEditorPage() {
       }
       setVariant(vv)
       setProductName((pRes.data as { name: string } | null)?.name ?? '')
+      const p = pRes.data as (MenuProductPhotoFields & { name: string }) | null
+      setPhoto({ image_path: p?.image_path ?? null, image_updated_at: p?.image_updated_at ?? null })
       setSiblings(((sRes.data as Variant[]) ?? []).filter(s => s.id !== vv.id))
       setItems((iRes.data as Item[]) ?? [])
       setLines(recipe); setSavedLines(recipe)
@@ -234,9 +241,16 @@ export default function MenuRecipeEditorPage() {
               className="shrink-0 px-3 h-9 rounded-lg bg-white border border-red-300 text-sm font-semibold text-red-700 disabled:opacity-50">Reload</button>
           </div>
         )}
-        <div>
-          <h1 className="text-xl font-bold text-brown-dark">{productName} · {variant.name}</h1>
-          <p className="text-xs text-brown-faint">Price {money(variant.price_sen / 100)} (excl. SST)</p>
+        <div className="flex items-start gap-4">
+          <MenuProductPhoto
+            productId={variant.product_id} productName={productName}
+            photo={photo} canEdit={canEditMenu} onChange={setPhoto}
+          />
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold text-brown-dark">{productName} · {variant.name}</h1>
+            <p className="text-xs text-brown-faint">Price {money(variant.price_sen / 100)} (excl. SST)</p>
+            {canEditMenu && <p className="text-xs text-brown-faint mt-1">The photo is the menu&apos;s own: guests see it on the POS and the QR menu.</p>}
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div className="bg-white rounded-xl border border-[#E8DDD0] p-3 text-center">
