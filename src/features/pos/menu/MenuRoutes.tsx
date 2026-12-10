@@ -11,6 +11,7 @@ import CategoriesPage from './CategoriesPage'
 import SchedulesPage from './SchedulesPage'
 import ScheduleEditorPage from './ScheduleEditorPage'
 import MenuImportPage from './MenuImportPage'
+import FeedmeSyncPage from './FeedmeSyncPage'
 import TakeawayFeesPage from './TakeawayFeesPage'
 import PrintRoutesPage from './PrintRoutesPage'
 
@@ -55,6 +56,7 @@ export default function MenuRoutes() {
         <Route path="schedules/new" element={<ScheduleEditorRoute />} />
         <Route path="schedules/:id" element={<ScheduleEditorRoute />} />
         <Route path="import" element={<MenuImportPage />} />
+        <Route path="sync" element={<FeedmeSyncPage />} />
         <Route path="*" element={<Navigate to="/menu" replace />} />
       </Routes>
     </MenuShell>

@@ -24,7 +24,7 @@ export const MENU_TABS: { id: MenuTab; label: string; to: string }[] = [
   { id: 'schedules', label: 'Schedules', to: '/menu/schedules' },
   { id: 'routes', label: 'Print routes', to: '/menu/print-routes' },
   { id: 'catalogs', label: 'Catalogs', to: '/menu/catalogs' },
-  { id: 'import', label: 'Import from Feedme', to: '/menu/import' },
+  { id: 'import', label: 'Sync from Feedme', to: '/menu/sync' },
 ]
 export function menuTab(pathname: string): MenuTab {
   const rest = pathname.replace(/^\/menu\/?/, '')
@@ -34,7 +34,7 @@ export function menuTab(pathname: string): MenuTab {
   if (rest.startsWith('schedules')) return 'schedules'
   if (rest.startsWith('takeaway-fees')) return 'fees'
   if (rest.startsWith('print-routes')) return 'routes'
-  if (rest.startsWith('import')) return 'import'
+  if (rest.startsWith('sync') || rest.startsWith('import')) return 'import'
   return 'products'
 }
 
