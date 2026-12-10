@@ -71,12 +71,15 @@ export const NAV: NavEntry[] = [
   {
     id: 'work',
     label: 'Work',
-    desc: 'Calendar, tasks and projects',
+    desc: 'Calendar, tasks, projects and product launches',
     children: [
       // No cap: every staff member reads the Calendar. Writing is manage_calendar + RLS.
       { id: 'calendar',     label: 'Calendar', to: '/calendar' },
       { id: 'team-tasks',   label: 'Tasks',    to: '/team/tasks',    cap: 'view_team' },
       { id: 'team-projects',label: 'Projects', to: '/team/projects', cap: 'view_team' },
+      // Frontline staff with a launch task reach /launches/my-tasks from the bell and their Profile:
+      // a tenth page in their menu would put the module switcher in front of everything else.
+      { id: 'launches',     label: 'Product Launch', to: '/launches', activePaths: ['/launches'], cap: 'view_team' },
     ],
   },
   {
