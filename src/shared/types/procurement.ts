@@ -55,6 +55,36 @@ export const ITEM_DEPARTMENT_LABELS: Record<ItemDepartment, string> = {
   kitchen:  'Kitchen',
 }
 
+/**
+ * What kind of thing an item is, for finding it on the order page. One per item;
+ * null = not grouped yet (shown as "Other"). Not the costing type — that is `category`.
+ */
+export type ItemGroup =
+  | 'meat' | 'seafood' | 'frozen' | 'vegetables' | 'fruit' | 'dairy' | 'sauces' | 'spices'
+  | 'dry' | 'beverage' | 'baking' | 'packaging' | 'supplies'
+
+/** In the order the chips are shown. */
+export const ITEM_GROUPS: ItemGroup[] = [
+  'meat', 'seafood', 'frozen', 'vegetables', 'fruit', 'dairy', 'sauces', 'spices',
+  'dry', 'beverage', 'baking', 'packaging', 'supplies',
+]
+
+export const ITEM_GROUP_LABELS: Record<ItemGroup, string> = {
+  meat:       'Meat & Poultry',
+  seafood:    'Seafood',
+  frozen:     'Frozen & Ready-made',
+  vegetables: 'Vegetables & Herbs',
+  fruit:      'Fruit',
+  dairy:      'Dairy & Eggs',
+  sauces:     'Sauces & Paste',
+  spices:     'Spices & Seasoning',
+  dry:        'Dry Goods',
+  beverage:   'Drinks & Syrups',
+  baking:     'Baking',
+  packaging:  'Packaging',
+  supplies:   'Cleaning & Supplies',
+}
+
 /** Suggested units — free text is still allowed, these just prefill the picker. */
 export const PURCHASE_UNIT_SUGGESTIONS = ['bag', 'box', 'tub', 'bottle', 'can', 'bar', 'pack', 'carton']
 export const BASE_UNIT_SUGGESTIONS = ['g', 'kg', 'ml', 'L', 'pcs']
@@ -82,6 +112,8 @@ export interface Item {
   min_stock_alert: number
   /** Key item: counted in the weekly stock count. */
   count_weekly: boolean
+  /** What kind of thing it is, for the order page's filter; null = not grouped yet. */
+  order_group: ItemGroup | null
   /** Path inside the public 'item-images' bucket; null = no photo. */
   image_path: string | null
   /** When the photo was set (versions its URL). */
