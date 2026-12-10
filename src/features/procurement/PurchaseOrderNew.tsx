@@ -12,6 +12,9 @@ import Stepper from './Stepper'
 import ItemPhotoBox from './ItemPhotoBox'
 import { itemPhotoUrl } from './itemPhoto'
 import { useCan } from '../../shared/lib/permissions'
+import { Search, X } from 'lucide-react'
+import { GroupIcon, groupKeyOf, groupLabel, matchesSearch, NO_GROUP, type GroupKey } from './itemGroups'
+import { ITEM_GROUPS } from '../../shared/types'
 
 const inputCls =
   'w-full px-3 py-2.5 rounded-xl border border-[#D4C5B0] bg-white text-base text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40]'
@@ -77,6 +80,9 @@ export default function PurchaseOrderNewPage() {
   const [deliveryFee, setDeliveryFee] = useState('')
   const [lines, setLines] = useState<Record<string, DraftLine>>({})
   const [lowOnly, setLowOnly] = useState(false)
+  // Finding an item in a long list: one group at a time, or by name.
+  const [group, setGroup] = useState<GroupKey | 'all'>('all')
+  const [search, setSearch] = useState('')
   const [reviewing, setReviewing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -160,6 +166,8 @@ export default function PurchaseOrderNewPage() {
       }
       setLines(prefill)
       setLowOnly(false)
+      setGroup('all')
+      setSearch('')
       setLoadingItems(false)
     }
     loadItems()
@@ -219,10 +227,21 @@ export default function PurchaseOrderNewPage() {
   const total = groups.reduce((sum, g) => sum + g.total, 0)
   const supervisorHasNoBranch = !allBranches && !staff?.branch_id
   const lowCount = items.filter(isLow).length
+  /** Groups that have items in this list, in the fixed order, with how many; "Other" last. */
+  const groupChips = useMemo(() => {
+    const n = new Map<GroupKey, number>()
+    for (const i of items) n.set(groupKeyOf(i), (n.get(groupKeyOf(i)) ?? 0) + 1)
+    return ([...ITEM_GROUPS, NO_GROUP] as GroupKey[]).filter(g => n.has(g)).map(g => ({ key: g, count: n.get(g)! }))
+  }, [items])
+  // Chips are worth showing only when they split the list.
+  const showGroups = groupChips.length > 1
 
   /** Items on screen, grouped by supplier; low items first in each group. */
   const sections = useMemo(() => {
-    const shown = items.filter(i => !lowOnly || isLow(i))
+    const shown = items
+      .filter(i => !lowOnly || isLow(i))
+      .filter(i => group === 'all' || groupKeyOf(i) === group)
+      .filter(i => matchesSearch(i.name, search))
     const map = new Map<string, { supplier: Supplier; items: Item[] }>()
     for (const item of shown) {
       const supplier = supplierOf(item)
@@ -235,7 +254,7 @@ export default function PurchaseOrderNewPage() {
       .map(s => ({ ...s, items: [...s.items.filter(isLow), ...s.items.filter(i => !isLow(i))] }))
       .sort((a, b) => a.supplier.name.localeCompare(b.supplier.name))
     // isLow / supplierOf read stock, internal, hqSupplier, supplierById.
-  }, [items, lowOnly, stock, internal, hqSupplier, supplierById])
+  }, [items, lowOnly, group, search, stock, internal, hqSupplier, supplierById])
 
   function review() {
     if (!branchId) return setError('Pick a branch for this order.')
@@ -592,29 +611,62 @@ export default function PurchaseOrderNewPage() {
           </p>
         ) : (
           <>
+            <div className="sticky top-14 sm:top-0 z-20 -mx-3 px-3 sm:-mx-4 sm:px-4 mt-3 pt-2 pb-2 bg-cream-light">
+              <div className="relative">
+                <Search size={18} aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 text-brown-faint pointer-events-none" />
+                <input
+                  type="search"
+                  aria-label="Search items"
+                  placeholder="Search items"
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  className="w-full h-11 pl-10 pr-10 rounded-xl border border-[#D4C5B0] bg-white text-base text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40] [&::-webkit-search-cancel-button]:hidden"
+                />
+                {search && (
+                  <button
+                    type="button" aria-label="Clear search" onClick={() => setSearch('')}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 grid place-items-center text-brown-faint"
+                  >
+                    <X size={18} aria-hidden />
+                  </button>
+                )}
+              </div>
+              {showGroups && (
+                <div role="radiogroup" aria-label="Group" className="flex gap-2 overflow-x-auto mt-2 -mx-3 px-3 sm:-mx-4 sm:px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {[{ key: 'all' as const, count: items.length }, ...groupChips].map(g => {
+                    const on = group === g.key
+                    return (
+                      <button
+                        key={g.key} type="button" role="radio" aria-checked={on}
+                        onClick={() => setGroup(g.key)}
+                        className={`shrink-0 h-10 px-3 rounded-full border text-[13px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5 ${
+                          on ? 'bg-brown-btn border-brown-btn text-white' : 'bg-white border-[#EDE5D8] text-brown-muted active:bg-[#F5EDE0]'
+                        }`}
+                      >
+                        {g.key !== 'all' && <GroupIcon group={g.key} />}
+                        {g.key === 'all' ? 'All' : groupLabel(g.key)}
+                        <span className={on ? 'text-white/75' : 'text-brown-faint'}>{g.count}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
             {(lowCount > 0 || lineCount > 0) && (
-              <div className="flex items-center gap-2 mt-3">
+              <div className="flex items-center gap-2 mt-1">
                 {lowCount > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setLowOnly(false)}
-                      className={`px-3 py-1.5 rounded-full border text-[13px] font-semibold ${
-                        !lowOnly ? 'bg-brown-btn border-brown-btn text-white' : 'bg-white border-[#EDE5D8] text-brown-muted'
-                      }`}
-                    >
-                      All {items.length}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLowOnly(true)}
-                      className={`px-3 py-1.5 rounded-full border text-[13px] font-semibold ${
-                        lowOnly ? 'bg-brown-btn border-brown-btn text-white' : 'bg-white border-[#EDE5D8] text-brown-muted'
-                      }`}
-                    >
-                      Low {lowCount}
-                    </button>
-                  </>
+                  // One switch, so it is not mistaken for the group chips' "All".
+                  <button
+                    type="button"
+                    aria-pressed={lowOnly}
+                    onClick={() => setLowOnly(v => !v)}
+                    className={`px-3 py-1.5 rounded-full border text-[13px] font-semibold ${
+                      lowOnly ? 'bg-[#9E4A30] border-[#9E4A30] text-white' : 'bg-white border-[#EDE5D8] text-[#9E4A30]'
+                    }`}
+                  >
+                    Low stock only · {lowCount}
+                  </button>
                 )}
                 {lineCount > 0 && (
                   // A new branch can start with many suggestions; one tap empties the basket.
@@ -627,6 +679,19 @@ export default function PurchaseOrderNewPage() {
                   </button>
                 )}
               </div>
+            )}
+
+            {sections.length === 0 && (
+              <p className="text-sm text-brown-faint text-center py-10">
+                No items match.{' '}
+                <button
+                  type="button"
+                  onClick={() => { setSearch(''); setGroup('all'); setLowOnly(false) }}
+                  className="text-[#C4813A] font-semibold underline underline-offset-2"
+                >
+                  Show all
+                </button>
+              </p>
             )}
 
             {sections.map(s => {

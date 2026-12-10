@@ -3,9 +3,10 @@ import { Link } from 'react-router-dom'
 import { supabase } from '../../shared/lib/supabase'
 import { useCan } from '../../shared/lib/permissions'
 import { money, qty, isBelowAlert, departmentLabels } from '../../shared/lib/procurement'
-import type { Item, Supplier, ItemCategory, ItemDepartment, InventoryBalance } from '../../shared/types'
+import type { Item, Supplier, ItemCategory, ItemDepartment, ItemGroup, InventoryBalance } from '../../shared/types'
 import {
   ITEM_CATEGORIES, ITEM_CATEGORY_LABELS, ITEM_DEPARTMENTS, ITEM_DEPARTMENT_LABELS,
+  ITEM_GROUPS, ITEM_GROUP_LABELS,
   PURCHASE_UNIT_SUGGESTIONS, BASE_UNIT_SUGGESTIONS,
 } from '../../shared/types'
 
@@ -43,6 +44,7 @@ function ItemModal({ item, suppliers, onClose, onSaved }: {
   const [form, setForm] = useState({
     name: item?.name ?? '',
     category: (item?.category ?? 'raw') as ItemCategory,
+    order_group: (item?.order_group ?? '') as ItemGroup | '',
     departments: (item?.departments ?? []) as ItemDepartment[],
     supplier_id: item?.supplier_id ?? '',
     purchase_unit: item?.purchase_unit ?? '',
@@ -77,6 +79,7 @@ function ItemModal({ item, suppliers, onClose, onSaved }: {
     const payload = {
       name: form.name.trim(),
       category: form.category,
+      order_group: form.order_group || null,
       // The DB keeps the legacy single `department` in step with this list.
       departments: ITEM_DEPARTMENTS.filter(d => form.departments.includes(d)),
       supplier_id: form.supplier_id || null,
@@ -127,6 +130,15 @@ function ItemModal({ item, suppliers, onClose, onSaved }: {
                 {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </div>
+          </div>
+
+          <div>
+            <label className={labelCls}>Group</label>
+            <select className={inputCls} value={form.order_group} onChange={set('order_group')}>
+              <option value="">Other (not grouped)</option>
+              {ITEM_GROUPS.map(g => <option key={g} value={g}>{ITEM_GROUP_LABELS[g]}</option>)}
+            </select>
+            <p className="text-[11px] text-brown-faint mt-1">What kind of thing it is. Staff filter the order page by this.</p>
           </div>
 
           <div>
@@ -374,7 +386,10 @@ export default function ItemsPage() {
                           {i.name}
                         </Link>
                       </td>
-                      <td className="px-4 py-3 text-xs text-brown-muted">{ITEM_CATEGORY_LABELS[i.category]}</td>
+                      <td className="px-4 py-3 text-xs text-brown-muted">
+                        {ITEM_CATEGORY_LABELS[i.category]}
+                        {i.order_group && <p className="text-[11px] text-brown-faint">{ITEM_GROUP_LABELS[i.order_group]}</p>}
+                      </td>
                       <td className="px-4 py-3 text-xs text-brown-muted">
                         {departmentLabels(i)}
                       </td>
