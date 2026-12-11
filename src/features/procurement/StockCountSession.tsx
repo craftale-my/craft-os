@@ -11,6 +11,8 @@ import type { Item, StorageLocation, ItemLocation, StockCount, StockCountEntry, 
 import { STOCK_COUNT_KIND_LABELS } from '../../shared/types'
 import StockCountResult from './StockCountResult'
 import ItemThumb from './ItemThumb'
+import { Search, X } from 'lucide-react'
+import { GroupIcon, groupKeyOf, groupLabel, matchesSearch, type GroupKey } from './itemGroups'
 
 /** Tab key of the "Other entries" group (cannot clash with a location uuid or 'unassigned'). */
 const OTHER = 'other'
@@ -124,6 +126,9 @@ export default function StockCountSessionPage() {
   const [onlyGaps, setOnlyGaps] = useState(false)
   // Keys uncounted at the moment "Not counted only" was switched on or the tab changed; rows stay put while being filled.
   const [gapSnap, setGapSnap] = useState<Set<string> | null>(null)
+  // Finding an item in a long list: one item group at a time, or by name (a name search looks in every location).
+  const [itemGroup, setItemGroup] = useState<GroupKey | 'all'>('all')
+  const [search, setSearch] = useState('')
   const cancelling = useRef(false)
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -208,18 +213,21 @@ export default function StockCountSessionPage() {
     setCount(data as StockCount)
   }
 
-  function snapshotGaps(g: typeof group) {
-    return new Set(g ? g.items.filter(i => !entryMap.has(entryKey(i.id, g.locationId))).map(i => entryKey(i.id, g.locationId)) : [])
+  /** Every spot not counted right now, in all locations (a name search shows rows from all of them). */
+  function snapshotGaps() {
+    return new Set(groups.flatMap(g =>
+      g.items.filter(i => !entryMap.has(entryKey(i.id, g.locationId))).map(i => entryKey(i.id, g.locationId))))
   }
 
   function selectTab(key: string) {
     setTab(key)
-    if (onlyGaps) setGapSnap(snapshotGaps(groups.find(g => g.key === key)))
+    setSearch('')
+    if (onlyGaps) setGapSnap(snapshotGaps())
   }
 
   function toggleGaps(on: boolean) {
     setOnlyGaps(on)
-    setGapSnap(on ? snapshotGaps(group) : null)
+    setGapSnap(on ? snapshotGaps() : null)
   }
 
   function openConfirm() {
@@ -270,9 +278,20 @@ export default function StockCountSessionPage() {
   const spotTotal = countSpotTotal(groups)
   const done = spotTotal - missing.length
   const onOther = activeTab === OTHER
-  const shownItems = group
-    ? (onlyGaps && gapSnap ? group.items.filter(i => gapSnap.has(entryKey(i.id, group.locationId))) : group.items)
-    : []
+  const searching = search.trim() !== ''
+  // Rows before the item-group chip: this location's, or every location's while a name is typed.
+  const baseRows = (searching ? groups : group ? [group] : [])
+    .flatMap(g => g.items.map(item => ({ item, locationId: g.locationId, place: searching ? g.label : undefined })))
+    .filter(r => matchesSearch(r.item.name, search))
+    .filter(r => !(onlyGaps && gapSnap) || gapSnap.has(entryKey(r.item.id, r.locationId)))
+  const chipCount = new Map<GroupKey, number>()
+  for (const r of baseRows) chipCount.set(groupKeyOf(r.item), (chipCount.get(groupKeyOf(r.item)) ?? 0) + 1)
+  const groupChips = [...chipCount.entries()]
+    .map(([key, n]) => ({ key, count: n }))
+    .sort((a, b) => groupLabel(a.key).localeCompare(groupLabel(b.key)))
+  // A chip that has no rows here (after a tab change, say) falls back to All.
+  const activeGroup = itemGroup !== 'all' && chipCount.has(itemGroup) ? itemGroup : 'all'
+  const shownRows = baseRows.filter(r => activeGroup === 'all' || groupKeyOf(r.item) === activeGroup)
 
   return (
     <div className="min-h-screen bg-cream-light pb-36">
@@ -341,23 +360,68 @@ export default function StockCountSessionPage() {
               </div>
             ) : (
               <>
+              <div className="relative">
+                <Search size={18} aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 text-brown-faint pointer-events-none" />
+                <input
+                  type="search"
+                  aria-label="Search items"
+                  placeholder="Search items in all locations"
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  className="w-full h-11 pl-10 pr-10 rounded-xl border border-[#D4C5B0] bg-white text-base text-brown-dark focus:outline-none focus:ring-2 focus:ring-[#C4813A40] [&::-webkit-search-cancel-button]:hidden"
+                />
+                {search && (
+                  <button
+                    type="button" aria-label="Clear search" onClick={() => setSearch('')}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 grid place-items-center text-brown-faint"
+                  >
+                    <X size={18} aria-hidden />
+                  </button>
+                )}
+              </div>
+              {groupChips.length > 1 && (
+                <div role="radiogroup" aria-label="Group" className="flex gap-2 overflow-x-auto -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {[{ key: 'all' as const, count: baseRows.length }, ...groupChips].map(g => {
+                    const on = activeGroup === g.key
+                    return (
+                      <button
+                        key={g.key} type="button" role="radio" aria-checked={on}
+                        onClick={() => setItemGroup(g.key)}
+                        className={`shrink-0 h-10 px-3 rounded-full border text-[13px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5 ${
+                          on ? 'bg-brown-btn border-brown-btn text-white' : 'bg-white border-[#EDE5D8] text-brown-muted active:bg-[#F5EDE0]'
+                        }`}
+                      >
+                        {g.key !== 'all' && <GroupIcon group={g.key} />}
+                        {g.key === 'all' ? 'All' : groupLabel(g.key)}
+                        <span className={on ? 'text-white/75' : 'text-brown-faint'}>{g.count}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
               <label className="flex items-center gap-2 text-xs text-brown-muted">
                 <input type="checkbox" checked={onlyGaps} onChange={e => toggleGaps(e.target.checked)} />
                 Not counted only
               </label>
               <div className="space-y-2">
-                {group && shownItems.map(i => (
+                {shownRows.map(r => (
                   <CountRow
-                    key={entryKey(i.id, group.locationId)}
-                    item={i}
-                    locationId={group.locationId}
-                    saved={entryMap.get(entryKey(i.id, group.locationId))}
+                    key={entryKey(r.item.id, r.locationId)}
+                    item={r.item}
+                    locationId={r.locationId}
+                    place={r.place}
+                    saved={entryMap.get(entryKey(r.item.id, r.locationId))}
                     onSave={saveEntry}
                   />
                 ))}
-                {group && shownItems.length === 0 && (
+                {shownRows.length === 0 && (searching ? (
+                  <p className="text-sm text-brown-faint text-center py-4">
+                    No items match “{search.trim()}”{onlyGaps ? ' among those not counted' : ''}.{' '}
+                    <button type="button" onClick={() => setSearch('')} className="text-[#C4813A] font-semibold">Show all</button>
+                  </p>
+                ) : (
                   <p className="text-sm text-brown-faint text-center py-4">Everything here is counted.</p>
-                )}
+                ))}
               </div>
               </>
             )}
