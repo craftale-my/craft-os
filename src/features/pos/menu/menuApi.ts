@@ -1,6 +1,7 @@
 import { supabase } from '../../../shared/lib/supabase'
 import { writeOutcome } from '../../../shared/lib/db-write'
 import type { CatalogsImport } from './feedmeExport'
+import type { MenuState, SyncChanges } from './feedmeSync'
 
 export interface MenuVariantRow { id: string; name: string; price_sen: number; is_active: boolean; sort_order: number }
 /** A master product as the Products page lists it (menu_product_list). `catalog_ids`
@@ -73,4 +74,21 @@ export async function countCatalogs(): Promise<number> {
   const { count, error } = await supabase.from('menu_catalogs').select('id', { count: 'exact', head: true })
   if (error) throw new Error(error.message)
   return count ?? 0
+}
+
+/** The menu as the Feedme sync compares it: only rows with Feedme ids (menu_feedme_state, one JSON value). */
+export async function fetchFeedmeState(): Promise<MenuState> {
+  const { data, error } = await supabase.rpc('menu_feedme_state')
+  if (error) throw new Error(error.message)
+  return data as MenuState
+}
+
+/** What menu_sync_feedme answers: rows written per kind of change. */
+export type SyncReport = Record<string, number>
+
+/** Only what Feedme changed, in one transaction (manage_menu). */
+export async function syncFeedme(changes: SyncChanges): Promise<SyncReport> {
+  const { data, error } = await supabase.rpc('menu_sync_feedme', { p_changes: changes })
+  if (error) throw new Error(error.message)
+  return data as SyncReport
 }

@@ -89,7 +89,7 @@ export default function ProductListPage() {
     <div className="space-y-4 p-6">
       <PageHeader title="Products" count={rows?.length}
         hint="SST, print route and takeaway fee apply in every catalog. Open a product to edit its variants, add-on groups and catalog prices.">
-        <Link to="/menu/import" className={linkBtnCls}>Import</Link>
+        <Link to="/menu/sync" className={linkBtnCls}>Sync from Feedme</Link>
         <Link to="/menu/products/new" className={btnCls}>+ Add product</Link>
       </PageHeader>
 

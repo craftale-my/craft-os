@@ -31,11 +31,11 @@ describe('soldIn', () => {
 describe('the /menu sub-menu', () => {
   it("lists the pages in Feedme's order", () => {
     expect(MENU_TABS.map((t) => t.label)).toEqual([
-      'Products', 'Categories', 'Add-on groups', 'Takeaway fees', 'Schedules', 'Print routes', 'Catalogs', 'Import from Feedme',
+      'Products', 'Categories', 'Add-on groups', 'Takeaway fees', 'Schedules', 'Print routes', 'Catalogs', 'Sync from Feedme',
     ])
     expect(MENU_TABS.map((t) => t.to)).toEqual([
       '/menu', '/menu/categories', '/menu/groups', '/menu/takeaway-fees', '/menu/schedules', '/menu/print-routes',
-      '/menu/catalogs', '/menu/import',
+      '/menu/catalogs', '/menu/sync',
     ])
   })
 
@@ -51,6 +51,7 @@ describe('the /menu sub-menu', () => {
     expect(menuTab('/menu/takeaway-fees')).toBe('fees')
     expect(menuTab('/menu/print-routes')).toBe('routes')
     expect(menuTab('/menu/import')).toBe('import')
+    expect(menuTab('/menu/sync')).toBe('import')
   })
 
   it('every item highlights itself', () => {
