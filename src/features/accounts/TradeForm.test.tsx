@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { TradeKind } from './trade'
 import type { AcDraft } from './types'
 
-const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchMaster: vi.fn(), saveDraft: vi.fn(), submitDraft: vi.fn(), fetchDocument: vi.fn() }))
+const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchMaster: vi.fn(), saveDraft: vi.fn(), submitDraft: vi.fn(), sendNow: vi.fn(), fetchDocument: vi.fn() }))
 const files = vi.hoisted(() => ({ fetchAttachments: vi.fn(), uploadAttachment: vi.fn(), removeAttachment: vi.fn(), attachmentUrl: vi.fn() }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../../shared/lib/supabase', () => ({ supabase: {} }))
@@ -47,6 +47,7 @@ beforeEach(() => {
   masters()
   api.saveDraft.mockResolvedValue(undefined)
   api.submitDraft.mockResolvedValue(undefined)
+  api.sendNow.mockResolvedValue(undefined)
   files.fetchAttachments.mockResolvedValue([])
 })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
@@ -111,6 +112,40 @@ describe('TradeFormPage', () => {
     await waitFor(() => expect(api.submitDraft).toHaveBeenCalledTimes(1))
     expect(api.saveDraft.mock.calls[0][0].payload.master.submitEInvoice).toBe(true)
     expect(api.submitDraft).toHaveBeenCalledWith(api.saveDraft.mock.calls[0][0].id)
+    await screen.findByText('invoice list')
+    expect(api.sendNow).not.toHaveBeenCalled()
+  })
+
+  it('sends a quotation to AutoCount without approval', async () => {
+    show('/accounts/quotations/new', 'quotation')
+    await screen.findByLabelText('Customer')
+    expect(screen.getByText('Saved in Craft OS until you send it. A quotation needs no approval')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Submit for approval' })).toBeNull()
+    type('Customer', '300-T001')
+    type('Credit term', 'C.O.D.')
+    type('Description', 'Coffee bar')
+    type('Line 1 description', 'Setup')
+    type('Line 1 price', '55')
+    fireEvent.click(screen.getByRole('button', { name: 'Send to AutoCount' }))
+    await screen.findByText('quotation list')
+    const id = api.saveDraft.mock.calls[0][0].id
+    expect(api.submitDraft).toHaveBeenCalledWith(id)
+    expect(api.sendNow).toHaveBeenCalledWith(id)
+    expect(api.submitDraft.mock.invocationCallOrder[0]).toBeLessThan(api.sendNow.mock.invocationCallOrder[0])
+  })
+
+  it('does not send a quotation that could not be submitted', async () => {
+    api.submitDraft.mockRejectedValue(new Error('Only a draft can be submitted.'))
+    show('/accounts/quotations/new', 'quotation')
+    await screen.findByLabelText('Customer')
+    type('Customer', '300-T001')
+    type('Credit term', 'C.O.D.')
+    type('Description', 'Coffee bar')
+    type('Line 1 description', 'Setup')
+    type('Line 1 price', '55')
+    fireEvent.click(screen.getByRole('button', { name: 'Send to AutoCount' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Only a draft can be submitted.')
+    expect(api.sendNow).not.toHaveBeenCalled()
   })
 
   it('fills the supplier\'s name on a purchase invoice and asks for the bill number', async () => {
@@ -289,7 +324,7 @@ describe('TradeFormPage', () => {
     show('/accounts/quotations/new', 'quotation')
     await screen.findByLabelText('Customer')
     type('Customer', 'someone new')
-    fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send to AutoCount' }))
     expect(await screen.findByText('This customer is not in the active customer list')).toBeTruthy()
   })
 

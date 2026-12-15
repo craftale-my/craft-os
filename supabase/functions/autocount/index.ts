@@ -8,7 +8,7 @@
 // Actions (POST { action, ... }) and who may call them are in access.ts:
 //   test_connection — (approve) read the company profile
 //   sync_master     — (approve) copy master data into ac_master now
-//   push            — (approve) { draftId }  send one approved draft
+//   push            — (approve; any for a quotation, its change or its void) { draftId }  send one approved draft
 //   list_documents  — (any)     { docType, from, to, page }  live documents in AutoCount, cached 60 s
 //   get_document    — (any)     { docType, docNo }  one live document, what settled it, and its fingerprint (basis)
 //   open_items      — (any)     { accNo, date }  a customer's or supplier's open documents on that date
@@ -32,7 +32,7 @@
 
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { resolveSecretKey } from '../_shared/secretKey.ts'
-import { ACTIONS, decide, secretMatches } from './access.ts'
+import { ACTIONS, decide, secretMatches, skipsApproval } from './access.ts'
 import { acRequest, field, type AcConfig, type AcReply } from './client.ts'
 import {
   AMENDABLE, DOC, HAS_KNOCKOFF_DETAILS, OPEN_ITEMS_GAP_MS, agingRows, agingUnknownParties, amendTarget, fingerprint, isCashDocOf, isLedger,
@@ -155,9 +155,15 @@ async function claim(admin: SupabaseClient, id: string | null): Promise<DraftRow
   return rows[0] ?? null
 }
 
-async function actionPush(admin: SupabaseClient, cfg: AcConfig, body: Record<string, unknown>) {
+async function actionPush(admin: SupabaseClient, cfg: AcConfig, body: Record<string, unknown>, canApprove: boolean) {
   const id = str(body.draftId)
   if (!id) throw new Refusal('draftId is required')
+  // Someone who only enters documents may send what needs no approval (a quotation), and nothing else.
+  if (!canApprove) {
+    const { data, error } = await admin.from('ac_drafts').select('doc_type, payload').eq('id', id).maybeSingle()
+    if (error) throw error
+    if (!data || !skipsApproval(data.doc_type, data.payload)) throw new Refusal('You do not have access to Accounts', 403)
+  }
   const d = await claim(admin, id)
   if (!d) throw new Refusal('This document is not waiting to be sent', 409)
   const ports = pushPorts(admin, cfg)
@@ -494,7 +500,7 @@ Deno.serve(async (req) => {
       case 'test_connection': return json(await actionTestConnection(cfg))
       case 'sync_master':
       case 'sync_job': return json(await actionSync(admin, cfg))
-      case 'push': return json(await actionPush(admin, cfg, body))
+      case 'push': return json(await actionPush(admin, cfg, body, caller.canApprove))
       case 'push_queue': {
         const sent = await pushQueue(pushPorts(admin, cfg), () => claim(admin, null))
         // A party push in the queue may have created or changed a tax entity; documents' caches expire by themselves.

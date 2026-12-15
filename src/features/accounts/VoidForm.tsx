@@ -3,10 +3,10 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
-import { fetchDocument, fetchDraft, saveDraft, submitDraft } from './accountsApi'
+import { fetchDocument, fetchDraft, saveDraft, sendNow, submitDraft } from './accountsApi'
 import { TYPE_LABEL, isLedgerType, viewPath } from './docs'
 import { DraftStatusBadge } from './DraftStatusBadge'
-import { canEdit } from './draftStatus'
+import { canEdit, skipsApproval } from './draftStatus'
 import { DiscardButton } from './DiscardButton'
 import { formatCents } from './journal'
 import type { AcDraft, LedgerDocType } from './types'
@@ -88,6 +88,8 @@ function VoidForm() {
   const alreadyVoid = !!vm?.cancelled && !draft
   const isKnockOff = target?.docType === 'knock_off'
   const word = isKnockOff ? 'Delete knock-off' : 'Void'
+  // The void of a quotation needs no approval: submitting it sends it.
+  const direct = skipsApproval(target?.docType)
 
   const save = async (thenSubmit: boolean) => {
     if (!target) return
@@ -103,7 +105,10 @@ function VoidForm() {
         id: draftId, docType: 'void', payload: { target, voidReason: reason.trim(), docDate: today }, docDate: today,
         partyCode: null, total: vm?.total != null ? vm.total / 100 : draft?.total ?? 0, description: `Void ${target.docNo}`,
       })
-      if (thenSubmit) await submitDraft(draftId)
+      if (thenSubmit) {
+        await submitDraft(draftId)
+        if (direct) await sendNow(draftId)
+      }
       navigate(LIST)
     } catch (e) {
       setError(message(e))
@@ -114,7 +119,7 @@ function VoidForm() {
 
   const header = (
     <PageHeader eyebrow="Accounts" title={target ? `${word} ${target.docNo}` : 'Void'}
-      subtitle="Nothing is voided in AutoCount until someone else approves it"
+      subtitle={direct ? 'Nothing is voided in AutoCount until you send it' : 'Nothing is voided in AutoCount until someone else approves it'}
       actions={<>
         {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} />}
         {target && <ButtonLink to={viewPath(target.docType, target.docNo)} variant="secondary">View document</ButtonLink>}
@@ -170,7 +175,7 @@ function VoidForm() {
         <div className="flex gap-3 justify-end">
           <DiscardButton draft={draft} backTo={LIST} disabled={busy} />
           <Button variant="secondary" disabled={busy} onClick={() => save(false)}>Save draft</Button>
-          <Button disabled={busy} onClick={() => save(true)}>Submit for approval</Button>
+          <Button disabled={busy} onClick={() => save(true)}>{direct ? 'Send to AutoCount' : 'Submit for approval'}</Button>
         </div>
       )}
     </div>

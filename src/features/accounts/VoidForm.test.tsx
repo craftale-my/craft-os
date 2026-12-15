@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { AcDraft } from './types'
 
-const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchDocument: vi.fn(), saveDraft: vi.fn(), submitDraft: vi.fn() }))
+const api = vi.hoisted(() => ({ fetchDraft: vi.fn(), fetchDocument: vi.fn(), saveDraft: vi.fn(), submitDraft: vi.fn(), sendNow: vi.fn() }))
 vi.mock('./accountsApi', () => api)
 vi.mock('../../shared/lib/procurement', () => ({ businessDateMYT: () => '2026-12-10' }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ staff: { id: 'me' } }) }))
@@ -31,6 +31,7 @@ beforeEach(() => {
   api.fetchDocument.mockResolvedValue(INVOICE)
   api.saveDraft.mockResolvedValue(undefined)
   api.submitDraft.mockResolvedValue(undefined)
+  api.sendNow.mockResolvedValue(undefined)
 })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
@@ -60,6 +61,21 @@ describe('VoidFormPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Submit for approval' }))
     await waitFor(() => expect(api.submitDraft).toHaveBeenCalledTimes(1))
     expect(api.submitDraft.mock.calls[0][0]).toBe(api.saveDraft.mock.calls[0][0].id)
+    await screen.findByText('void list')
+    expect(api.sendNow).not.toHaveBeenCalled()
+  })
+
+  it('sends the void of a quotation without approval', async () => {
+    api.fetchDocument.mockResolvedValue({ document: { master: { docNo: 'QT-000001', docDate: '2026-12-01T00:00:00', debtorName: 'Customer One', finalTotal: 55, cancelled: false }, details: [] }, settledBy: [] })
+    show('/accounts/voids/new?type=quotation&no=QT-000001')
+    await screen.findByText('QT-000001')
+    expect(screen.getByText('Nothing is voided in AutoCount until you send it')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Customer withdrew' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to AutoCount' }))
+    await screen.findByText('void list')
+    const id = api.saveDraft.mock.calls[0][0].id
+    expect(api.submitDraft).toHaveBeenCalledWith(id)
+    expect(api.sendNow).toHaveBeenCalledWith(id)
   })
 
   it('needs a reason of at most 300 characters before it saves or submits', async () => {

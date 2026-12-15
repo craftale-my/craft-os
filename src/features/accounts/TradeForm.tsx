@@ -3,13 +3,13 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { businessDateMYT } from '../../shared/lib/procurement'
 import { Button, ButtonLink, Card, PageHeader } from '../../shared/components/ui'
-import { fetchDocument, fetchDraft, fetchMaster, saveDraft, submitDraft } from './accountsApi'
+import { fetchDocument, fetchDraft, fetchMaster, saveDraft, sendNow, submitDraft } from './accountsApi'
 import { asRecord, changeProblems, changeSaveInput, type ChangeMode } from './change'
 import { Attachments } from './Attachments'
 import { TYPE_LABEL, listPath, viewPath } from './docs'
 import { DraftStatusBadge } from './DraftStatusBadge'
 import { ViewLink } from './ViewLink'
-import { canEdit } from './draftStatus'
+import { canEdit, skipsApproval } from './draftStatus'
 import { DiscardButton } from './DiscardButton'
 import { formatCents } from './journal'
 import {
@@ -143,6 +143,8 @@ function TradeForm({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
   }, [id, from, liveRaw, partyParam, copyFrom, kind, today, w.partyKind, w.hasAccount, change])
 
   const editable = draft ? canEdit(draft, staff?.id) : !id && !missing
+  // A quotation (new, or a change to a posted one) needs no approval: submitting it sends it.
+  const direct = skipsApproval(kind)
   const total = tradeTotal(form)
   const showDept = departments.length > 0 || form.lines.some(l => l.deptNo)
   const set = (patch: Partial<TradeFormState>) => setForm(f => ({ ...f, ...patch }))
@@ -180,7 +182,10 @@ function TradeForm({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
     setBusy(true)
     try {
       await persist(f)
-      if (thenSubmit) await submitDraft(draftId)
+      if (thenSubmit) {
+        await submitDraft(draftId)
+        if (direct) await sendNow(draftId)
+      }
       navigate(list)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -207,8 +212,9 @@ function TradeForm({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
     <PageHeader
       eyebrow="Accounts"
       title={change ? `Change ${TYPE_LABEL[kind]} ${change.target.docNo}` : id ? TYPE_LABEL[kind] : `New ${w.one}`}
-      subtitle={change ? 'Nothing changes in AutoCount until someone else approves it'
-        : draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></> : 'Saved in Craft OS until someone approves it'}
+      subtitle={change ? (direct ? 'Nothing changes in AutoCount until you send it' : 'Nothing changes in AutoCount until someone else approves it')
+        : draft?.autocount_doc_no ? <>AutoCount no. <strong>{draft.autocount_doc_no}</strong></>
+          : direct ? 'Saved in Craft OS until you send it. A quotation needs no approval' : 'Saved in Craft OS until someone approves it'}
       actions={<>
         {draft && <DraftStatusBadge status={draft.status} voided={!!draft.voided_at} changed={!!draft.amended_at} />}
         {change ? <ButtonLink to={viewPath(kind, change.target.docNo)} variant="secondary">View document</ButtonLink> : <ViewLink draft={draft} />}
@@ -391,7 +397,7 @@ function TradeForm({ kind, change }: { kind: TradeKind; change?: ChangeMode }) {
           <div className="flex gap-3 justify-end">
             <DiscardButton draft={draft} backTo={list} disabled={busy || uploading} />
             <Button variant="secondary" disabled={busy || uploading} onClick={() => save(false)}>Save draft</Button>
-            <Button disabled={busy || uploading} onClick={() => save(true)}>Submit for approval</Button>
+            <Button disabled={busy || uploading} onClick={() => save(true)}>{direct ? 'Send to AutoCount' : 'Submit for approval'}</Button>
           </div>
         )}
       </div>

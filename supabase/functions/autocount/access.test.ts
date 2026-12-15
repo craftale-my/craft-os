@@ -1,15 +1,37 @@
 import { describe, expect, it } from 'vitest'
-import { ACTIONS, decide, secretMatches } from './access.ts'
+import { ACTIONS, decide, secretMatches, skipsApproval } from './access.ts'
 
 describe('ACTIONS', () => {
   it('names who may call each action', () => {
     expect(ACTIONS).toEqual({
-      test_connection: 'approve', sync_master: 'approve', push: 'approve',
+      test_connection: 'approve', sync_master: 'approve', push: 'any',
       list_documents: 'any', get_document: 'any', open_items: 'any',
       aging: 'any', get_party: 'any', company_profile: 'any', tax_entities: 'any', get_tax_entity: 'any', set_status: 'any',
       statement: 'any', dashboard: 'any',
       push_queue: 'job', sync_job: 'job',
     })
+  })
+})
+
+describe('skipsApproval', () => {
+  it('lets a quotation, a change to one and the void of one through', () => {
+    expect(skipsApproval('quotation', {})).toBe(true)
+    expect(skipsApproval('void', { target: { docType: 'quotation', docNo: 'QT-1' } })).toBe(true)
+    expect(skipsApproval('amend', { target: { docType: 'quotation', docNo: 'QT-1' } })).toBe(true)
+  })
+  it('keeps every other document waiting for an approver', () => {
+    for (const t of ['invoice', 'credit_note', 'purchase_invoice', 'purchase_order', 'purchase_return', 'journal', 'receipt', 'payment', 'knock_off', 'customer', 'supplier']) {
+      expect(skipsApproval(t, {})).toBe(false)
+      expect(skipsApproval('void', { target: { docType: t, docNo: 'X-1' } })).toBe(false)
+      expect(skipsApproval('amend', { target: { docType: t, docNo: 'X-1' } })).toBe(false)
+    }
+  })
+  it('never reads a target off a type that has none, or a malformed one', () => {
+    expect(skipsApproval('invoice', { target: { docType: 'quotation' } })).toBe(false)
+    expect(skipsApproval('void', { target: { docType: ['quotation'] } })).toBe(false)
+    expect(skipsApproval('void', { target: 'quotation' })).toBe(false)
+    expect(skipsApproval('void', null)).toBe(false)
+    expect(skipsApproval(undefined, {})).toBe(false)
   })
 })
 

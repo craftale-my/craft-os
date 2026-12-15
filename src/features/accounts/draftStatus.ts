@@ -18,6 +18,12 @@ export const STATUS_TONE: Record<DraftStatus, BadgeTone> = {
   posted: 'success', failed: 'danger', unknown: 'brand', needs_review: 'danger', rejected: 'danger',
 }
 
+/**
+ * A quotation changes no ledger figure, so it, a change to it and its void go to AutoCount without a second person.
+ * `docType` is the document concerned: the target's for a change or a void. ac_submit enforces the same rule.
+ */
+export const skipsApproval = (docType: string | null | undefined) => docType === 'quotation'
+
 type Who = Pick<AcDraft, 'status' | 'created_by' | 'fail_kind'>
 
 /** UI gates only. ac_save_draft / ac_approve / ac_retry enforce the same rules. */
