@@ -13,28 +13,41 @@ function fmtTimestamp(date: Date): string {
   )
 }
 
+// Clock photos only need to show who clocked and the time stamp, so the photo
+// is scaled down before upload. Full-resolution phone photos were ~1.9 MB each.
+const SELFIE_MAX_EDGE = 1280
+const SELFIE_JPEG_QUALITY = 0.75
+
 async function addWatermark(file: File): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const img = new Image()
     const url = URL.createObjectURL(file)
     img.onload = () => {
+      const scale = Math.min(1, SELFIE_MAX_EDGE / Math.max(img.width, img.height))
+      const w = Math.max(1, Math.round(img.width * scale))
+      const h = Math.max(1, Math.round(img.height * scale))
       const canvas = document.createElement('canvas')
-      canvas.width = img.width
-      canvas.height = img.height
+      canvas.width = w
+      canvas.height = h
       const ctx = canvas.getContext('2d')!
-      ctx.drawImage(img, 0, 0)
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(img, 0, 0, w, h)
       const stamp = fmtTimestamp(new Date())
-      const barH = Math.max(40, img.height * 0.075)
+      const barH = Math.max(40, h * 0.075)
       const fontSize = Math.round(barH * 0.46)
       ctx.fillStyle = 'rgba(0,0,0,0.58)'
-      ctx.fillRect(0, img.height - barH, img.width, barH)
+      ctx.fillRect(0, h - barH, w, barH)
       ctx.fillStyle = '#ffffff'
       ctx.font = `bold ${fontSize}px -apple-system, Arial, sans-serif`
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      ctx.fillText(stamp, img.width / 2, img.height - barH / 2)
+      ctx.fillText(stamp, w / 2, h - barH / 2)
       URL.revokeObjectURL(url)
-      canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Canvas failed'))), 'image/jpeg', 0.88)
+      canvas.toBlob(
+        b => (b ? resolve(b) : reject(new Error('Canvas failed'))),
+        'image/jpeg',
+        SELFIE_JPEG_QUALITY,
+      )
     }
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image load failed')) }
     img.src = url
