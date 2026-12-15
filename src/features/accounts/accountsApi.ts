@@ -43,6 +43,17 @@ export const saveDraft = (i: SaveInput) => rpc('ac_save_draft', {
   p_party_code: i.partyCode, p_total: i.total, p_description: i.description,
 })
 export const submitDraft = (id: string) => rpc('ac_submit', { p_id: id })
+/**
+ * Sends a document that needs no approval (a quotation) to AutoCount now. Never throws: whatever happens here, the
+ * queue sends it within 5 minutes and the list shows how it went.
+ */
+export async function sendNow(id: string): Promise<void> {
+  try {
+    await callAutocount({ action: 'push', draftId: id })
+  } catch {
+    // the queue will send it
+  }
+}
 /** Hides a draft for good (draft, rejected or failed). */
 export const discardDraft = (id: string) => rpc('ac_discard', { p_id: id })
 export const approveDraft = (id: string) => rpc('ac_approve', { p_id: id })
