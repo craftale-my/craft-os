@@ -66,6 +66,11 @@ export default function MenuImportPage() {
         are deleted and recreated. A product a catalog no longer sells is hidden in it, not deleted. Branch assignments are not imported — choose each branch’s catalogs in POS settings.
       </p>
 
+      <p role="note" className="rounded bg-amber-50 p-3 text-sm text-amber-900">
+        The menu is already imported? Use <Link to="/menu/sync" className="underline">Sync from Feedme</Link> instead: it changes
+        only what differs and keeps takeaway fees, switched-off products and add-on recipes. This full import is for a new, empty menu.
+      </p>
+
       {error && <p className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
 
       {stage.kind === 'pick' && (
