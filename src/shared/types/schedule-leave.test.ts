@@ -21,9 +21,9 @@ describe('shouldClearLeaveAttendance', () => {
 })
 
 describe('SCHEDULE_LEAVE_OPTIONS', () => {
-  it('offers exactly the five schedule-assignable leave types', () => {
+  it('offers exactly the six schedule-assignable leave types', () => {
     expect(SCHEDULE_LEAVE_OPTIONS.map(o => o.type)).toEqual([
-      'medical', 'emergency', 'unpaid', 'maternity', 'public_holiday',
+      'annual', 'medical', 'emergency', 'unpaid', 'maternity', 'public_holiday',
     ])
   })
 

@@ -5,6 +5,7 @@ import { useCan } from '../../shared/lib/permissions'
 import type { Staff, ShiftType, ScheduledShift, ScheduleLeaveType, Attendance, RestDayMove, RestDayStatus, PhReplacement, PublicHoliday } from '../../shared/types'
 import { BRANCHES, DEPT_LABELS, SCHEDULE_LEAVE_OPTIONS, SCHEDULE_LEAVE_LABELS, REST_DAY_LABEL, phDayLabel, otherRestDaysInWeek, needsSchedule, scheduleGaps, restDayStatus, shouldClearLeaveAttendance, PH_OFF_LABEL, holidayFor, leaveAttendanceStatus } from '../../shared/types'
 import { fmtExitDate, isAfterLastDay } from '../../shared/lib/staffExit'
+import { calcAlBalance, alDaysApproved, alDaysPending } from '../../shared/lib/leave'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Avatar } from '../../shared/components/Avatar'
 import { localDateStr, shiftDurationHours } from '../../shared/lib/attendance'
@@ -105,6 +106,11 @@ function ShiftBadge({ shiftType, size = 'sm' }: { shiftType: ShiftType; size?: '
   )
 }
 
+/** "1 day", "2.5 days". */
+function fmtDays(n: number): string {
+  return `${n} day${n === 1 ? '' : 's'}`
+}
+
 // ─── Assign shift modal ───────────────────────────────────────────────────────
 
 function AssignModal({
@@ -133,7 +139,21 @@ function AssignModal({
 }) {
   const [phCredits, setPhCredits] = useState<PhReplacement[] | null>(null)
   const [phOpen, setPhOpen] = useState(current?.leave_type === 'public_holiday')
+  /** Annual leave days still free to take; null while loading. */
+  const [alAvailable, setAlAvailable] = useState<number | null>(null)
   const dateStr = toDateStr(date)
+  useEffect(() => {
+    let live = true
+    Promise.all([
+      supabase.from('leave_accrual_log').select('amount').eq('staff_id', staff.id),
+      supabase.from('leave_requests').select('leave_type, status, total_days, al_days').eq('staff_id', staff.id),
+    ]).then(([logs, reqs]) => {
+      if (!live) return
+      const requests = (reqs.data as { leave_type: string; status: string; total_days: number; al_days: number | null }[]) ?? []
+      setAlAvailable(calcAlBalance((logs.data as { amount: number }[]) ?? [], alDaysApproved(requests), alDaysPending(requests)).available)
+    })
+    return () => { live = false }
+  }, [staff.id])
   useEffect(() => {
     // Available credits, plus the one this day already uses.
     supabase.from('ph_replacements').select('*').eq('staff_id', staff.id)
@@ -302,6 +322,32 @@ function AssignModal({
                         </div>
                       )}
                     </div>
+                  )
+                }
+                if (opt.type === 'annual') {
+                  // The day this cell already holds is paid for; any other needs a full day free.
+                  const short = !isSelected && alAvailable !== null && alAvailable < 1
+                  return (
+                    <button
+                      key={opt.type}
+                      disabled={short}
+                      onClick={() => onAssign({ shiftTypeId: null, leaveType: 'annual' })}
+                      className="w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between disabled:cursor-not-allowed"
+                      style={isSelected
+                        ? { background: '#8B735518', border: '1px solid #8B735560' }
+                        : { background: '#F9F4EE', border: '1px dashed #D4C5B0' }}
+                    >
+                      <div style={short ? { opacity: 0.55 } : undefined}>
+                        <p className="text-sm font-semibold" style={{ color: isSelected ? '#8B7355' : '#3D2410' }}>{opt.label}</p>
+                        <p className="text-xs text-brown-faint">
+                          {alAvailable === null ? 'Loading balance…'
+                            : isSelected ? `1 day taken from annual leave · ${fmtDays(alAvailable)} left`
+                            : short ? `${alAvailable <= 0 ? 'No annual leave left' : `Only ${fmtDays(alAvailable)} left`}. A full day is needed.`
+                            : `Takes 1 day from annual leave · ${fmtDays(alAvailable)} left`}
+                        </p>
+                      </div>
+                      {isSelected && <span className="text-xs font-bold" style={{ color: '#8B7355' }}>✓</span>}
+                    </button>
                   )
                 }
                 return (
@@ -1344,7 +1390,7 @@ export default function SchedulePage() {
     }
 
     if (error) {
-      setScheduleError((leaveType === 'rest_day' || leaveType === 'ph_off') && (error as { code?: string }).code === '23514'
+      setScheduleError((leaveType === 'rest_day' || leaveType === 'ph_off' || leaveType === 'annual') && (error as { code?: string }).code === '23514'
         ? error.message
         : `Couldn't update the schedule: ${error.message}`)
       setSaving(false)

@@ -927,9 +927,12 @@ export interface ScheduledShift {
   created_at: string
 }
 
-/** Leave types a manager may assign straight from the schedule (annual and
- *  paternity intentionally excluded — those go through the request flow). */
+/** Leave types a manager may assign straight from the schedule (paternity
+ *  goes through the request flow). An Annual Leave day takes one day off the
+ *  annual leave balance, a Public Holiday Replacement uses a PH credit; the
+ *  database does both when the day is saved. */
 export const SCHEDULE_LEAVE_OPTIONS: { type: LeaveType; label: string }[] = [
+  { type: 'annual',         label: 'Annual Leave' },
   { type: 'medical',        label: 'Medical Leave (MC)' },
   { type: 'emergency',      label: 'Emergency Leave' },
   { type: 'unpaid',         label: 'Unpaid Leave' },
