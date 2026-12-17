@@ -54,3 +54,40 @@ describe('category order', () => {
     expect(neighbour(cats, 'k', 1)).toBeNull()
   })
 })
+
+import { categoryNav, inCategory } from './group'
+
+describe('categoryNav', () => {
+  const cats = [
+    { id: 'b', name: 'Fire Safety', sort_order: 20 },
+    { id: 'a', name: 'HR', sort_order: 10 },
+    { id: 'c', name: 'Empty', sort_order: 30 },
+  ]
+  const arts = [
+    { id: '1', category_id: 'a' }, { id: '2', category_id: 'a' }, { id: '3', category_id: 'b' },
+  ] as never[]
+  it('lists categories in display order with their article counts, hiding empty ones', () => {
+    expect(categoryNav(cats, arts, false)).toEqual([
+      { id: 'a', name: 'HR', count: 2 },
+      { id: 'b', name: 'Fire Safety', count: 1 },
+    ])
+  })
+  it('keeps empty categories for an editor', () => {
+    expect(categoryNav(cats, arts, true).map(c => c.id)).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('inCategory', () => {
+  const groups = [
+    { category: { id: 'a', name: 'HR', sort_order: 10 }, articles: [] },
+    { category: { id: 'b', name: 'Fire Safety', sort_order: 20 }, articles: [] },
+  ]
+  it('shows only the chosen category', () => {
+    expect(inCategory(groups, 'b', false).map(g => g.category.id)).toEqual(['b'])
+  })
+  it('shows everything with no category, during a search, or for an unknown id', () => {
+    expect(inCategory(groups, null, false)).toHaveLength(2)
+    expect(inCategory(groups, 'b', true)).toHaveLength(2)
+    expect(inCategory(groups, 'zzz', false)).toHaveLength(2)
+  })
+})

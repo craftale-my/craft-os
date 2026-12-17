@@ -42,3 +42,36 @@ export function neighbour(categories: HandbookCategory[], id: string, dir: -1 | 
   const i = sorted.findIndex(c => c.id === id)
   return i < 0 ? null : sorted[i + dir] ?? null
 }
+
+export interface CategoryNavItem {
+  id: string
+  name: string
+  /** Articles in it that this person can see. */
+  count: number
+}
+
+/**
+ * The categories to offer as a menu, in display order. A category with nothing
+ * this person can read is left out, unless `keepEmpty` (an editor needs to
+ * reach a category they have just made).
+ */
+export function categoryNav(
+  categories: HandbookCategory[],
+  articles: HandbookArticleSummary[],
+  keepEmpty: boolean,
+): CategoryNavItem[] {
+  return sortCategories(categories)
+    .map(c => ({ id: c.id, name: c.name, count: articles.filter(a => a.category_id === c.id).length }))
+    .filter(c => c.count > 0 || keepEmpty)
+}
+
+/**
+ * Narrow the list to one category. A search always covers every category, so
+ * someone looking in the wrong one still finds the article; an id that is not
+ * on offer (deleted, or nothing in it this person may read) shows everything.
+ */
+export function inCategory(groups: CategoryGroup[], categoryId: string | null, searching: boolean): CategoryGroup[] {
+  if (!categoryId || searching) return groups
+  const only = groups.filter(g => g.category.id === categoryId)
+  return only.length > 0 ? only : groups
+}
