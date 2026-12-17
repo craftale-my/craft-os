@@ -38,6 +38,20 @@ function statusOf(r: MenuVariantCost): CostStatus {
   })
 }
 
+const sizeText = (r: MenuVariantCost) =>
+  `${r.variant_name} · ${money(r.price_sen / 100)} · cost ${r.cost_rm == null ? '—' : money(r.cost_rm)}`
+
+/** Food cost % with its status pill: stacked on a product card, side by side on a size line. */
+function CostBadge({ row, inline = false }: { row: MenuVariantCost; inline?: boolean }) {
+  const s = statusOf(row)
+  return (
+    <div className={inline ? 'flex items-center gap-2 shrink-0' : 'text-right shrink-0'}>
+      <p className={`${inline ? 'text-sm' : 'text-base'} font-bold ${s === 'over_target' ? 'text-red-700' : 'text-brown-dark'}`}>{formatBp(row.food_cost_bp)}</p>
+      <span className={`inline-block ${inline ? '' : 'mt-0.5 '}px-2 py-0.5 rounded-full text-[11px] font-semibold ${STATUS_CLS[s]}`}>{COST_STATUS_LABELS[s]}</span>
+    </div>
+  )
+}
+
 export default function MenuCostingPage() {
   const [rows, setRows] = useState<MenuVariantCost[]>([])
   const [photos, setPhotos] = useState<Map<string, MenuProductPhotoFields>>(new Map())
@@ -105,20 +119,30 @@ export default function MenuCostingPage() {
     const shown = rows.filter(r =>
       (filter === 'all' || statusOf(r) === filter)
       && (!q || r.product_name.toLowerCase().includes(q) || r.variant_name.toLowerCase().includes(q)))
-    const byCat = new Map<string, { id: string | null; name: string; target: number | null; rows: MenuVariantCost[] }>()
+    type Product = { id: string; name: string; worst: number; rows: MenuVariantCost[] }
+    const byCat = new Map<string, { id: string | null; name: string; target: number | null; products: Map<string, Product> }>()
     for (const r of shown) {
       const key = r.category_id ?? 'none'
-      if (!byCat.has(key)) byCat.set(key, { id: r.category_id, name: r.category_name ?? 'No category', target: r.target_food_cost_bp, rows: [] })
-      byCat.get(key)!.rows.push(r)
+      if (!byCat.has(key)) byCat.set(key, { id: r.category_id, name: r.category_name ?? 'No category', target: r.target_food_cost_bp, products: new Map() })
+      const products = byCat.get(key)!.products
+      if (!products.has(r.product_id)) products.set(r.product_id, { id: r.product_id, name: r.product_name, worst: -1, rows: [] })
+      const p = products.get(r.product_id)!
+      p.rows.push(r)
+      p.worst = Math.max(p.worst, r.food_cost_bp ?? -1)
     }
-    const list = [...byCat.values()].sort((a, b) => a.name.localeCompare(b.name))
-    for (const g of list) {
-      g.rows.sort(sortWorst
-        ? (a, b) => (b.food_cost_bp ?? -1) - (a.food_cost_bp ?? -1)
-            || a.product_name.localeCompare(b.product_name) || a.variant_name.localeCompare(b.variant_name)
-        : (a, b) => a.product_name.localeCompare(b.product_name) || a.variant_name.localeCompare(b.variant_name))
-    }
-    return list
+    // One card per product: its sizes are lines inside the card, not cards of their own.
+    return [...byCat.values()].sort((a, b) => a.name.localeCompare(b.name)).map(g => {
+      const products = [...g.products.values()]
+      for (const p of products) {
+        p.rows.sort(sortWorst
+          ? (a, b) => (b.food_cost_bp ?? -1) - (a.food_cost_bp ?? -1) || a.variant_name.localeCompare(b.variant_name)
+          : (a, b) => a.variant_name.localeCompare(b.variant_name))
+      }
+      products.sort(sortWorst
+        ? (a, b) => b.worst - a.worst || a.name.localeCompare(b.name)
+        : (a, b) => a.name.localeCompare(b.name))
+      return { id: g.id, name: g.name, target: g.target, products }
+    })
   }, [rows, filter, search, sortWorst])
 
   const pill = (active: boolean) =>
@@ -161,27 +185,42 @@ export default function MenuCostingPage() {
               )}
             </div>
             <ul className="space-y-2">
-              {g.rows.map(r => {
-                const s = statusOf(r)
-                return (
-                  <li key={r.variant_id}>
-                    <Link to={`/procurement/menu-costing/${r.variant_id}`}
-                      className="flex items-center gap-3 bg-white rounded-xl border border-[#E8DDD0] px-3 py-2.5">
-                      <MenuProductThumb photo={photos.get(r.product_id)} />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-brown-dark truncate">{r.product_name}</p>
-                        <p className="text-xs text-brown-faint">
-                          {r.variant_name} · {money(r.price_sen / 100)} · cost {r.cost_rm == null ? '—' : money(r.cost_rm)}
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <p className={`text-base font-bold ${s === 'over_target' ? 'text-red-700' : 'text-brown-dark'}`}>{formatBp(r.food_cost_bp)}</p>
-                        <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${STATUS_CLS[s]}`}>{COST_STATUS_LABELS[s]}</span>
-                      </div>
-                    </Link>
-                  </li>
-                )
-              })}
+              {g.products.map(p => p.rows.length === 1 ? (
+                <li key={p.id}>
+                  <Link to={`/procurement/menu-costing/${p.rows[0].variant_id}`}
+                    className="flex items-center gap-3 bg-white rounded-xl border border-[#E8DDD0] px-3 py-2.5">
+                    <MenuProductThumb photo={photos.get(p.id)} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-brown-dark truncate">{p.name}</p>
+                      <p className="text-xs text-brown-faint">{sizeText(p.rows[0])}</p>
+                    </div>
+                    <CostBadge row={p.rows[0]} />
+                  </Link>
+                </li>
+              ) : (
+                <li key={p.id} className="bg-white rounded-xl border border-[#E8DDD0] px-3 py-2.5">
+                  <div className="flex items-center gap-3">
+                    <MenuProductThumb photo={photos.get(p.id)} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-brown-dark truncate">{p.name}</p>
+                      <p className="text-xs text-brown-faint">{p.rows.length} sizes</p>
+                    </div>
+                  </div>
+                  <ul className="mt-2 border-t border-[#F0E8DC] divide-y divide-[#F0E8DC]">
+                    {p.rows.map(r => (
+                      <li key={r.variant_id}>
+                        <Link to={`/procurement/menu-costing/${r.variant_id}`} className="flex items-center gap-3 min-h-[44px]">
+                          <p className="min-w-0 flex-1 flex flex-wrap items-baseline gap-x-2">
+                            <span className="text-sm font-medium text-brown-dark">{r.variant_name}</span>
+                            <span className="text-xs text-brown-faint">{money(r.price_sen / 100)} · cost {r.cost_rm == null ? '—' : money(r.cost_rm)}</span>
+                          </p>
+                          <CostBadge row={r} inline />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
             </ul>
           </section>
         ))}
