@@ -62,6 +62,7 @@ export type Capability =
   | 'accounts_approve'    // approve drafts for AutoCount, retry pushes, Accounts Settings (SQL: has_accounts_cap)
   | 'manage_handbook'     // write, publish and delete Handbook articles and categories (SQL: has_handbook_cap)
   | 'manage_calendar'     // add, edit and delete Calendar meetings and outlet events (SQL: has_calendar_cap)
+  | 'manage_launches'     // Product Launch: slots, choosing ideas, approvers, templates, go live, close (SQL: has_launch_cap)
 
 export const CAPABILITIES: { key: Capability; label: string }[] = [
   { key: 'view_team',           label: 'View Team' },
@@ -83,6 +84,7 @@ export const CAPABILITIES: { key: Capability; label: string }[] = [
   { key: 'accounts_approve',    label: 'Approve accounting documents' },
   { key: 'manage_handbook',     label: 'Manage Handbook' },
   { key: 'manage_calendar',     label: 'Manage Calendar' },
+  { key: 'manage_launches',     label: 'Manage Product Launches' },
 ]
 
 type CapMap = Partial<Record<Capability, boolean>>
@@ -100,6 +102,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     accounts_entry: true, accounts_approve: true,
     manage_handbook: true,
     manage_calendar: true,
+    manage_launches: true,
   },
   admin: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -112,6 +115,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     accounts_entry: true, accounts_approve: false,
     manage_handbook: true,
     manage_calendar: true,
+    manage_launches: true,
   },
   hr: {
     view_team: true, manage_staff: true, manage_schedule: false, conduct_reviews: false,
@@ -124,6 +128,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     accounts_entry: false, accounts_approve: false,
     manage_handbook: true,
     manage_calendar: true,
+    manage_launches: false,
   },
   manager: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -136,6 +141,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     accounts_entry: false, accounts_approve: false,
     manage_handbook: false,
     manage_calendar: true,
+    manage_launches: true,
   },
   supervisor: {
     view_team: true, manage_staff: true, manage_schedule: true, conduct_reviews: true,
@@ -149,6 +155,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     accounts_entry: false, accounts_approve: false,
     manage_handbook: false,
     manage_calendar: false,
+    manage_launches: false,
   },
   staff: {
     view_team: false, manage_staff: false, manage_schedule: false, conduct_reviews: false,
@@ -161,6 +168,7 @@ export const DEFAULT_SYSTEM_ROLE_CAPS: Record<SystemRole, CapMap> = {
     accounts_entry: false, accounts_approve: false,
     manage_handbook: false,
     manage_calendar: false,
+    manage_launches: false,
   },
 }
 

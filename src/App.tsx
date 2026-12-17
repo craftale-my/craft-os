@@ -62,6 +62,9 @@ import ProducePage from './features/procurement/Produce'
 import MenuCostingPage from './features/procurement/MenuCosting'
 import MenuRecipeEditorPage from './features/procurement/MenuRecipeEditor'
 import CalendarPage from './features/calendar/Calendar'
+import LaunchesPage from './features/launches/Launches'
+import LaunchDetailPage from './features/launches/LaunchDetail'
+import MyLaunchTasksPage from './features/launches/MyLaunchTasks'
 import InventoryPage from './features/procurement/Inventory'
 import InventoryDetailPage from './features/procurement/InventoryDetail'
 import AccountsOverviewPage from './features/accounts/AccountsOverview'
@@ -284,6 +287,19 @@ function AppRoutes() {
       <Route
         path="/calendar"
         element={<ProtectedRoute><AppLayout><CalendarPage /></AppLayout></ProtectedRoute>}
+      />
+      <Route
+        path="/launches"
+        element={<ProtectedRoute requireCap="view_team"><AppLayout><LaunchesPage /></AppLayout></ProtectedRoute>}
+      />
+      {/* Every staff member: the people a launch task is given to are often not management. */}
+      <Route
+        path="/launches/my-tasks"
+        element={<ProtectedRoute><AppLayout><MyLaunchTasksPage /></AppLayout></ProtectedRoute>}
+      />
+      <Route
+        path="/launches/:id"
+        element={<ProtectedRoute requireCap="view_team"><AppLayout><LaunchDetailPage /></AppLayout></ProtectedRoute>}
       />
       <Route
         path="/org-chart"

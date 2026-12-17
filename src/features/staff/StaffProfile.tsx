@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { MyLaunchTasksCard } from '../launches/MyLaunchTasks'
 import { StaffDocumentsCard } from './StaffDocuments'
 import { useParams, Navigate } from 'react-router-dom'
 import { supabase } from '../../shared/lib/supabase'
@@ -201,6 +202,7 @@ export function StaffProfilePage({ selfView = false }: { selfView?: boolean }) {
   return (
     <ErrorBoundary>
       <div className="max-w-3xl mx-auto px-4 py-8 font-brand">
+        {selfView && <MyLaunchTasksCard />}
         {isSelf && <p className="type-eyebrow text-[11px] text-brown-brand mb-2.5">{greeting()}</p>}
 
         {/* Probation banner */}

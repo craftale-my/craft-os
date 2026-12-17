@@ -37,7 +37,7 @@ describe('visibleNav', () => {
     const people = nav.find(e => e.id === 'people')!
     expect(isGroup(people) && people.children.map(c => c.id)).toEqual(['directory', 'org-chart'])
     const work = nav.find(e => e.id === 'work')!
-    expect(isGroup(work) && work.children.map(c => c.id)).toEqual(['calendar', 'team-tasks', 'team-projects'])
+    expect(isGroup(work) && work.children.map(c => c.id)).toEqual(['calendar', 'team-tasks', 'team-projects', 'launches'])
   })
 
   it('shows Projects to anyone who can see the team area', () => {
